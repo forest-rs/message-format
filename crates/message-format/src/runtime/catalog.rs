@@ -3,7 +3,7 @@
 
 //! Catalog model and decoding APIs.
 
-use alloc::{borrow::Cow, collections::binary_heap::BinaryHeap, vec, vec::Vec};
+use alloc::{borrow::Cow, collections::binary_heap::BinaryHeap, vec::Vec};
 use core::{cmp::Ordering, ops::Range, str};
 
 pub use crate::runtime::schema::{FuncEntry, MessageEntry};
@@ -25,14 +25,48 @@ const TAG_MSGS: [u8; 4] = *b"MSGS";
 const TAG_CODE: [u8; 4] = *b"CODE";
 const TAG_FUNC: [u8; 4] = *b"FUNC";
 
-type StringsIndex = Vec<(u32, u32)>;
+#[derive(Debug, Clone)]
+struct StringPool {
+    entries: Vec<(u32, u32)>,
+    start: usize,
+    strictly_sorted: bool,
+}
+
+impl StringPool {
+    fn find(&self, bytes: &[u8], key: &[u8]) -> Option<usize> {
+        // A short scan keeps small pools and common early names cheap.
+        let (prefix, rest) = self.entries.split_at(self.entries.len().min(16));
+        let matches =
+            |&entry: &(u32, u32)| entry.1 as usize == key.len() && self.slice(bytes, entry) == key;
+        if let Some(index) = prefix.iter().position(matches) {
+            return Some(index);
+        }
+        let index = if self.strictly_sorted {
+            rest.binary_search_by(|&entry| self.slice(bytes, entry).cmp(key))
+                .ok()?
+        } else {
+            rest.iter().position(matches)?
+        };
+        Some(prefix.len() + index)
+    }
+
+    fn get<'a>(&self, bytes: &'a [u8], id: StrId) -> Option<&'a [u8]> {
+        let entry = *self.entries.get(id as usize)?;
+        Some(self.slice(bytes, entry))
+    }
+
+    fn slice<'a>(&self, bytes: &'a [u8], (offset, len): (u32, u32)) -> &'a [u8] {
+        // decode_strings checked each span against the string data.
+        let start = self.start + offset as usize;
+        &bytes[start..start + len as usize]
+    }
+}
 
 /// Runtime representation of a loaded and verified catalog.
 #[derive(Debug, Clone)]
 pub struct Catalog {
     bytes: Vec<u8>,
-    strings: Vec<(u32, u32)>,
-    strings_bytes: Range<usize>,
+    strings: StringPool,
     lits_bytes: Option<Range<usize>>,
     messages: Vec<MessageEntry>,
     funcs: Vec<FuncEntry>,
@@ -157,9 +191,7 @@ impl Catalog {
         let msgs_range = msgs_range.ok_or(CatalogError::MissingChunk("MSGS"))?;
         let code_range = code_range.ok_or(CatalogError::MissingChunk("CODE"))?;
 
-        let (strings, strings_bytes_rel) = decode_strings(bytes, &strs_range)?;
-        let strings_bytes = (strs_range.start + strings_bytes_rel.start)
-            ..(strs_range.start + strings_bytes_rel.end);
+        let strings = decode_strings(bytes, &strs_range)?;
 
         let messages = decode_messages(bytes, &msgs_range)?;
         let funcs = if let Some(ref range) = func_range {
@@ -171,24 +203,25 @@ impl Catalog {
         let code_bytes =
             (code_range.start + code_body_rel.start)..(code_range.start + code_body_rel.end);
 
-        validate_message_table(bytes, &strings, &strings_bytes, &messages)?;
-        validate_func_table(&strings, &funcs)?;
+        validate_message_table(bytes, &strings, &messages)?;
+        validate_func_table(&strings.entries, &funcs)?;
 
+        if let Some(lits) = &lits_range {
+            str::from_utf8(&bytes[lits.clone()]).map_err(|_| CatalogError::InvalidUtf8)?;
+        }
         let catalog = Self {
             bytes: payload.into_owned(),
             strings,
-            strings_bytes,
             lits_bytes: lits_range,
             messages,
             funcs,
             code_bytes,
         };
-        catalog.verify_strings_utf8()?;
         let literals = catalog.literals();
         verify_code(
             &catalog.bytes[catalog.code_bytes.clone()],
             &catalog.messages,
-            catalog.strings.len(),
+            catalog.string_count(),
             literals,
             catalog.funcs.len(),
         )?;
@@ -211,13 +244,12 @@ impl Catalog {
     /// argument lookup by name.
     ///
     /// This is intended for setup-time resolution of ids that callers can cache
-    /// across repeated formatting calls.
+    /// across repeated formatting calls. If a string occurs more than once,
+    /// this returns its lowest ID.
     #[must_use]
     pub fn string_id(&self, value: &str) -> Option<StrId> {
-        self.strings.iter().enumerate().find_map(|(idx, _)| {
-            let id = u32::try_from(idx).ok()?;
-            (self.string(id).ok()? == value).then_some(id)
-        })
+        let index = self.strings.find(&self.bytes, value.as_bytes())?;
+        StrId::try_from(index).ok()
     }
 
     /// Return all message entries.
@@ -229,7 +261,7 @@ impl Catalog {
     /// Number of entries in the string pool.
     #[must_use]
     pub fn string_count(&self) -> usize {
-        self.strings.len()
+        self.strings.entries.len()
     }
 
     /// Number of entries in the function table.
@@ -246,9 +278,11 @@ impl Catalog {
 
     /// Get a string pool entry by id.
     pub fn string(&self, id: u32) -> Result<&str, CatalogError> {
-        let slice = self.string_slice(id)?;
-        // SAFETY: `Catalog::from_bytes` calls `verify_strings_utf8` before
-        // constructing `Catalog`, so every indexed string slice is valid UTF-8.
+        let slice = self
+            .strings
+            .get(&self.bytes, id)
+            .ok_or(CatalogError::ChunkOutOfBounds)?;
+        // SAFETY: decode_strings validates every indexed slice as UTF-8.
         Ok(unsafe { str::from_utf8_unchecked(slice) })
     }
 
@@ -263,24 +297,15 @@ impl Catalog {
         &self.bytes[self.code_bytes.clone()]
     }
 
-    fn verify_strings_utf8(&self) -> Result<(), CatalogError> {
-        for (index, _) in self.strings.iter().enumerate() {
-            let id = u32::try_from(index).map_err(|_| CatalogError::ChunkOutOfBounds)?;
-            let slice = self.string_slice(id)?;
-            str::from_utf8(slice).map_err(|_| CatalogError::InvalidUtf8)?;
-        }
-        if let Some(lits) = &self.lits_bytes {
-            str::from_utf8(&self.bytes[lits.clone()]).map_err(|_| CatalogError::InvalidUtf8)?;
-        }
-        Ok(())
-    }
-
     pub(crate) fn pool_string_opt(&self, id: u32) -> Option<&str> {
         self.string(id).ok()
     }
 
     pub(crate) fn pool_string_len_opt(&self, id: u32) -> Option<usize> {
-        self.strings.get(id as usize).map(|(_, len)| *len as usize)
+        self.strings
+            .entries
+            .get(id as usize)
+            .map(|(_, len)| *len as usize)
     }
 
     pub(crate) fn literal_opt(&self, off: u32, len: u32) -> Option<&str> {
@@ -289,29 +314,6 @@ impl Catalog {
 }
 
 impl Catalog {
-    fn string_slice_from_parts<'a>(
-        bytes: &'a [u8],
-        strings: &[(u32, u32)],
-        strings_bytes: &Range<usize>,
-        id: u32,
-    ) -> Result<&'a [u8], CatalogError> {
-        let (off, len) = *strings
-            .get(id as usize)
-            .ok_or(CatalogError::ChunkOutOfBounds)?;
-        let start = strings_bytes
-            .start
-            .checked_add(off as usize)
-            .ok_or(CatalogError::ChunkOutOfBounds)?;
-        let end = start
-            .checked_add(len as usize)
-            .ok_or(CatalogError::ChunkOutOfBounds)?;
-        bytes.get(start..end).ok_or(CatalogError::ChunkOutOfBounds)
-    }
-
-    fn string_slice(&self, id: u32) -> Result<&[u8], CatalogError> {
-        Self::string_slice_from_parts(&self.bytes, &self.strings, &self.strings_bytes, id)
-    }
-
     fn literal_slice(&self, off: u32, len: u32) -> Result<&str, CatalogError> {
         let lits = self
             .lits_bytes
@@ -334,16 +336,13 @@ impl Catalog {
 
     fn literals(&self) -> Option<&str> {
         let range = self.lits_bytes.as_ref()?;
-        // SAFETY: `Catalog::from_bytes` verifies the complete LITS chunk as
+        // SAFETY: decode verifies the complete LITS chunk as
         // UTF-8 before calling this helper or returning the catalog.
         Some(unsafe { str::from_utf8_unchecked(&self.bytes[range.clone()]) })
     }
 }
 
-fn decode_strings(
-    bytes: &[u8],
-    range: &Range<usize>,
-) -> Result<(StringsIndex, Range<usize>), CatalogError> {
+fn decode_strings(bytes: &[u8], range: &Range<usize>) -> Result<StringPool, CatalogError> {
     let body = bytes
         .get(range.clone())
         .ok_or(CatalogError::ChunkOutOfBounds)?;
@@ -363,19 +362,32 @@ fn decode_strings(
     else {
         return Err(CatalogError::ChunkOutOfBounds)?;
     };
-    let mut result = vec![(0_u32, 0_u32); count];
-    for (entry, (off, len)) in index.iter().zip(&mut result) {
-        *off = u32::from_le_bytes(entry[0..4].try_into().unwrap());
-        *len = u32::from_le_bytes(entry[4..8].try_into().unwrap());
-        let end = (*off as usize)
-            .checked_add(*len as usize)
+    let mut entries = Vec::with_capacity(count);
+    let data = &body[bytes_start..];
+    let mut previous = None;
+    let mut strictly_sorted = true;
+    for entry in index {
+        let off = u32::from_le_bytes(entry[0..4].try_into().unwrap());
+        let len = u32::from_le_bytes(entry[4..8].try_into().unwrap());
+        let end = (off as usize)
+            .checked_add(len as usize)
             .ok_or(CatalogError::ChunkOutOfBounds)?;
-        if end > body.len() - bytes_start {
-            return Err(CatalogError::ChunkOutOfBounds);
-        }
+        let value = data
+            .get(off as usize..end)
+            .ok_or(CatalogError::ChunkOutOfBounds)?;
+        str::from_utf8(value).map_err(|_| CatalogError::InvalidUtf8)?;
+        // The compiler writes unique strings in order. Other producers can
+        // use arbitrary IDs, including multiple IDs for the same string.
+        strictly_sorted = strictly_sorted && previous.is_none_or(|prev| prev < value);
+        previous = Some(value);
+        entries.push((off, len));
     }
 
-    Ok((result, bytes_start..body.len()))
+    Ok(StringPool {
+        entries,
+        start: range.start + bytes_start,
+        strictly_sorted,
+    })
 }
 
 fn decode_messages(bytes: &[u8], range: &Range<usize>) -> Result<Vec<MessageEntry>, CatalogError> {
@@ -469,24 +481,26 @@ fn decode_code_range(bytes: &[u8], range: &Range<usize>) -> Result<Range<usize>,
 
 fn validate_message_table(
     bytes: &[u8],
-    strings: &[(u32, u32)],
-    strings_bytes: &Range<usize>,
+    strings: &StringPool,
     messages: &[MessageEntry],
 ) -> Result<(), CatalogError> {
     let mut previous = None;
     for (index, message) in messages.iter().enumerate() {
-        let name =
-            Catalog::string_slice_from_parts(bytes, strings, strings_bytes, message.name_str_id)
-                .map_err(|_| CatalogError::InvalidMessageNameRef {
-                    index,
-                    id: message.name_str_id,
-                })?;
-        // Check order over &[u8]; utf8 is checked by `verify_strings_utf8`,
-        // and utf8 is specified such that byte ordering is the same as utf8 ordering
-        if previous.is_some_and(|prev| prev >= name) {
+        let id = message.name_str_id;
+        if id as usize >= strings.entries.len() {
+            return Err(CatalogError::InvalidMessageNameRef { index, id });
+        }
+        // For a strictly ordered pool the IDs already give the byte order.
+        if previous.is_some_and(|prev| {
+            if strings.strictly_sorted {
+                prev >= id
+            } else {
+                strings.get(bytes, prev) >= strings.get(bytes, id)
+            }
+        }) {
             return Err(CatalogError::InvalidMessageOrder { index });
         }
-        previous = Some(name);
+        previous = Some(id);
     }
     Ok(())
 }
@@ -1124,6 +1138,7 @@ pub fn sort_messages(entries: &mut [MessageEntry]) {
 
 #[cfg(test)]
 mod tests {
+    use alloc::{format, vec};
     use core::mem::size_of;
 
     use super::*;
@@ -1150,6 +1165,50 @@ mod tests {
         assert_eq!(catalog.message_pc("hello"), Some(0));
         assert_eq!(catalog.string(0).expect("string 0"), "hello");
         assert_eq!(catalog.literal(0, 5).expect("lit"), "Hello");
+    }
+
+    #[test]
+    fn lookup_preserves_the_first_id_in_any_pool_order() {
+        let names: Vec<_> = (0..64).map(|n| format!("clé_{n:02}")).collect();
+        let mut strings: Vec<_> = names.iter().map(|name| name.as_str()).collect();
+        let check = |pool: &[&str]| {
+            let bytes = build_catalog(pool, "", &[], &[Opcode::Halt as u8]);
+            let catalog = Catalog::from_vec(bytes).unwrap();
+            for &key in pool {
+                let expected = pool.iter().position(|&s| s == key).unwrap();
+                assert_eq!(
+                    catalog.string_id(key),
+                    Some(StrId::try_from(expected).unwrap())
+                );
+            }
+            for missing in ["", "clé_20a", "clé_64"] {
+                assert_eq!(catalog.string_id(missing), None);
+            }
+        };
+        check(&strings);
+        strings[41] = strings[40];
+        check(&strings);
+        strings.reverse();
+        check(&strings);
+    }
+
+    #[test]
+    fn message_order_follows_names_even_when_ids_are_out_of_order() {
+        let messages = [1, 0].map(|name_str_id| MessageEntry {
+            name_str_id,
+            entry_pc: 0,
+        });
+        let load = |pool: &[&str]| {
+            Catalog::from_vec(build_catalog(pool, "", &messages, &[Opcode::Halt as u8]))
+        };
+        let catalog = load(&["z", "a"]).unwrap();
+        assert_eq!(catalog.message_pc("a"), Some(0));
+        for pool in [["a", "z"], ["a", "a"]] {
+            assert_eq!(
+                load(&pool).unwrap_err(),
+                CatalogError::InvalidMessageOrder { index: 1 }
+            );
+        }
     }
 
     #[test]
