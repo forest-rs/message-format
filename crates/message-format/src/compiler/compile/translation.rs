@@ -121,17 +121,29 @@ impl CatalogBuilder {
     /// ```
     #[must_use]
     pub fn unexpected_arguments<'a>(&'a self, reference: &'a Self) -> Vec<UnexpectedArgument<'a>> {
-        let mut messages: Vec<_> = reference.messages.iter().collect();
-        messages.sort_unstable_by_key(|message| &message.id);
+        let mut index = None;
         let mut issues = Vec::new();
         let mut allowed = Vec::new();
         let mut actual = Vec::new();
-        for translation in &self.messages {
-            let Ok(index) = messages.binary_search_by(|message| message.id.cmp(&translation.id))
-            else {
-                continue;
+        for (i, translation) in self.messages.iter().enumerate() {
+            // Parallel catalogs often have identical order. Build the lookup
+            // table only if a message moves or a locale skips an entry.
+            let original = match reference.messages.get(i) {
+                Some(message) if message.id == translation.id => message,
+                _ => {
+                    let messages = index.get_or_insert_with(|| {
+                        let mut messages: Vec<_> = reference.messages.iter().collect();
+                        messages.sort_unstable_by_key(|message| &message.id);
+                        messages
+                    });
+                    let Ok(pos) =
+                        messages.binary_search_by(|message| message.id.cmp(&translation.id))
+                    else {
+                        continue;
+                    };
+                    messages[pos]
+                }
             };
-            let original = messages[index];
             collect_arguments(&translation.parts, &mut actual);
             if actual.is_empty() {
                 continue;
@@ -219,6 +231,25 @@ mod tests {
         assert_eq!(issues.len(), 1);
         assert_eq!(issues[0].argument, "Cafe\u{301}");
         assert_eq!(issues[0].reference_arguments, ["cafe\u{301}"]);
+    }
+
+    #[test]
+    fn checks_message_ids_when_translations_change_order() {
+        let mut parent = catalog("parent", "{$name}");
+        parent
+            .add_message(Message::builder("help").var("topic").build())
+            .unwrap();
+        let mut child = CatalogBuilder::new();
+        child
+            .add_message(Message::builder("help").var("topic").build())
+            .unwrap();
+        child
+            .add_message(Message::builder("greeting").var("topic").build())
+            .unwrap();
+        let issues = child.unexpected_arguments(&parent);
+        assert_eq!(issues.len(), 1);
+        assert_eq!(issues[0].message_id, "greeting");
+        assert_eq!(issues[0].reference_arguments, ["name"]);
     }
 
     #[test]
