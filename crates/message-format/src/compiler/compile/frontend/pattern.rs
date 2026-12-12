@@ -26,12 +26,12 @@ pub(super) fn lower_pattern_node_to_parts(
     plan: Option<&DeclarationPlan>,
 ) -> Result<Vec<Part>, CompileError> {
     if pattern.span.start > pattern.span.end || pattern.span.end > source.len() {
-        let (line, _) = ctx.location(source, 0);
+        let (line, _) = ctx.position();
         return Err(CompileError::invalid_expr(line));
     }
     let pattern_source = &source[pattern.span.clone()];
     if pattern_source.trim() == "." {
-        let (line, col) = ctx.location(source, 0);
+        let (line, col) = ctx.position();
         return Err(CompileError::invalid_expr_detail(
             line,
             col,
@@ -39,7 +39,7 @@ pub(super) fn lower_pattern_node_to_parts(
             "\".\"",
         ));
     }
-    let (line, _) = ctx.location(source, 0);
+    let (line, _) = ctx.position();
     validate_balanced_braces(pattern_source, line)?;
 
     let mut parts = Vec::with_capacity(pattern.segments.len());
@@ -168,11 +168,11 @@ fn lower_expression_payload_node_to_part(
     excluded: Option<&str>,
 ) -> Result<Part, CompileError> {
     let ctx = context.ctx;
-    let (line, _) = ctx.location(source, 0);
+    let (line, _) = ctx.position();
     match payload {
         crate::compiler::syntax::ast::ExpressionPayloadNode::Var(var) => {
             let dollar_byte = var.name_span.start.saturating_sub(1);
-            let (_, column) = ctx.location(source, dollar_byte);
+            let (line, column) = ctx.location(source, dollar_byte);
             let var = crate::compiler::syntax::semantic::variable_name(var.name, line, column)?;
             if let Some(plan) = plan {
                 return Ok(part_from_reference(
@@ -193,7 +193,7 @@ fn lower_expression_payload_node_to_part(
             match &call.operand {
                 crate::compiler::syntax::ast::CallOperandNode::Var(var) => {
                     let dollar_byte = var.name_span.start.saturating_sub(1);
-                    let (_, column) = ctx.location(source, dollar_byte);
+                    let (line, column) = ctx.location(source, dollar_byte);
                     let var =
                         crate::compiler::syntax::semantic::variable_name(var.name, line, column)?;
                     let mut call = CallExpr {

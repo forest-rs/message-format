@@ -16,49 +16,58 @@ pub(crate) fn char_column(source: &str, byte_idx: usize) -> usize {
 
 /// Convert a byte index into 1-based `(line, column)` coordinates.
 pub(crate) fn byte_to_line_col(source: &str, byte_idx: usize) -> (usize, usize) {
-    let mut line = 1_usize;
-    let mut line_start = 0_usize;
-    let target = byte_idx.min(source.len());
-    for (idx, ch) in source.char_indices() {
-        if idx >= target {
-            break;
-        }
-        if ch == '\n' {
-            line += 1;
-            line_start = idx + ch.len_utf8();
-        }
-    }
-    let column = source[line_start..target].chars().count() + 1;
-    (line, column)
+    SourceContext::START.location(source, byte_idx)
 }
 
-/// Diagnostic source-location strategy.
-///
-/// In multi-message mode the line is known up-front (one message per line),
-/// so we only need a character-column offset.  In single-message / raw-document
-/// mode the byte offset is converted to `(line, column)` on the fly.
+/// A known location in the source, measured in Unicode scalar values.
+/// Copy it for independent lookups or advance it for a sequence of spans.
 #[derive(Clone, Copy)]
-pub(crate) enum SourceContext {
-    /// Multi-message: the line number is already known.
-    Line { line: usize, column_offset: usize },
-    /// Single-message / raw document: compute line+column from byte offset.
-    Document,
+pub(crate) struct SourceContext {
+    offset: usize,
+    line: usize,
+    column: usize,
 }
 
 impl SourceContext {
-    /// Resolve a byte index inside `source` to 1-based `(line, column)`.
-    ///
-    /// For [`SourceContext::Line`] the `source` slice is treated as a single
-    /// line and `column_offset` is added to the character column.
-    /// For [`SourceContext::Document`] the full source is scanned for newlines.
-    pub(crate) fn location(&self, source: &str, byte_idx: usize) -> (usize, usize) {
-        match self {
-            Self::Line {
-                line,
-                column_offset,
-            } => (*line, char_column(source, byte_idx) + column_offset),
-            Self::Document => byte_to_line_col(source, byte_idx),
+    pub(crate) const START: Self = Self {
+        offset: 0,
+        line: 1,
+        column: 1,
+    };
+
+    pub(crate) fn position(self) -> (usize, usize) {
+        (self.line, self.column)
+    }
+
+    /// Resolve offsets relative to a slice beginning here.
+    pub(crate) fn for_subslice(self) -> Self {
+        Self { offset: 0, ..self }
+    }
+
+    /// Advance from the last lookup, restarting when dispatch order goes
+    /// backwards. An invalid byte boundary leaves the cursor untouched.
+    pub(crate) fn advance_to(&mut self, source: &str, target: usize) -> Option<(usize, usize)> {
+        let mut next = if target < self.offset {
+            Self::START
+        } else {
+            *self
+        };
+        for ch in source.get(next.offset..target)?.chars() {
+            if ch == '\n' {
+                next.line += 1;
+                next.column = 1;
+            } else {
+                next.column += 1;
+            }
         }
+        next.offset = target;
+        *self = next;
+        Some(next.position())
+    }
+
+    pub(crate) fn location(mut self, source: &str, byte_idx: usize) -> (usize, usize) {
+        self.advance_to(source, byte_idx.min(source.len()))
+            .expect("syntax span starts at a character boundary")
     }
 }
 
@@ -75,7 +84,17 @@ pub(crate) fn quoted_snippet(value: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::quoted_snippet;
+    use super::{SourceContext, quoted_snippet};
+
+    #[test]
+    fn source_positions_can_revisit_earlier_match_keys() {
+        let mut cursor = SourceContext::START;
+        let source = "é b\na c";
+        assert_eq!(cursor.advance_to(source, 7), Some((2, 3)));
+        assert_eq!(cursor.advance_to(source, 3), Some((1, 3)));
+        assert_eq!(cursor.advance_to(source, 1), None);
+        assert_eq!(cursor.position(), (1, 3));
+    }
 
     #[test]
     fn snippets_count_characters_without_splitting_utf8() {

@@ -28,13 +28,16 @@ pub(super) struct MatchSource<'a> {
 
 impl MatchSource<'_> {
     fn invalid_expr(&self) -> CompileError {
-        CompileError::invalid_expr(self.ctx.location(self.text, 0).0)
+        CompileError::invalid_expr(self.ctx.position().0)
     }
 
     // Only keys emitted into the owned IR need a string and source origin.
-    fn select_arm(&self, key: &str, span: &Range<usize>, parts: Vec<Part>) -> SelectArm {
+    fn select_arm(&mut self, key: &str, span: &Range<usize>, parts: Vec<Part>) -> SelectArm {
         let origin = self.id.map(|source_id| {
-            let (line, column) = self.ctx.location(self.text, span.start);
+            let (line, column) = self
+                .ctx
+                .advance_to(self.text, span.start)
+                .expect("key start");
             SourceSpan {
                 source_id,
                 byte_start: span.start,
@@ -58,7 +61,7 @@ pub(super) fn build_nested_match_ir(
     arms: &mut [LoweredMatchArm<'_>],
     level: usize,
     fallback: Option<&[Part]>,
-    source: &MatchSource<'_>,
+    source: &mut MatchSource<'_>,
 ) -> Result<Vec<Part>, CompileError> {
     let selector = selectors.get(level).ok_or_else(|| source.invalid_expr())?;
     let numeric = numeric_selector_lowering_plan(selector);
@@ -141,12 +144,14 @@ pub(super) fn build_nested_match_ir(
                 .chunk_by_mut(same_key)
                 .next()
                 .expect("recorded group start");
-            let parts = build_nested_match_ir(selectors, group, level + 1, Some(fallback), source)?;
-            children.push(source.select_arm(
+            let mut child = source.select_arm(
                 key.literal.as_deref().expect("literal prefix"),
                 &key.span,
-                parts,
-            ));
+                Vec::new(),
+            );
+            child.parts =
+                build_nested_match_ir(selectors, group, level + 1, Some(fallback), source)?;
+            children.push(child);
         }
         Ok(())
     };

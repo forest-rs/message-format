@@ -12,6 +12,7 @@ use alloc::{string::String, vec::Vec};
 use core::ops::Range;
 
 use crate::compiler::semantic::{DetachedSourceSpan, SourceKind};
+use crate::compiler::syntax::span::SourceContext;
 
 /// One named MF2 message body extracted from a resource container.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -165,24 +166,9 @@ impl ResourceInput {
 
 // The caller supplies spans in ascending order of byte offset.
 fn locate_spans<'a>(source: &str, spans: impl IntoIterator<Item = &'a mut ResourceSpan>) {
-    let (mut offset, mut line, mut column) = (0, 1, 1);
+    let mut cursor = SourceContext::START;
     for span in spans {
-        let Some(prefix) = source.get(offset..span.byte_start) else {
-            span.line = None;
-            span.column = None;
-            continue;
-        };
-        for ch in prefix.chars() {
-            if ch == '\n' {
-                line += 1;
-                column = 1;
-            } else {
-                column += 1;
-            }
-        }
-        span.line = Some(line);
-        span.column = Some(column);
-        offset = span.byte_start;
+        (span.line, span.column) = cursor.advance_to(source, span.byte_start).unzip();
     }
 }
 
