@@ -779,7 +779,7 @@ fn encode_messages(
 
     let mut literals = LiteralPool::new(options.literal_deduplication);
     let mut code = Vec::new();
-    let mut entries = Vec::new();
+    let mut entries: Vec<MessageEntry> = Vec::with_capacity(messages.len());
 
     for message in messages {
         let entry_pc = u32::try_from(code.len())
@@ -787,11 +787,6 @@ fn encode_messages(
         let name_str_id = *string_map
             .get(&message.id)
             .ok_or_else(|| CompileError::internal("missing interned message id"))?;
-        entries.push(MessageEntry {
-            name_str_id,
-            entry_pc,
-        });
-
         lower_parts(
             &message.parts,
             string_map,
@@ -801,6 +796,26 @@ fn encode_messages(
             options.default_bidi_isolation,
         )?;
         code.push(schema::Opcode::Halt as u8);
+
+        // Branches are relative and only the final instruction is Halt, so
+        // matching this prefix at an entry matches its whole program. Probe
+        // only recent entries to bound work without a second lookup table.
+        let (emitted, body) = code.split_at(entry_pc as usize);
+        let shared = entries
+            .iter()
+            .rev()
+            .take(8)
+            .find(|entry| emitted[entry.entry_pc as usize..].starts_with(body));
+        let entry_pc = if let Some(previous) = shared {
+            code.truncate(entry_pc as usize);
+            previous.entry_pc
+        } else {
+            entry_pc
+        };
+        entries.push(MessageEntry {
+            name_str_id,
+            entry_pc,
+        });
     }
     sort_messages(&mut entries);
 

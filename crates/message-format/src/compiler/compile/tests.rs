@@ -1488,31 +1488,47 @@ fn compile_inputs_deduplicates_literal_text_slices() {
     assert_eq!(compiled.literal_stats.emitted_literal_bytes, 5);
     assert_eq!(compiled.literal_stats.saved_literal_bytes, 5);
     assert_eq!(chunk_len(&compiled.bytes, *b"LITS"), 5);
+    assert_eq!(catalog.message_pc("one"), Some(0));
+    assert_eq!(catalog.message_pc("two"), Some(0));
     assert_eq!(
         catalog.code(),
-        &[
-            schema::Opcode::OutSlice as u8,
-            0,
-            0,
-            0,
-            0,
-            5,
-            0,
-            0,
-            0,
-            schema::Opcode::Halt as u8,
-            schema::Opcode::OutSlice as u8,
-            0,
-            0,
-            0,
-            0,
-            5,
-            0,
-            0,
-            0,
-            schema::Opcode::Halt as u8,
-        ]
+        schema::TestOps::new().out_slice(0, 5).halt().build()
     );
+}
+
+#[test]
+fn shared_programs_keep_distinct_names_and_source_locations() {
+    let select = ".input {$x :string} .match $x a {{Yes}} * {{No}}";
+    let resource = ResourceInput::new("labels", SourceKind::Generated)
+        .resource(MessageResource::new("z", select).origin((0..select.len()).into()))
+        .message("other", "Other")
+        .resource(MessageResource::new("a", select).origin((100..100 + select.len()).into()))
+        .message("long", "Other {$x}");
+    let compiled = expect_compiled(compile_resources([resource], CompileOptions::default()));
+    let catalog = Catalog::from_bytes(&compiled.bytes).unwrap();
+    assert_eq!(catalog.messages().len(), 4);
+    assert_eq!(catalog.message_pc("z"), Some(0));
+    assert_eq!(catalog.message_pc("a"), Some(0));
+    assert_ne!(catalog.message_pc("other"), catalog.message_pc("long"));
+    let sources = &compiled.source_map.messages;
+    assert_eq!(sources[0].message_id, "z");
+    assert_eq!(sources[0].origin.as_ref().unwrap().byte_start, 0);
+    assert_eq!(sources[2].message_id, "a");
+    assert_eq!(sources[2].origin.as_ref().unwrap().byte_start, 100);
+
+    let mut formatter = Formatter::new(&catalog, NoopHost).unwrap();
+    let args = [(arg_id(&catalog, "x"), Value::from("a"))];
+    for (name, expected) in [
+        ("a", "Yes"),
+        ("z", "Yes"),
+        ("other", "Other"),
+        ("long", "Other a"),
+    ] {
+        assert_eq!(
+            formatter.format_by_id_for_test(name, &args).unwrap(),
+            expected
+        );
+    }
 }
 
 #[test]
@@ -1653,30 +1669,11 @@ fn compile_inputs_deduplicates_literal_expression_slices() {
 
     let catalog = Catalog::from_bytes(&compiled.bytes).expect("catalog");
     assert_eq!(chunk_len(&compiled.bytes, *b"LITS"), 5);
+    assert_eq!(catalog.message_pc("one"), Some(0));
+    assert_eq!(catalog.message_pc("two"), Some(0));
     assert_eq!(
         catalog.code(),
-        &[
-            schema::Opcode::OutExpr as u8,
-            0,
-            0,
-            0,
-            0,
-            5,
-            0,
-            0,
-            0,
-            schema::Opcode::Halt as u8,
-            schema::Opcode::OutExpr as u8,
-            0,
-            0,
-            0,
-            0,
-            5,
-            0,
-            0,
-            0,
-            schema::Opcode::Halt as u8,
-        ]
+        schema::TestOps::new().out_expr(0, 5).halt().build()
     );
 }
 
