@@ -94,6 +94,13 @@ pub enum Opcode {
     CaseDefault = 0x32,
     /// End select dispatch.
     SelectEnd = 0x33,
+    /// Compare an initialized local with one case key and jump on a miss.
+    ///
+    /// The operands are a little-endian local slot (`u16`), string ID (`u16`)
+    /// and signed displacement (`i32`) from the next instruction. Matching
+    /// uses the same rules as [`Self::SelectLocal`] followed by [`Self::CaseStr`].
+    /// Leaves the stack and any enclosing selector unchanged.
+    JmpIfLocalMiss = 0x34,
     /// Host function call.
     CallFunc = 0x40,
     /// Set expression fallback string for error recovery.
@@ -133,7 +140,7 @@ impl Opcode {
             Self::OutArg | Self::OutArgIsolated => 5,
             Self::SelectArg | Self::SelectStringArg => 5,
             Self::SelectBegin => 1,
-            Self::CaseStr => 9,
+            Self::CaseStr | Self::JmpIfLocalMiss => 9,
             Self::CaseDefault => 5,
             Self::SelectEnd => 1,
             Self::CallFunc => 5,
@@ -177,6 +184,7 @@ impl TryFrom<u8> for Opcode {
             0x31 => Ok(Self::CaseStr),
             0x32 => Ok(Self::CaseDefault),
             0x33 => Ok(Self::SelectEnd),
+            0x34 => Ok(Self::JmpIfLocalMiss),
             0x40 => Ok(Self::CallFunc),
             0x41 => Ok(Self::ExprFallback),
             0x42 => Ok(Self::CallSelect),
@@ -221,7 +229,7 @@ impl Decoded {
         match self.opcode {
             Opcode::Halt => FlowKind::Stop,
             Opcode::Jmp | Opcode::CaseDefault => FlowKind::JumpOnly,
-            Opcode::JmpIfFalse | Opcode::CaseStr => FlowKind::Conditional,
+            Opcode::JmpIfFalse | Opcode::CaseStr | Opcode::JmpIfLocalMiss => FlowKind::Conditional,
             _ => FlowKind::Linear,
         }
     }
@@ -249,7 +257,7 @@ pub fn decode(code: &[u8], pc: u32) -> Result<Decoded, CatalogError> {
         Opcode::Jmp | Opcode::JmpIfFalse | Opcode::CaseDefault => {
             Some(read_i32(code, pc_usize + 1)?)
         }
-        Opcode::CaseStr => Some(read_i32(code, pc_usize + 5)?),
+        Opcode::CaseStr | Opcode::JmpIfLocalMiss => Some(read_i32(code, pc_usize + 5)?),
         _ => None,
     };
 
@@ -463,6 +471,14 @@ impl TestOps {
 
     pub fn jmp_if_false_rel(mut self, rel: i32) -> Self {
         self.code.push(Opcode::JmpIfFalse as u8);
+        self.code.extend_from_slice(&rel.to_le_bytes());
+        self
+    }
+
+    pub fn jmp_if_local_miss_rel(mut self, slot: u16, key: u16, rel: i32) -> Self {
+        self.code.push(Opcode::JmpIfLocalMiss as u8);
+        self.code.extend_from_slice(&slot.to_le_bytes());
+        self.code.extend_from_slice(&key.to_le_bytes());
         self.code.extend_from_slice(&rel.to_le_bytes());
         self
     }
