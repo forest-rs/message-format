@@ -1,7 +1,7 @@
 // Copyright 2026 the Message Format Authors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-use alloc::{collections::BTreeMap, format, string::String, vec, vec::Vec};
+use alloc::{collections::BTreeMap, format, string::String, vec::Vec};
 use core::hash::BuildHasher;
 
 use hashbrown::{DefaultHashBuilder, HashMap, hash_map::RawEntryMut};
@@ -148,6 +148,7 @@ struct DefaultContinuation<'a> {
 #[derive(Default)]
 struct LoweringState<'a> {
     defaults: Vec<DefaultContinuation<'a>>,
+    end_jumps: Vec<usize>,
     depth: usize,
 }
 
@@ -349,16 +350,14 @@ fn lower_select<'a>(
 ) -> Result<(), CompileError> {
     emit_selector_start(select, string_map, func_map, code)?;
 
-    let mut dispatch_patches = Vec::new();
-    for (arm_idx, arm) in select.arms.iter().enumerate() {
+    let mut case_end = code.len();
+    for arm in &select.arms {
         let key_str_id = *string_map
             .get(&arm.key)
             .ok_or_else(|| CompileError::internal("missing interned string"))?;
         code.push(schema::Opcode::CaseStr as u8);
         code.extend_from_slice(&key_str_id.to_le_bytes());
-        let rel_pos = code.len();
         code.extend_from_slice(&0_i32.to_le_bytes());
-        dispatch_patches.push((rel_pos, arm_idx));
     }
 
     code.push(schema::Opcode::CaseDefault as u8);
@@ -371,18 +370,20 @@ fn lower_select<'a>(
         jump_sites: Vec::new(),
     });
     state.depth += 1;
-    let mut arm_starts = vec![0_u32; select.arms.len()];
-    let mut end_jump_patch_positions = Vec::new();
-
-    for (arm_idx, arm) in select.arms.iter().enumerate() {
-        arm_starts[arm_idx] = u32::try_from(code.len())
+    // Nested selects share the buffer and drain only their own exits.
+    let first_exit = state.end_jumps.len();
+    for arm in &select.arms {
+        // The contiguous cases are in arm order. Each ends with its jump offset.
+        case_end += schema::Opcode::CaseStr.bytes();
+        let arm_start = u32::try_from(code.len())
             .map_err(|_| CompileError::size_overflow("bytecode program counter"))?;
+        patch_rel32(code, case_end - size_of::<i32>(), arm_start)?;
         let forwarded = lower_parts_inner(&arm.parts, string_map, func_map, literals, code, state)?;
         if !forwarded {
             code.push(schema::Opcode::Jmp as u8);
             let rel_pos = code.len();
             code.extend_from_slice(&0_i32.to_le_bytes());
-            end_jump_patch_positions.push(rel_pos);
+            state.end_jumps.push(rel_pos);
         }
     }
 
@@ -401,11 +402,8 @@ fn lower_select<'a>(
     code.push(schema::Opcode::SelectEnd as u8);
     state.depth -= 1;
 
-    for (rel_pos, arm_idx) in dispatch_patches {
-        patch_rel32(code, rel_pos, arm_starts[arm_idx])?;
-    }
     patch_rel32(code, default_rel_pos, default_start)?;
-    for rel_pos in end_jump_patch_positions {
+    for rel_pos in state.end_jumps.drain(first_exit..) {
         patch_rel32(code, rel_pos, end_pc)?;
     }
 
