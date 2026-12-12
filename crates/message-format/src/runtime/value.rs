@@ -11,9 +11,6 @@ use crate::common::text::normalized_name;
 use crate::runtime::Catalog;
 
 use fixed_decimal::{Decimal, Sign};
-use icu_datetime::fieldsets::enums::CompositeFieldSet;
-use icu_datetime::options::{Length, TimePrecision};
-use icu_datetime::preferences::HourCycle;
 use icu_decimal::preferences::NumberingSystem;
 use icu_experimental::dimension::currency::CurrencyType;
 use icu_normalizer::ComposingNormalizer;
@@ -94,7 +91,7 @@ pub(crate) enum ResolvedPresentation {
         options: ResolvedCurrencyOptions,
         layout: CurrencyLayout,
     },
-    DateTime(ResolvedDateTimeOptions),
+    DateTime(Vec<DateTimePart>),
 }
 
 /// Scientific notation and non-finite values use ASCII punctuation.
@@ -105,19 +102,11 @@ pub(crate) enum NumberLayout {
     Localized { integer_digits: u16 },
 }
 
-/// Date/time presentation retained for structured output.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ResolvedDateTimeOptions {
-    Date(Length),
-    Time(TimePrecision),
-    DateTime {
-        date: Length,
-        time: TimePrecision,
-    },
-    Fields {
-        field_set: CompositeFieldSet,
-        hour_cycle: Option<HourCycle>,
-    },
+/// Byte range of a semantic field within the stored text. Gaps are literals.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct DateTimePart {
+    pub(crate) kind: super::vm::FormatFieldKind<'static>,
+    pub(crate) range: Range<usize>,
 }
 
 /// Byte ranges within the stored presentation, after ICU rounds the amount.
