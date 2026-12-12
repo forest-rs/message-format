@@ -229,10 +229,9 @@ fn lower_parts_inner<'a>(
             }
             Part::Call(call) => {
                 emit_call(call, string_map, func_map, code)?;
-                let isolate = state.isolate
-                    && call.func.name == "string"
-                    && !call.func.options.iter().any(|option| option.key == "u:dir");
-                code.push(if isolate {
+                // Only the resolved value knows whether it has a direction
+                // of its own or needs the default isolation.
+                code.push(if state.isolate && call.func.name == "string" {
                     schema::Opcode::OutValIsolated
                 } else {
                     schema::Opcode::OutVal

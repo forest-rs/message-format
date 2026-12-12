@@ -444,6 +444,44 @@ mod tests {
     }
 
     #[test]
+    fn string_direction_inherits_unless_overridden() {
+        for (option, direction, opening, error) in [
+            ("u:dir=inherit", "rtl", "\u{2067}", None),
+            ("u:dir=$dir", "rtl", "\u{2067}", None),
+            ("u:dir=ltr", "ltr", "\u{2066}", None),
+            ("u:dir=$bad", "rtl", "\u{2067}", Some("bad-option")),
+            ("", "rtl", "\u{2067}", None),
+        ] {
+            let case = DifferentialCase {
+                id: "string-direction".into(),
+                src: ".local $s = {world :string u:dir=rtl} {{{$s :string u:id=greeting OPTION}}}"
+                    .replace("OPTION", option),
+                locale: default_locale(),
+                bidi_isolation: "default".into(),
+                params: BTreeMap::from([
+                    ("dir".into(), serde_json::json!("inherit")),
+                    ("bad".into(), serde_json::json!("up")),
+                ]),
+            };
+            let result = observe(&case);
+            assert_eq!(
+                result.errors,
+                error.into_iter().collect::<Vec<_>>(),
+                "{option}"
+            );
+            assert_eq!(
+                result.output,
+                Some(format!("{opening}world\u{2069}")),
+                "{option}"
+            );
+            assert_eq!(result.parts.len(), 3);
+            assert_eq!(result.parts[1]["dir"], direction);
+            assert_eq!(result.parts[1]["id"], "greeting");
+            assert_eq!(result.parts[1]["value"], "world");
+        }
+    }
+
+    #[test]
     fn isolation_surrounds_the_same_parts_and_diagnostics() {
         for src in [
             "Total {$x}",
@@ -451,6 +489,7 @@ mod tests {
             ".local $d = {|2024-02-20| :date} {{Day {$d}}}",
             "Hello {$missing}",
             "Hello {|world|}",
+            "Hello {world :string u:dir=inherit}",
         ] {
             let mut case = DifferentialCase {
                 id: "isolation".to_string(),
