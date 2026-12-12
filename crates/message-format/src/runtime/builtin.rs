@@ -563,7 +563,9 @@ impl BuiltinHost {
         validate_builtin_option_values(entry.func, &options)?;
 
         match entry.func {
-            BuiltinFn::String => Ok(Value::String(format_string(catalog, raw_arg, &options))),
+            BuiltinFn::String => Ok(Value::String(format_string(
+                catalog, raw_arg, &options, on_error,
+            ))),
             BuiltinFn::Number | BuiltinFn::Integer => {
                 let integer_only = entry.func == BuiltinFn::Integer;
                 if opts.iter().any(|(key_id, _)| {
@@ -1213,14 +1215,21 @@ fn format_string(
     catalog: &Catalog,
     value: &Value,
     options: &EffectiveOptions<'_>,
+    on_error: &mut dyn FnMut(MessageFunctionError),
 ) -> ResolvedString {
-    let dir = options.get(BuiltinOptionKey::UDir);
-    let direction = match dir.as_deref() {
-        None => StringDirection::Unspecified,
+    let inherited = match value {
+        Value::String(text) => text.direction,
+        _ => StringDirection::Unspecified,
+    };
+    let direction = match options.get(BuiltinOptionKey::UDir).as_deref() {
+        None | Some("inherit") => inherited,
         Some("ltr") => StringDirection::Ltr,
         Some("rtl") => StringDirection::Rtl,
         Some("auto") => StringDirection::Auto,
-        Some(_) => StringDirection::Unspecified,
+        Some(_) => {
+            on_error(MessageFunctionError::BadOption);
+            inherited
+        }
     };
     if let Value::Int(value) = value {
         let text = format_i64(*value);
@@ -2157,7 +2166,15 @@ fn validate_builtin_option_values(
     func: BuiltinFn,
     options: &EffectiveOptions<'_>,
 ) -> Result<(), FormatError> {
-    validate_enum_option(options, BuiltinOptionKey::UDir, &["ltr", "rtl", "auto"])?;
+    // :string resolves the direction itself so a bad option can be ignored
+    // without discarding the operand's direction or text.
+    if func != BuiltinFn::String {
+        validate_enum_option(
+            options,
+            BuiltinOptionKey::UDir,
+            &["ltr", "rtl", "auto", "inherit"],
+        )?;
+    }
     match func {
         BuiltinFn::Number | BuiltinFn::Integer => {}
         BuiltinFn::Date => {
