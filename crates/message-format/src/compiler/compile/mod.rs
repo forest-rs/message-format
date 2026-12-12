@@ -375,7 +375,6 @@ pub struct CatalogBuilder {
     function_manifest: Option<FunctionManifest>,
     sources: Vec<SourceInfo>,
     messages: Vec<Message>,
-    next_source_id: u32,
 }
 
 impl Default for CatalogBuilder {
@@ -399,7 +398,6 @@ impl CatalogBuilder {
             function_manifest: None,
             sources: Vec::new(),
             messages: Vec::new(),
-            next_source_id: 0,
         }
     }
 
@@ -414,11 +412,11 @@ impl CatalogBuilder {
         name: impl Into<String>,
         kind: SourceKind,
     ) -> Result<SourceId, CompileError> {
-        let id = SourceId(self.next_source_id);
-        self.next_source_id = self
-            .next_source_id
-            .checked_add(1)
-            .ok_or(CompileError::size_overflow("source id"))?;
+        // The source table is append-only. A source ID is its index.
+        let id = SourceId(
+            u32::try_from(self.sources.len())
+                .map_err(|_| CompileError::size_overflow("source id"))?,
+        );
         self.sources.push(SourceInfo {
             id,
             name: name.into(),
@@ -434,32 +432,25 @@ impl CatalogBuilder {
         let source_id = self
             .register_source(input.name, input.kind)
             .map_err(|error| BuildError::error(None, error))?;
-        let source_info = self
-            .sources
-            .iter()
-            .find(|source| source.id == source_id)
-            .cloned();
         let mut message = parse_single_message(input.source, Some(source_id)).map_err(|error| {
             BuildError::error(
-                source_info.map(|source| {
-                    Box::new(BuildErrorContext {
-                        source,
-                        message_id: input.message_id.to_string(),
-                        message_source: Some(input.source.to_string()),
-                        message_origin: Some(SourceSpan {
-                            source_id,
-                            byte_start: 0,
-                            byte_end: input.source.len(),
-                            line: Some(1),
-                            column: Some(1),
-                        }),
-                    })
-                }),
+                Some(Box::new(BuildErrorContext {
+                    source: self.sources[source_id.0 as usize].clone(),
+                    message_id: input.message_id.to_string(),
+                    message_source: Some(input.source.to_string()),
+                    message_origin: Some(SourceSpan {
+                        source_id,
+                        byte_start: 0,
+                        byte_end: input.source.len(),
+                        line: Some(1),
+                        column: Some(1),
+                    }),
+                })),
                 error,
             )
         })?;
         message.id = input.message_id.to_string();
-        self.add_message(message)?;
+        self.messages.push(message);
         Ok(source_id)
     }
 
@@ -467,36 +458,14 @@ impl CatalogBuilder {
     pub fn add_resource_input(&mut self, input: ResourceInput) -> Result<SourceId, BuildError> {
         #[cfg(feature = "profiling")]
         profiling::function_scope!();
-        let source_name = input.name.clone();
-        let source_kind = input.kind.clone();
         let source_id = self
             .register_source(input.name, input.kind)
             .map_err(|error| BuildError::error(None, error))?;
-
-        let source_info = SourceInfo {
-            id: source_id,
-            name: source_name.clone(),
-            kind: source_kind.clone(),
-        };
-
+        let source = &self.sources[source_id.0 as usize];
         for resource in input.resources {
-            let message = parse_message_resource(&resource, source_id).map_err(|error| {
-                BuildError::error(
-                    Some(Box::new(BuildErrorContext {
-                        source: source_info.clone(),
-                        message_id: resource.id.clone(),
-                        message_source: Some(resource.source.clone()),
-                        message_origin: resource
-                            .origin
-                            .as_ref()
-                            .map(|origin| resource_span_to_source_span(origin, source_id)),
-                    })),
-                    error,
-                )
-            })?;
-            self.add_message(message)?;
+            self.messages
+                .push(parse_message_resource(resource, source)?);
         }
-
         Ok(source_id)
     }
 
@@ -522,23 +491,7 @@ impl CatalogBuilder {
     pub fn compile(self) -> CompileReport {
         #[cfg(feature = "profiling")]
         profiling::function_scope!();
-        let Self {
-            options,
-            sources,
-            messages,
-            function_manifest,
-            next_source_id,
-        } = self;
-        compile_builder_report(
-            Self {
-                options,
-                function_manifest,
-                sources,
-                messages,
-                next_source_id,
-            },
-            Vec::new(),
-        )
+        compile_builder_report(self, Vec::new())
     }
 
     /// Compile into a binary catalog payload only.
@@ -678,8 +631,6 @@ fn collect_resource_input(
     input: ResourceInput,
     diagnostics: &mut Vec<BuildError>,
 ) {
-    let source_name = input.name.clone();
-    let source_kind = input.kind.clone();
     let source_id = match builder.register_source(input.name, input.kind) {
         Ok(source_id) => source_id,
         Err(error) => {
@@ -688,31 +639,11 @@ fn collect_resource_input(
         }
     };
 
-    let source_info = SourceInfo {
-        id: source_id,
-        name: source_name,
-        kind: source_kind,
-    };
-
+    let source = &builder.sources[source_id.0 as usize];
     for resource in input.resources {
-        match parse_message_resource(&resource, source_id) {
-            Ok(message) => {
-                if let Err(error) = builder.add_message(message) {
-                    diagnostics.push(error);
-                }
-            }
-            Err(error) => diagnostics.push(BuildError::error(
-                Some(Box::new(BuildErrorContext {
-                    source: source_info.clone(),
-                    message_id: resource.id.clone(),
-                    message_source: Some(resource.source.clone()),
-                    message_origin: resource
-                        .origin
-                        .as_ref()
-                        .map(|origin| resource_span_to_source_span(origin, source_id)),
-                })),
-                error,
-            )),
+        match parse_message_resource(resource, source) {
+            Ok(message) => builder.messages.push(message),
+            Err(error) => diagnostics.push(error),
         }
     }
 }
@@ -726,7 +657,6 @@ fn compile_builder_report(
         function_manifest,
         sources,
         messages,
-        next_source_id: _,
     } = builder;
 
     diagnostics.extend(collect_build_errors(
@@ -902,7 +832,7 @@ fn ensure_source_registered(sources: &[SourceInfo], message: &Message) -> Result
     let Some(origin) = &message.origin else {
         return Ok(());
     };
-    if sources.iter().any(|source| source.id == origin.source_id) {
+    if (origin.source_id.0 as usize) < sources.len() {
         return Ok(());
     }
     Err(BuildError::error(
@@ -929,17 +859,30 @@ fn build_source_map(messages: Vec<Message>, sources: Vec<SourceInfo>) -> SourceM
 }
 
 fn parse_message_resource(
-    resource: &MessageResource,
-    source_id: SourceId,
-) -> Result<Message, CompileError> {
-    let mut message = parse_single_message(&resource.source, Some(source_id))?;
-    message.id = resource.id.clone();
-    message.origin = resource
+    resource: MessageResource,
+    source: &SourceInfo,
+) -> Result<Message, BuildError> {
+    let origin = resource
         .origin
         .as_ref()
-        .map(|origin| resource_span_to_source_span(origin, source_id));
-    message.upstream_origin = resource.upstream_origin.clone();
-    Ok(message)
+        .map(|span| resource_span_to_source_span(span, source.id));
+    match parse_single_message(&resource.source, Some(source.id)) {
+        Ok(mut message) => {
+            message.id = resource.id;
+            message.origin = origin;
+            message.upstream_origin = resource.upstream_origin;
+            Ok(message)
+        }
+        Err(error) => Err(BuildError::error(
+            Some(Box::new(BuildErrorContext {
+                source: source.clone(),
+                message_id: resource.id,
+                message_source: Some(resource.source),
+                message_origin: origin,
+            })),
+            error,
+        )),
+    }
 }
 
 fn resource_span_to_source_span(origin: &ResourceSpan, source_id: SourceId) -> SourceSpan {
@@ -1568,10 +1511,7 @@ fn validate_function_operand(
 
 fn source_for_error(sources: &[SourceInfo], error: &CompileError) -> Option<SourceInfo> {
     let source_id = error.primary_source_id()?;
-    sources
-        .iter()
-        .find(|source| source.id == source_id)
-        .cloned()
+    sources.get(source_id.0 as usize).cloned()
 }
 
 fn message_context_for_error<'a>(
