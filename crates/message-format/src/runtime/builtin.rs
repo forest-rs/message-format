@@ -253,6 +253,8 @@ struct BuiltinEntry {
     func: BuiltinFn,
     options: Range<usize>,
     select_mode: BuiltinSelectMode,
+    // None preserves an invalid literal until the call can report bad-option.
+    direction: Option<ValueDirection>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -419,6 +421,7 @@ impl BuiltinHostCatalogIndex {
                 continue;
             };
             let start = static_options.len();
+            let mut direction = Some(ValueDirection::Unspecified);
             for &(key_str_id, value_str_id) in &entry.static_options {
                 let key = catalog
                     .string(key_str_id)
@@ -434,11 +437,15 @@ impl BuiltinHostCatalogIndex {
                 let Some(key) = parse_builtin_option_key(&key) else {
                     continue;
                 };
-                let value = if value.chars().any(is_bidi_control) {
-                    Value::Str(strip_bidi_controls(value))
-                } else {
-                    Value::StrRef(value_str_id)
-                };
+                let normalized = value
+                    .chars()
+                    .any(is_bidi_control)
+                    .then(|| strip_bidi_controls(value));
+                if key == BuiltinOptionKey::UDir {
+                    direction = ValueDirection::parse(normalized.as_deref().unwrap_or(value));
+                    continue;
+                }
+                let value = normalized.map_or(Value::StrRef(value_str_id), Value::Str);
                 static_options.push(StaticOption { key, value });
             }
             let options = start..static_options.len();
@@ -448,6 +455,7 @@ impl BuiltinHostCatalogIndex {
                 func: builtin,
                 options,
                 select_mode,
+                direction,
             }));
         }
 
@@ -602,8 +610,8 @@ impl BuiltinHost {
         if matches!(raw_arg, Value::FunctionFallback(_)) {
             return Err(bad_operand());
         }
-        let (options, direction) =
-            EffectiveOptions::resolve(entry, opts, catalog, index, raw_arg, on_error)?;
+        let options = EffectiveOptions::new(entry, opts, catalog, index, on_error);
+        let direction = options.validate_and_resolve_direction(entry, raw_arg, on_error)?;
 
         let mut result = match entry.func {
             BuiltinFn::String => Ok(Value::String(format_string(catalog, raw_arg, direction))),
@@ -779,16 +787,28 @@ impl Host for BuiltinHost {
             return Err(HostCallError::UnknownFunction { fn_id });
         };
         if !opts.has_raw_options()
-            && matches!(entry.func, BuiltinFn::Number | BuiltinFn::Integer)
             && entry.options.is_empty()
-            && let Some(Value::Int(value)) = args.first()
+            && let Some(direction) = entry.direction
         {
-            return Ok(Value::Number(ResolvedNumber::new(
-                NumberValue::Integer(*value),
-                NumberFormatOptions::DEFAULT,
-                NumberSelection::Plural,
-                false,
-            )));
+            match (entry.func, args.first()) {
+                (BuiltinFn::Number | BuiltinFn::Integer, Some(Value::Int(value))) => {
+                    let mut number = ResolvedNumber::new(
+                        NumberValue::Integer(*value),
+                        NumberFormatOptions::DEFAULT,
+                        NumberSelection::Plural,
+                        false,
+                    );
+                    number.direction = direction;
+                    return Ok(Value::Number(number));
+                }
+                (BuiltinFn::String, Some(operand))
+                    if !matches!(operand, Value::FunctionFallback(_)) =>
+                {
+                    let direction = direction.or_inherit(operand);
+                    return Ok(Value::String(format_string(catalog, operand, direction)));
+                }
+                _ => {}
+            }
         }
         Self::apply(
             catalog,
@@ -817,34 +837,32 @@ impl Host for BuiltinHost {
         let Some(entry) = index.by_id.get(usize::from(fn_id)).and_then(Option::as_ref) else {
             return Err(HostCallError::UnknownFunction { fn_id });
         };
-        if matches!(entry.func, BuiltinFn::Number | BuiltinFn::Integer)
-            && !opts.has_raw_options()
+        if !opts.has_raw_options()
             && entry.options.is_empty()
+            && let Some(direction) = entry.direction
             && let Some(Value::Int(amount)) = args.first()
         {
-            self.write_integer(*amount, sink, ValueDirection::Unspecified)
-                .map_err(into_host_call_error)?;
-            return Ok(None);
-        }
-        if entry.func == BuiltinFn::Percent
-            && !opts.has_raw_options()
-            && entry.options.is_empty()
-            && let Some(Value::Int(amount)) = args.first()
-        {
-            let mut decimal = Decimal::from(*amount);
-            if *amount != 0 {
-                decimal.multiply_pow10(2);
+            if matches!(entry.func, BuiltinFn::Number | BuiltinFn::Integer) {
+                self.write_integer(*amount, sink, direction)
+                    .map_err(into_host_call_error)?;
+                return Ok(None);
             }
-            let formatter = cached_percent_formatter(
-                &self.locale,
-                &mut self.icu_formatters,
-                NumberGrouping::Auto,
-                None,
-                PercentDisplay::Standard,
-            )
-            .map_err(into_host_call_error)?;
-            DirectOutput(sink, ValueDirection::Unspecified).write(&formatter.format(&decimal));
-            return Ok(None);
+            if entry.func == BuiltinFn::Percent {
+                let mut decimal = Decimal::from(*amount);
+                if *amount != 0 {
+                    decimal.multiply_pow10(2);
+                }
+                let formatter = cached_percent_formatter(
+                    &self.locale,
+                    &mut self.icu_formatters,
+                    NumberGrouping::Auto,
+                    None,
+                    PercentDisplay::Standard,
+                )
+                .map_err(into_host_call_error)?;
+                DirectOutput(sink, direction).write(&formatter.format(&decimal));
+                return Ok(None);
+            }
         }
         if !matches!(
             entry.func,
@@ -860,9 +878,10 @@ impl Host for BuiltinHost {
         if matches!(raw_arg, Value::FunctionFallback(_)) {
             return Err(into_host_call_error(bad_operand()));
         }
-        let (options, direction) =
-            EffectiveOptions::resolve(entry, opts, catalog, index, raw_arg, on_error)
-                .map_err(into_host_call_error)?;
+        let options = EffectiveOptions::new(entry, opts, catalog, index, on_error);
+        let direction = options
+            .validate_and_resolve_direction(entry, raw_arg, on_error)
+            .map_err(into_host_call_error)?;
         let mut output = DirectOutput(sink, direction);
         match entry.func {
             BuiltinFn::Currency => {
@@ -928,6 +947,7 @@ impl Host for BuiltinHost {
         };
         if !opts.has_raw_options()
             && matches!(entry.func, BuiltinFn::Number | BuiltinFn::Integer)
+            && entry.direction.is_some()
             && index.static_options[entry.options.clone()]
                 .iter()
                 .all(|option| option.key == BuiltinOptionKey::Select)
@@ -965,9 +985,10 @@ impl Host for BuiltinHost {
             let Some(raw_arg) = args.first() else {
                 return Err(into_host_call_error(bad_operand()));
             };
-            let (options, _) =
-                EffectiveOptions::resolve(entry, opts, catalog, index, raw_arg, on_error)
-                    .map_err(into_host_call_error)?;
+            let options = EffectiveOptions::new(entry, opts, catalog, index, on_error);
+            options
+                .validate_and_resolve_direction(entry, raw_arg, on_error)
+                .map_err(into_host_call_error)?;
             let (_, number) =
                 resolve_percent(raw_arg, catalog, &options).map_err(into_host_call_error)?;
             return project_resolved_number(self, index, &number).map_err(into_host_call_error);
@@ -1190,6 +1211,25 @@ fn plain_text<'a>(catalog: &'a Catalog, value: &'a Value) -> Cow<'a, str> {
         Value::Number(number) => Cow::Owned(number.text()),
         Value::Formatted(value) => Cow::Borrowed(value.text()),
         Value::ResolvedSelect(value) => Cow::Borrowed(value.text()),
+    }
+}
+
+impl ValueDirection {
+    fn parse(value: &str) -> Option<Self> {
+        match value {
+            "inherit" => Some(Self::Unspecified),
+            "ltr" => Some(Self::Ltr),
+            "rtl" => Some(Self::Rtl),
+            "auto" => Some(Self::Auto),
+            _ => None,
+        }
+    }
+
+    fn or_inherit(self, operand: &Value) -> Self {
+        match self {
+            Self::Unspecified => operand.direction(),
+            direction => direction,
+        }
     }
 }
 
@@ -2927,6 +2967,7 @@ fn format_test_function(
 struct EffectiveOptions<'a> {
     values: [Option<&'a Value>; BUILTIN_OPTION_KEY_COUNT],
     runtime_options: FunctionOptions<'a>,
+    has_invalid_runtime_key: bool,
     catalog: &'a Catalog,
     option_keys_by_str_id: &'a BTreeMap<u32, BuiltinOptionKey>,
 }
@@ -2941,14 +2982,13 @@ impl<'a> EffectiveOptions<'a> {
             .any(|(id, candidate)| *candidate == key && self.runtime_options.was_dynamic(*id))
     }
 
-    fn resolve(
+    fn new(
         entry: &BuiltinEntry,
         runtime: FunctionOptions<'a>,
         catalog: &'a Catalog,
         index: &'a BuiltinHostCatalogIndex,
-        operand: &Value,
         on_error: &mut dyn FnMut(MessageFunctionError),
-    ) -> Result<(Self, ValueDirection), FormatError> {
+    ) -> Self {
         let base = &index.static_options[entry.options.clone()];
         let option_keys_by_str_id = &index.option_keys_by_str_id;
         // Overlay runtime values on the static ones. The last occurrence of
@@ -2957,9 +2997,11 @@ impl<'a> EffectiveOptions<'a> {
         for option in base {
             values[option.key as usize] = Some(&option.value);
         }
+        let mut has_invalid_runtime_key = false;
         for (key_id, value) in runtime.iter() {
             if catalog.pool_string_opt(key_id).is_none() {
-                return Err(bad_option());
+                has_invalid_runtime_key = true;
+                continue;
             }
             let Some(runtime_key) = option_keys_by_str_id.get(&key_id) else {
                 continue;
@@ -2977,24 +3019,34 @@ impl<'a> EffectiveOptions<'a> {
             }
             values[*runtime_key as usize] = Some(value);
         }
-        let options = Self {
+        Self {
             values,
             runtime_options: runtime,
+            has_invalid_runtime_key,
             catalog,
             option_keys_by_str_id,
-        };
-        validate_builtin_option_values(entry.func, &options)?;
-        let direction = match options.get(BuiltinOptionKey::UDir).as_deref() {
-            None | Some("inherit") => operand.direction(),
-            Some("ltr") => ValueDirection::Ltr,
-            Some("rtl") => ValueDirection::Rtl,
-            Some("auto") => ValueDirection::Auto,
-            Some(_) => {
-                on_error(MessageFunctionError::BadOption);
-                operand.direction()
-            }
-        };
-        Ok((options, direction))
+        }
+    }
+
+    fn validate_and_resolve_direction(
+        &self,
+        entry: &BuiltinEntry,
+        operand: &Value,
+        on_error: &mut dyn FnMut(MessageFunctionError),
+    ) -> Result<ValueDirection, FormatError> {
+        if self.has_invalid_runtime_key {
+            return Err(bad_option());
+        }
+        validate_builtin_option_values(entry.func, self)?;
+        let requested = self
+            .get(BuiltinOptionKey::UDir)
+            .as_deref()
+            .map_or(entry.direction, ValueDirection::parse);
+        let direction = requested.unwrap_or_else(|| {
+            on_error(MessageFunctionError::BadOption);
+            ValueDirection::Unspecified
+        });
+        Ok(direction.or_inherit(operand))
     }
 
     fn get(&self, key: BuiltinOptionKey) -> Option<Cow<'a, str>> {
@@ -4729,6 +4781,33 @@ mod tests {
             .call(0, &[Value::Float(4.2)], FunctionOptions::new(&[]))
             .expect("formatted");
         assert_number_rendered(&mut host, out, "4.20");
+    }
+
+    #[test]
+    fn runtime_direction_replaces_an_invalid_literal_before_validation() {
+        let mut host = builtin_host(&["number u:dir=up"]);
+        let key = host.catalog.string_id("u:dir").unwrap();
+        let mut errors = Vec::new();
+        let mut render = |opts| {
+            let value = Host::call(
+                &mut host.host,
+                host.catalog,
+                &host.index,
+                0,
+                &[Value::Int(1234)],
+                opts,
+                &mut |error| errors.push(error),
+            )
+            .unwrap();
+            host.structured(&value).value
+        };
+        let runtime = [(key, Value::Str("rtl".into()))];
+        assert_eq!(
+            render(FunctionOptions::new(&runtime)),
+            "\u{2067}1,234\u{2069}"
+        );
+        assert_eq!(render(FunctionOptions::new(&[])), "1,234");
+        assert_eq!(errors, [MessageFunctionError::BadOption]);
     }
 
     #[test]
