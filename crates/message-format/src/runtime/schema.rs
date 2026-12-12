@@ -116,6 +116,7 @@ pub enum Opcode {
 impl Opcode {
     /// Instruction width in bytes (opcode byte + operands).
     #[must_use]
+    #[inline]
     pub fn bytes(self) -> usize {
         match self {
             Self::Halt => 1,
@@ -149,6 +150,7 @@ impl Opcode {
 impl TryFrom<u8> for Opcode {
     type Error = u8;
 
+    #[inline]
     fn try_from(value: u8) -> Result<Self, u8> {
         match value {
             0x00 => Ok(Self::Halt),
@@ -259,6 +261,7 @@ pub fn decode(code: &[u8], pc: u32) -> Result<Decoded, CatalogError> {
     })
 }
 
+#[inline]
 pub(crate) fn decode_opcode_and_next_pc(
     code: &[u8],
     pc: u32,
