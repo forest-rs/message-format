@@ -204,7 +204,11 @@ impl Catalog {
             .map(|idx| self.messages[idx].entry_pc)
     }
 
-    /// Resolve a string-pool id by string contents.
+    /// Resolve a string-pool ID by exact string contents.
+    ///
+    /// This also covers literal text, so canonically equivalent Unicode
+    /// spellings can have distinct IDs. Use [`super::MessageArgs`] for
+    /// argument lookup by name.
     ///
     /// This is intended for setup-time resolution of ids that callers can cache
     /// across repeated formatting calls.

@@ -7,6 +7,7 @@ use alloc::string::ToString;
 use alloc::{boxed::Box, collections::BTreeMap, string::String, vec::Vec};
 use core::{error::Error, fmt};
 
+use crate::common::text::normalized_name;
 use crate::runtime::Catalog;
 
 use fixed_decimal::Decimal;
@@ -15,6 +16,7 @@ use icu_datetime::options::{Length, TimePrecision};
 use icu_datetime::preferences::HourCycle;
 use icu_decimal::preferences::NumberingSystem;
 use icu_experimental::dimension::currency::CurrencyType;
+use icu_normalizer::ComposingNormalizer;
 
 /// String-pool identifier.
 pub type StrId = u32;
@@ -488,8 +490,10 @@ impl Error for ArgNameError {}
 /// catalog and stores the resulting [`StrId`] pairs for reuse.
 ///
 /// This is an ergonomic layer on top of the runtime's id-keyed [`Args`] model.
-/// Name lookup happens when you call [`MessageArgs::insert`] or
-/// [`MessageArgs::push`], not during formatting.
+/// [`MessageArgs::insert`] and [`MessageArgs::push`] compare names using Unicode
+/// canonical equivalence (NFC). Case and argument values are preserved.
+/// Pass this buffer directly as [`Args`] to resolve alternate spellings in
+/// a catalog. The raw ID pairs from [`Self::as_slice`] use exact IDs.
 ///
 /// ```rust,no_run
 /// use message_format::runtime::{Catalog, MessageArgs};
@@ -542,7 +546,10 @@ impl<'a> MessageArgs<'a> {
         Ok(())
     }
 
-    /// Inserts or replaces one argument by a previously resolved string id.
+    /// Inserts or replaces one argument by its exact string ID.
+    ///
+    /// When looking up a value, an exact ID takes precedence over any
+    /// canonically equivalent name.
     pub fn insert_id(&mut self, key: StrId, value: Value) -> Option<Value> {
         if let Some((_, existing)) = self.values.iter_mut().find(|(id, _)| *id == key) {
             return Some(core::mem::replace(existing, value));
@@ -567,8 +574,20 @@ impl<'a> MessageArgs<'a> {
     }
 
     fn lookup(&self, name: &str) -> Result<StrId, ArgNameError> {
-        self.catalog
-            .string_id(name)
+        let normalized = normalized_name(name);
+        if let Some(id) = self.catalog.string_id(&normalized) {
+            return Ok(id);
+        }
+        // The compiler preserves the original spelling of source variables.
+        let nfc = ComposingNormalizer::new_nfc();
+        (0..self.catalog.string_count())
+            .find_map(|index| {
+                let id = StrId::try_from(index).ok()?;
+                let candidate = self.catalog.pool_string_opt(id)?;
+                (!candidate.is_ascii()
+                    && nfc.normalize_iter(candidate.chars()).eq(normalized.chars()))
+                .then_some(id)
+            })
             .ok_or_else(|| ArgNameError { name: name.into() })
     }
 }
@@ -609,7 +628,21 @@ impl<const N: usize> Args for [(StrId, Value); N] {
 
 impl Args for MessageArgs<'_> {
     fn get_ref(&self, key: StrId) -> Option<&Value> {
-        Args::get_ref(self.values.as_slice(), key)
+        if let Some(value) = Args::get_ref(self.values.as_slice(), key) {
+            return Some(value);
+        }
+        let name = self.catalog.pool_string_opt(key)?;
+        let ascii = name.is_ascii();
+        let nfc = ComposingNormalizer::new_nfc();
+        self.values.iter().find_map(|(id, value)| {
+            let candidate = self.catalog.pool_string_opt(*id)?;
+            if ascii && candidate.is_ascii() {
+                return None;
+            }
+            nfc.normalize_iter(name.chars())
+                .eq(nfc.normalize_iter(candidate.chars()))
+                .then_some(value)
+        })
     }
 }
 

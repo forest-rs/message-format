@@ -1,8 +1,10 @@
 // Copyright 2026 the Message Format Authors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-use alloc::{string::String, vec::Vec};
+use alloc::{borrow::Cow, string::String, vec::Vec};
+use icu_normalizer::ComposingNormalizer;
 
+use crate::common::text::normalized_name;
 use crate::runtime;
 
 /// Named argument buffer for facade formatting APIs.
@@ -10,6 +12,10 @@ use crate::runtime;
 /// Unlike [`runtime::MessageArgs`], this type is not bound to one concrete
 /// runtime catalog. Names are resolved against the active catalog of the
 /// formatter at format time, which keeps bundle-based locale lookup coherent.
+///
+/// Names are stored in Unicode Normalization Form C (NFC). For example,
+/// `"café"` and `"cafe\u{301}"` set the same argument. Names are case-sensitive.
+/// String values retain their original spelling.
 ///
 /// Unknown names are ignored when resolved against a catalog. That matches the
 /// facade's plain-string focus: extra arguments do not fail formatting, while
@@ -74,7 +80,10 @@ impl MessageArgs {
         name: impl Into<String>,
         value: impl Into<runtime::Value>,
     ) -> Option<runtime::Value> {
-        let name = name.into();
+        let mut name = name.into();
+        if let Cow::Owned(nfc) = normalized_name(&name) {
+            name = nfc;
+        }
         let value = value.into();
         if let Some((_, existing)) = self.values.iter_mut().find(|(key, _)| *key == name) {
             return Some(core::mem::replace(existing, value));
@@ -93,32 +102,50 @@ impl MessageArgs {
         self.values.clear();
     }
 
-    /// Returns the buffered named values as a slice.
+    /// Returns the buffered values with their NFC argument names.
     #[must_use]
     pub fn as_slice(&self) -> &[(String, runtime::Value)] {
         self.values.as_slice()
     }
 
-    pub(crate) fn resolve<'a>(&'a self, catalog: &runtime::Catalog) -> impl runtime::Args + 'a {
-        let mut resolved = Vec::with_capacity(self.values.len());
-        for (name, value) in &self.values {
-            if let Some(id) = catalog.string_id(name) {
-                resolved.push((id, value));
-            }
+    pub(crate) fn resolve<'a>(&'a self, catalog: &'a runtime::Catalog) -> impl runtime::Args + 'a {
+        let ids = self
+            .values
+            .iter()
+            .map(|(name, _)| catalog.string_id(name))
+            .collect();
+        BoundArgs {
+            catalog,
+            args: self,
+            ids,
         }
-        BoundArgs(resolved)
     }
 }
 
-// Resolve names once per message. Repeated placeholders compare catalog IDs
-// and borrow the original values, including owned strings and decimals.
-struct BoundArgs<'a>(Vec<(runtime::StrId, &'a runtime::Value)>);
+// Cache one ID per argument in insertion order. Even a successful lookup
+// may have found a literal while the variable uses a different spelling.
+// Compare names only for unresolved reads, never across the entire pool.
+struct BoundArgs<'a> {
+    catalog: &'a runtime::Catalog,
+    args: &'a MessageArgs,
+    ids: Vec<Option<runtime::StrId>>,
+}
 
 impl runtime::Args for BoundArgs<'_> {
     fn get_ref(&self, key: runtime::StrId) -> Option<&runtime::Value> {
-        self.0
-            .iter()
-            .find_map(|(id, value)| (*id == key).then_some(*value))
+        if let Some(index) = self.ids.iter().position(|id| *id == Some(key)) {
+            return Some(&self.args.values[index].1);
+        }
+        let name = self.catalog.pool_string_opt(key)?;
+        if name.is_ascii() {
+            return None;
+        }
+        let nfc = ComposingNormalizer::new_nfc();
+        self.args.values.iter().find_map(|(candidate, value)| {
+            nfc.normalize_iter(name.chars())
+                .eq(candidate.chars())
+                .then_some(value)
+        })
     }
 }
 
@@ -128,6 +155,84 @@ mod tests {
 
     use super::MessageArgs;
     use crate::runtime;
+
+    #[cfg(feature = "compile")]
+    #[test]
+    fn named_arguments_match_equivalent_spellings_in_both_apis() {
+        let locale = "en".parse().unwrap();
+        for (source, expected) in [
+            ("{$café}", "2"),
+            ("{$cafe\u{301}}", "2"),
+            (".input {$cafe\u{301}} {{{$café}}}", "2"),
+            ("{$café} {$cafe\u{301}}", "2 2"),
+            ("{|café|} {$cafe\u{301}}", "café 2"),
+            ("{|cafe\u{301}|} {$café}", "cafe\u{301} 2"),
+            (
+                "{$cafe\u{301}} {1 :number minimumFractionDigits=$café}",
+                "2 1.00",
+            ),
+        ] {
+            let catalog = runtime::Catalog::compile_str(source).unwrap();
+            let mut facade = catalog.formatter_for_locale(&locale).unwrap();
+            let host = runtime::BuiltinHost::new(&locale).unwrap();
+            let mut formatter = runtime::Formatter::new(&catalog, host).unwrap();
+            let message = formatter.resolve("main").unwrap();
+            for name in ["café", "cafe\u{301}"] {
+                let mut args = MessageArgs::new();
+                args.insert(name, 2_i64);
+                assert_eq!(
+                    facade.format_by_id("main", &args).unwrap(),
+                    expected,
+                    "{source}: {name:?}"
+                );
+                let mut bound = runtime::MessageArgs::new(&catalog);
+                bound.insert(name, 2_i64).unwrap();
+                let mut out = String::new();
+                let mut diagnostics = alloc::vec::Vec::new();
+                formatter
+                    .format_to(message, &bound, &mut out, Some(&mut diagnostics))
+                    .unwrap();
+                assert_eq!(out, expected, "{source}: {name:?}");
+                assert!(diagnostics.is_empty(), "{diagnostics:?}");
+            }
+        }
+    }
+
+    #[cfg(feature = "compile")]
+    #[test]
+    fn equivalent_names_replace_without_merging_catalog_strings() {
+        use crate::runtime::Args;
+        let catalog = runtime::Catalog::compile_str("{$K} {$K}").unwrap();
+        let first = catalog.string_id("K").unwrap();
+        let second = catalog.string_id("K").unwrap();
+        assert_ne!(first, second);
+
+        let mut args = MessageArgs::new();
+        args.insert("K", 1_i64);
+        assert_eq!(args.insert("K", 2_i64), Some(runtime::Value::Int(1)));
+        assert_eq!(args.as_slice(), &[("K".into(), runtime::Value::Int(2))]);
+        let resolved = args.resolve(&catalog);
+        let mut bound = runtime::MessageArgs::new(&catalog);
+        bound.insert("K", 1_i64).unwrap();
+        assert_eq!(
+            bound.insert("K", 2_i64).unwrap(),
+            Some(runtime::Value::Int(1))
+        );
+        assert_eq!(bound.as_slice().len(), 1);
+        for id in [first, second] {
+            assert_eq!(resolved.get_ref(id), Some(&runtime::Value::Int(2)));
+            assert_eq!(bound.get_ref(id), Some(&runtime::Value::Int(2)));
+        }
+
+        assert_eq!(bound.as_slice().get_ref(second), None);
+        bound.insert_id(second, runtime::Value::Int(3));
+        assert_eq!(bound.get_ref(second), Some(&runtime::Value::Int(3)));
+        assert_eq!(bound.get_ref(first), Some(&runtime::Value::Int(2)));
+
+        assert_eq!(bound.insert("k", 3_i64).unwrap_err().name(), "k");
+        let unknown = "cafe\u{301}";
+        assert_eq!(bound.insert(unknown, 3_i64).unwrap_err().name(), unknown);
+    }
 
     #[cfg(feature = "compile")]
     #[test]

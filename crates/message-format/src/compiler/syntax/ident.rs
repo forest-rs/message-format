@@ -3,7 +3,7 @@
 
 //! Shared identifier and bidi-control helpers for syntax and semantic passes.
 
-use alloc::{borrow::Cow, string::String};
+use alloc::string::String;
 use icu_normalizer::ComposingNormalizer;
 
 /// Returns `true` when `value` is a valid MF2 identifier.
@@ -32,7 +32,7 @@ pub(crate) fn is_identifier_continue_char(ch: char) -> bool {
     crate::compiler::syntax::charset::is_name_char(ch)
 }
 
-use crate::common::text::{is_bidi_control, strip_bidi_controls};
+use crate::common::text::{is_bidi_control, normalized_name, strip_bidi_controls};
 
 /// Returns `true` for MF2 whitespace and bidi controls.
 pub(crate) fn is_ignorable_char(ch: char) -> bool {
@@ -48,15 +48,6 @@ pub(crate) fn canonicalize_identifier(value: &str) -> String {
             .into_owned();
     }
     normalized_name(value).into_owned()
-}
-
-/// Names without bidi controls can usually borrow the source unchanged.
-pub(crate) fn normalized_name(value: &str) -> Cow<'_, str> {
-    if value.is_ascii() {
-        Cow::Borrowed(value)
-    } else {
-        ComposingNormalizer::new_nfc().normalize(value)
-    }
 }
 
 /// Trim boundary whitespace/bidi controls and reject embedded bidi controls.
