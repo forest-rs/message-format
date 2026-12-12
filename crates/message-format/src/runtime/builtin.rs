@@ -50,8 +50,8 @@ use crate::runtime::{
         UnsupportedOperation,
     },
     value::{
-        CurrencyDisplay, CurrencySign, NumberFormatOptions, NumberGrouping, NumberLayout,
-        NumberNotation, NumberSelection, NumberSignDisplay, NumberStyle, NumberValue,
+        CurrencyDisplay, CurrencyLayout, CurrencySign, NumberFormatOptions, NumberGrouping,
+        NumberLayout, NumberNotation, NumberSelection, NumberSignDisplay, NumberStyle, NumberValue,
         ResolvedCurrencyOptions, ResolvedDateTimeOptions, ResolvedFormatted, ResolvedNumber,
         ResolvedPresentation, ResolvedSelect, ResolvedString, Value, ValueDirection,
     },
@@ -556,6 +556,12 @@ impl BuiltinHostCatalogIndex {
 /// Codes are case-insensitive. Convert the amount before passing it to
 /// the formatter if a different currency is required.
 ///
+/// Structured fields describe the displayed amount after currency rounding.
+/// For example, in English, `{999.999 :currency currency=USD}` produces
+/// `$1,000.00` with a grouping separator and a two-digit fraction. A sink
+/// can inspect these fields on each use of the stored value without parsing
+/// the localized string or formatting the original amount again.
+///
 /// # Date and time operands
 ///
 /// `:date`, `:time` and `:datetime` accept `YYYY-MM-DD` or a date followed by
@@ -699,14 +705,14 @@ impl BuiltinHost {
                 ))))
             }
             BuiltinFn::Currency => {
-                let mut formatted = String::new();
+                let mut output = CurrencyOutput::default();
                 let currency = render_currency(
                     raw_arg,
                     catalog,
                     locale,
                     &mut icu_formatters.currency,
                     &options,
-                    &mut formatted,
+                    &mut output,
                 )?;
                 let source = match raw_arg {
                     Value::Formatted(value) => value.source.clone(),
@@ -714,8 +720,11 @@ impl BuiltinHost {
                 };
                 Ok(Value::Formatted(Box::new(ResolvedFormatted::from_parts(
                     source,
-                    formatted,
-                    ResolvedPresentation::Currency(currency),
+                    output.text,
+                    ResolvedPresentation::Currency {
+                        options: currency,
+                        layout: output.layout,
+                    },
                 ))))
             }
             BuiltinFn::Offset => Ok(Value::Number(resolve_offset(raw_arg, catalog, &options)?)),
@@ -1702,14 +1711,8 @@ fn emit_resolved_parts(
                 locale, cache, catalog, value, *options,
             )?);
         }
-        ResolvedPresentation::Currency(options) => {
-            emit(&format_resolved_currency_parts(
-                locale,
-                &mut cache.currency,
-                catalog,
-                value,
-                options,
-            )?);
+        ResolvedPresentation::Currency { options, layout } => {
+            emit(currency_parts(value.text(), options.display, layout).as_slice());
         }
         ResolvedPresentation::Percent { layout, .. } => {
             emit_number_parts(value.text(), *layout, emit);
@@ -2704,7 +2707,7 @@ fn resolve_currency<'a>(
 ) -> Result<(Cow<'a, Decimal>, ResolvedCurrencyOptions), FormatError> {
     let inherited = match value {
         Value::Formatted(value) => match &value.presentation {
-            ResolvedPresentation::Currency(options) => Some(options),
+            ResolvedPresentation::Currency { options, .. } => Some(options),
             _ => None,
         },
         _ => None,
@@ -2803,77 +2806,145 @@ fn cached_currency_formatter<'a>(
         .formatter)
 }
 
-fn format_resolved_currency_parts(
-    locale: &Locale,
-    cache: &mut Option<CachedCurrencyFormatter>,
-    catalog: &Catalog,
-    value: &ResolvedFormatted,
-    options: &ResolvedCurrencyOptions,
-) -> Result<Vec<FormatField<'static>>, FormatError> {
-    let number = match parse_number_value(&value.source, catalog)? {
-        NumberValue::Integer(value) => Decimal::from(value),
-        NumberValue::Decimal(value) => *value,
-        NumberValue::NonFinite(_) => return Err(bad_operand()),
-    };
-    let formatter = cached_currency_formatter(locale, cache, options)?;
-    let formatted = formatter.format_fixed_decimal(&number);
-    let fields = collect_icu_parts(&formatted, PartCategory::Decimal)?;
-    Ok(label_currency_parts(fields, options.display))
+#[derive(Default)]
+struct CurrencyOutput {
+    text: String,
+    layout: CurrencyLayout,
 }
 
-fn label_currency_parts(
-    fields: Vec<FormatField<'static>>,
-    display: CurrencyDisplay,
-) -> Vec<FormatField<'static>> {
-    if display == CurrencyDisplay::Never {
-        return fields;
+impl PresentationOutput for CurrencyOutput {
+    fn write(&mut self, value: &impl Writeable) {
+        value
+            .write_to_parts(self)
+            .expect("writing to String cannot fail");
     }
-    let mut labeled = Vec::with_capacity(fields.len() + 2);
-    for field in fields {
-        if field.kind != FormatFieldKind::LITERAL {
-            labeled.push(field);
-            continue;
-        }
-        let value = field.value.into_owned();
-        if display == CurrencyDisplay::Name {
-            let start = value.len() - value.trim_start().len();
-            let end = value.trim_end().len();
-            if start >= end {
-                push_owned_field(&mut labeled, FormatFieldKind::LITERAL, &value);
-                continue;
+}
+
+impl fmt::Write for CurrencyOutput {
+    fn write_str(&mut self, value: &str) -> fmt::Result {
+        self.text.push_str(value);
+        Ok(())
+    }
+
+    fn write_char(&mut self, ch: char) -> fmt::Result {
+        self.text.push(ch);
+        Ok(())
+    }
+}
+
+impl PartsWrite for CurrencyOutput {
+    type SubPartsWrite = Self;
+
+    fn with_part(
+        &mut self,
+        part: Part,
+        mut write: impl FnMut(&mut Self) -> fmt::Result,
+    ) -> fmt::Result {
+        use icu_decimal::parts;
+        let start = self.text.len();
+        write(self)?;
+        let end = self.text.len();
+        match part {
+            parts::INTEGER => {
+                self.layout.integer = start..end;
+                self.layout.fraction = end..end;
             }
-            push_owned_field(&mut labeled, FormatFieldKind::LITERAL, &value[..start]);
-            push_owned_field(&mut labeled, FormatFieldKind::CURRENCY, &value[start..end]);
-            push_owned_field(&mut labeled, FormatFieldKind::LITERAL, &value[end..]);
-            continue;
-        }
-        let mut current_kind = None;
-        let mut current = String::new();
-        for ch in value.chars() {
-            let kind = match ch {
-                '+' | '＋' => FormatFieldKind::PLUS_SIGN,
-                '-' | '−' => FormatFieldKind::MINUS_SIGN,
-                '(' | ')' | '\u{200e}' | '\u{200f}' | '\u{2066}' | '\u{2067}' | '\u{2068}'
-                | '\u{2069}'
-                    if !ch.is_whitespace() =>
-                {
-                    FormatFieldKind::LITERAL
+            parts::FRACTION => self.layout.fraction = start..end,
+            parts::MINUS_SIGN | parts::PLUS_SIGN => {
+                self.layout.sign = if part == parts::MINUS_SIGN {
+                    Sign::Negative
+                } else {
+                    Sign::Positive
+                };
+                // Only ICU's compiled sign pattern contributes these bytes.
+                let len = u16::try_from(end - start).expect("ICU sign affix fits in u16");
+                if start == 0 {
+                    self.layout.prefix = len;
+                } else {
+                    self.layout.suffix = len;
                 }
-                _ if ch.is_whitespace() => FormatFieldKind::LITERAL,
-                _ => FormatFieldKind::CURRENCY,
-            };
-            if current_kind.is_some_and(|active| active != kind) {
-                push_owned_field(&mut labeled, current_kind.expect("field kind"), &current);
-                current.clear();
             }
-            current_kind = Some(kind);
-            current.push(ch);
+            _ => {}
         }
-        if let Some(kind) = current_kind {
-            push_owned_field(&mut labeled, kind, &current);
+        Ok(())
+    }
+}
+
+fn currency_parts<'a>(
+    text: &'a str,
+    display: CurrencyDisplay,
+    layout: &CurrencyLayout,
+) -> BorrowedFields<'a> {
+    let mut fields = BorrowedFields::new();
+    let sign = match layout.sign {
+        Sign::Positive => FormatFieldKind::PLUS_SIGN,
+        Sign::Negative => FormatFieldKind::MINUS_SIGN,
+        Sign::None => FormatFieldKind::LITERAL,
+    };
+    let prefix = usize::from(layout.prefix);
+    let suffix = text.len() - usize::from(layout.suffix);
+    fields.push(sign, &text[..prefix]);
+    currency_affix(&mut fields, &text[prefix..layout.integer.start], display);
+    field_runs(&mut fields, &text[layout.integer.clone()], |ch| {
+        if is_number_digit(ch) {
+            FormatFieldKind::INTEGER
+        } else {
+            FormatFieldKind::GROUP
+        }
+    });
+    fields.push(
+        FormatFieldKind::DECIMAL,
+        &text[layout.integer.end..layout.fraction.start],
+    );
+    fields.push(FormatFieldKind::FRACTION, &text[layout.fraction.clone()]);
+    currency_affix(&mut fields, &text[layout.fraction.end..suffix], display);
+    fields.push(sign, &text[suffix..]);
+    fields
+}
+
+fn currency_affix<'a>(fields: &mut BorrowedFields<'a>, value: &'a str, display: CurrencyDisplay) {
+    if value.is_empty() {
+        return;
+    }
+    if display == CurrencyDisplay::Never {
+        fields.push(FormatFieldKind::LITERAL, value);
+        return;
+    }
+    if display == CurrencyDisplay::Name {
+        let start = value.len() - value.trim_start().len();
+        let end = value.trim_end().len().max(start);
+        fields.push(FormatFieldKind::LITERAL, &value[..start]);
+        fields.push(FormatFieldKind::CURRENCY, &value[start..end]);
+        fields.push(FormatFieldKind::LITERAL, &value[end..]);
+        return;
+    }
+    field_runs(fields, value, |ch| match ch {
+        '+' | '＋' => FormatFieldKind::PLUS_SIGN,
+        '-' | '−' => FormatFieldKind::MINUS_SIGN,
+        '(' | ')' | '\u{200e}' | '\u{200f}' | '\u{2066}' | '\u{2067}' | '\u{2068}' | '\u{2069}' => {
+            FormatFieldKind::LITERAL
+        }
+        _ if ch.is_whitespace() => FormatFieldKind::LITERAL,
+        _ => FormatFieldKind::CURRENCY,
+    });
+}
+
+fn field_runs<'a>(
+    fields: &mut BorrowedFields<'a>,
+    value: &'a str,
+    classify: impl Fn(char) -> FormatFieldKind<'static>,
+) {
+    let mut start = 0;
+    let mut current = FormatFieldKind::LITERAL;
+    for (index, ch) in value.char_indices() {
+        let kind = classify(ch);
+        if current != kind {
+            fields.push(current, &value[start..index]);
+            start = index;
+            current = kind;
         }
     }
-    labeled
+    fields.push(current, &value[start..]);
 }
 
 fn push_owned_field(
@@ -4333,6 +4404,75 @@ mod tests {
                 "{function}"
             );
         }
+    }
+
+    #[test]
+    fn stored_currency_borrows_the_rounded_presentation() {
+        let mut host = builtin_host(&["currency currency=USD currencySign=accounting"]);
+        let value = host
+            .call(0, &[Value::from("-999.999")], FunctionOptions::new(&[]))
+            .unwrap();
+        let Value::Formatted(value) = value else {
+            panic!("expected currency")
+        };
+        assert_eq!(value.text(), "($1,000.00)");
+        host.host.icu_formatters.currency = None;
+        emit_resolved_parts(
+            &host.host.locale,
+            &mut host.host.icu_formatters,
+            host.catalog,
+            &value,
+            |fields| {
+                let parts: Vec<_> = fields
+                    .iter()
+                    .map(|field| {
+                        let Cow::Borrowed(text) = field.value else {
+                            panic!("currency field should borrow")
+                        };
+                        (field.kind, text)
+                    })
+                    .collect();
+                assert_eq!(
+                    parts,
+                    [
+                        (FormatFieldKind::LITERAL, "("),
+                        (FormatFieldKind::CURRENCY, "$"),
+                        (FormatFieldKind::INTEGER, "1"),
+                        (FormatFieldKind::GROUP, ","),
+                        (FormatFieldKind::INTEGER, "000"),
+                        (FormatFieldKind::DECIMAL, "."),
+                        (FormatFieldKind::FRACTION, "00"),
+                        (FormatFieldKind::LITERAL, ")"),
+                    ]
+                );
+            },
+        )
+        .unwrap();
+        assert!(host.host.icu_formatters.currency.is_none());
+    }
+
+    #[test]
+    fn currency_preserves_localized_signs_and_zero_fraction_currencies() {
+        let mut host = builtin_host(&["currency currency=JPY"]);
+        host.host = BuiltinHost::new(&"ar-EG".parse().unwrap()).unwrap();
+        let value = host
+            .call(0, &[Value::from("-12345.67")], FunctionOptions::new(&[]))
+            .unwrap();
+        let sink = host.structured(&value);
+        let fields: Vec<_> = sink
+            .fields
+            .iter()
+            .map(|(kind, text)| (kind.as_str(), text.as_str()))
+            .collect();
+        assert_eq!(fields[0], ("minusSign", "\u{61c}-"));
+        assert_eq!(fields[1], ("literal", "\u{200f}"));
+        assert_eq!(fields[3], ("group", "٬"));
+        assert_eq!(fields[4], ("integer", "٣٤٦"));
+        assert!(
+            !fields
+                .iter()
+                .any(|(kind, _)| matches!(*kind, "decimal" | "fraction"))
+        );
     }
 
     #[test]
