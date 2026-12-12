@@ -1,21 +1,15 @@
-# Default Semantics Policy (Pre-Release)
+# Default semantics
 
-Status: current defaults for this pre-release branch.
+The compiler requires a catch-all variant for a match. A missing catch-all
+produces `CompileError::MissingDefaultArm`.
 
-These defaults are intentionally strict and deterministic. Compatibility modes, if added later, must be explicit opt-in options.
+During formatting, the runtime reports a missing argument as
+`FormatError::MissingArg` and an unknown function as
+`FormatError::UnknownFunction`. A recoverable expression error can produce
+fallback text and a successful return. A fatal execution error stops the
+operation and may leave partial output.
 
-## Runtime defaults
-
-- Missing argument lookup is an error:
-  - runtime returns `FormatError::MissingArg(...)`.
-- Unknown function id is an error:
-  - runtime returns `FormatError::UnknownFunction { fn_id }` (for example via `NoopHost`).
-
-## Compiler defaults
-
-- Select expressions must include a default arm:
-  - compile fails with `CompileError::MissingDefaultArm` when no default is present.
-
-## Future flexibility
-
-If looser behavior is needed (for example placeholder output on missing args or passthrough unknown functions), it should be introduced as explicit compile/runtime options with tests and documentation, while preserving strict defaults.
+Use `MessageFormatter::format_to` with a diagnostics sink to distinguish
+clean output from recovered output. The method's rustdoc includes a retry
+example. The string helpers `format` and `format_by_id` discard recoverable
+diagnostics and flatten markup.
