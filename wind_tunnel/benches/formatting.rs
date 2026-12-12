@@ -1670,8 +1670,40 @@ fn bench_runtime_compiled_declarations(c: &mut Criterion) {
     group.finish();
 }
 
+// Hold message lookup and argument construction outside timing. Name binding,
+// repeated argument reads and the returned String are part of each call.
+fn bench_named_arguments(c: &mut Criterion) {
+    let mut group = c.benchmark_group("named_arguments");
+    for (label, count, repetitions) in [
+        ("single", 1, 1),
+        ("repeated", 1, 16),
+        ("eight", 8, 1),
+        ("many_repeated", 16, 8),
+    ] {
+        let mut args = message_format::MessageArgs::with_capacity(count);
+        let mut pattern = String::from("Hello ");
+        for index in 0..count {
+            args.insert(format!("name{index}"), "Grace");
+            pattern.push_str(&format!("{{ $name{index} }}!"));
+        }
+        let catalog = Catalog::compile_str(&pattern.repeat(repetitions)).unwrap();
+        let mut formatter = catalog.formatter_for_locale(&locale("en-US")).unwrap();
+        let handle = formatter.resolve("main").unwrap();
+        assert_eq!(
+            formatter.format(handle, &args).unwrap(),
+            format!("Hello {}", "Grace!".repeat(count)).repeat(repetitions),
+            "all placeholders must resolve for {label}"
+        );
+        group.bench_function(label, |b| {
+            b.iter(|| formatter.format(handle, black_box(&args)).unwrap());
+        });
+    }
+    group.finish();
+}
+
 criterion_group!(
     benches,
+    bench_named_arguments,
     bench_formatting,
     bench_plural_ordinal,
     bench_runtime_compiled_declarations
