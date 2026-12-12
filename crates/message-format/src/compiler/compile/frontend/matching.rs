@@ -74,7 +74,7 @@ pub(super) fn build_nested_match_ir(
     }
 
     if let Some(plan) = numeric_selector_lowering_plan(&selectors[level]) {
-        return build_numeric_match_ir(selectors, arms, level, candidates, fallback, source, &plan);
+        return build_numeric_match_ir(selectors, arms, level, candidates, fallback, source, plan);
     }
 
     if level + 1 == selectors.len() {
@@ -141,7 +141,7 @@ fn build_numeric_match_ir(
     candidates: &[usize],
     fallback: Option<&[Part]>,
     source: &MatchSource<'_>,
-    plan: &NumericSelectorLoweringPlan,
+    plan: NumericSelectorLoweringPlan,
 ) -> Result<Vec<Part>, CompileError> {
     let default_candidates = match_candidates(arms, candidates, level, None);
     let default = if default_candidates.is_empty() {
@@ -188,7 +188,7 @@ fn build_numeric_match_ir(
     }
 
     let keyword_fallback = if keyword_keys.is_empty() {
-        default.clone()
+        default
     } else {
         let mut keyword_arms = Vec::with_capacity(keyword_keys.len());
         for (key, span) in keyword_keys {
@@ -198,9 +198,9 @@ fn build_numeric_match_ir(
             keyword_arms.push(source.select_arm(key, span, parts));
         }
         vec![Part::Select(SelectExpr {
-            selector: plan.keyword_selector.clone(),
+            selector: plan.keyword_selector,
             arms: keyword_arms,
-            default: default.clone(),
+            default,
         })]
     };
 
@@ -223,7 +223,7 @@ fn build_numeric_match_ir(
     }
 
     Ok(vec![Part::Select(SelectExpr {
-        selector: plan.exact_selector.clone(),
+        selector: plan.exact_selector,
         arms: exact_arms,
         default: keyword_fallback,
     })])
