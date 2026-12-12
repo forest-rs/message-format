@@ -11,6 +11,8 @@ use crate::common::text::normalized_name;
 use crate::runtime::Catalog;
 
 use fixed_decimal::{Decimal, Sign};
+use icu_calendar::Iso;
+use icu_datetime::input::{DateTime, UtcOffset};
 use icu_decimal::preferences::NumberingSystem;
 use icu_experimental::dimension::currency::CurrencyType;
 use icu_normalizer::ComposingNormalizer;
@@ -91,7 +93,10 @@ pub(crate) enum ResolvedPresentation {
         options: ResolvedCurrencyOptions,
         layout: CurrencyLayout,
     },
-    DateTime(Vec<DateTimePart>),
+    DateTime {
+        operand: (DateTime<Iso>, UtcOffset),
+        parts: Vec<DateTimePart>,
+    },
 }
 
 /// Scientific notation and non-finite values use ASCII punctuation.
@@ -163,7 +168,7 @@ impl ResolvedFormatted {
             ResolvedPresentation::Percent { .. } | ResolvedPresentation::Currency { .. } => {
                 FormattedValueKind::Number
             }
-            ResolvedPresentation::DateTime(_) => FormattedValueKind::DateTime,
+            ResolvedPresentation::DateTime { .. } => FormattedValueKind::DateTime,
         }
     }
 
