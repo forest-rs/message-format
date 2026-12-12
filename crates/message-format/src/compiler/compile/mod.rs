@@ -40,7 +40,7 @@ mod lowering;
 use encoder::{encode_catalog, sort_messages};
 pub use error::{CompileError, DiagnosticContext};
 use frontend::parse_single_message_with_source;
-use interning::{collect_catalog_items, escape_fallback_literal, function_dynamic_options};
+use interning::{collect_catalog_items, function_dynamic_options};
 use lowering::{LiteralPool, lower_parts};
 
 /// Literal-pool optimization mode for compiler-emitted `LITS` bytes.

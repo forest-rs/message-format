@@ -14,11 +14,8 @@ use crate::compiler::semantic::{
 };
 
 use super::frontend::{BuiltinNumericSelectorMode, builtin_numeric_selector_mode};
-use super::interning::{FunctionCatalogKey, function_catalog_key};
-use super::{
-    CompileError, LiteralDeduplication, LiteralStats, escape_fallback_literal,
-    function_dynamic_options,
-};
+use super::interning::{FunctionCatalogKey, call_fallback, function_catalog_key};
+use super::{CompileError, LiteralDeduplication, LiteralStats, function_dynamic_options};
 
 pub(super) struct LiteralPool {
     mode: LiteralDeduplication,
@@ -621,12 +618,8 @@ fn emit_call(
 ) -> Result<(), CompileError> {
     if call.func.name == "string" && call.func.options.is_empty() {
         emit_operand(&call.operand, string_map, func_map, code)?;
-        let fallback = call
-            .fallback
-            .clone()
-            .unwrap_or_else(|| render_operand_fallback(&call.operand, &call.func));
         let fallback_id = *string_map
-            .get(&fallback)
+            .get(call_fallback(call).as_ref())
             .ok_or_else(|| CompileError::internal("missing string fallback"))?;
         code.push(schema::Opcode::ExprFallback as u8);
         code.extend_from_slice(&fallback_id.to_le_bytes());
@@ -668,12 +661,8 @@ fn emit_call(
     }
     // Fallback is needed for the outer expression; nested calls still leave
     // their resolved value on the stack and use the same VM fallback path.
-    let fb = call
-        .fallback
-        .clone()
-        .unwrap_or_else(|| render_operand_fallback(&call.operand, &call.func));
     let fb_str_id = *string_map
-        .get(&fb)
+        .get(call_fallback(call).as_ref())
         .ok_or_else(|| CompileError::internal("missing interned string"))?;
     code.push(schema::Opcode::ExprFallback as u8);
     code.extend_from_slice(&fb_str_id.to_le_bytes());
@@ -685,19 +674,6 @@ fn emit_call(
             .map_err(|_| CompileError::size_overflow("option count"))?,
     );
     Ok(())
-}
-
-fn render_operand_fallback(operand: &Operand, func: &FunctionSpec) -> String {
-    match operand {
-        Operand::Var(var) => format!("{{${var}}}"),
-        Operand::Local(slot) => format!("{{<local:{slot}>}}"),
-        Operand::Literal { value, .. } if value.is_empty() => format!("{{:{}}}", func.name),
-        Operand::Literal { value, .. } => format!("{{|{}|}}", escape_fallback_literal(value)),
-        Operand::Call(call) => call
-            .fallback
-            .clone()
-            .unwrap_or_else(|| render_operand_fallback(&call.operand, &call.func)),
-    }
 }
 
 fn patch_rel32(code: &mut [u8], rel_pos: usize, target_pc: u32) -> Result<(), CompileError> {
