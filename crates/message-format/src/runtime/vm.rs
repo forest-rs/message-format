@@ -1075,22 +1075,14 @@ enum SelectorValue<'a> {
     Stored(usize),
 }
 
-enum ExprStatePendingErrors {
-    /// Record the minimum amount of information required
-    Minimal {
-        /// Were there any errors?
-        ///
-        /// This is important for [`ExprState::should_skip_call`].
-        any: bool,
-    },
-    /// Record all errors
-    All(Vec<FormatError>),
-}
-
+#[derive(Default)]
 struct ExprState {
-    fallback_id: Option<u32>,
-    pending_errors: ExprStatePendingErrors,
-    pending_option_errors: ExprStatePendingErrors,
+    fallback_id: Option<StrId>,
+    // A missing operand skips the call, even without diagnostics. Compiled
+    // expressions have one operand, but bytecode calls can have several.
+    missing_operand: Option<StrId>,
+    additional_operands: Vec<StrId>,
+    missing_options: Vec<StrId>,
 }
 
 struct CaseSelector<'a> {
@@ -1169,98 +1161,24 @@ fn consume_fuel(fuel: &mut Option<u64>) -> Result<(), FormatError> {
 }
 
 impl ExprState {
-    fn new(diagnostics: &Option<&mut dyn DiagnosticsSink>) -> Self {
-        Self {
-            fallback_id: None,
-            pending_errors: match diagnostics {
-                Some(_) => ExprStatePendingErrors::All(Vec::new()),
-                None => ExprStatePendingErrors::Minimal { any: false },
-            },
-            pending_option_errors: match diagnostics {
-                Some(_) => ExprStatePendingErrors::All(Vec::new()),
-                None => ExprStatePendingErrors::Minimal { any: false },
-            },
+    fn report_operands(
+        &mut self,
+        catalog: &Catalog,
+        diagnostics: &mut Option<&mut dyn DiagnosticsSink>,
+    ) {
+        let Some(first) = self.missing_operand.take() else {
+            return;
+        };
+        record_missing_arg(diagnostics, catalog, first);
+        for id in self.additional_operands.drain(..) {
+            record_missing_arg(diagnostics, catalog, id);
         }
-    }
-
-    fn record_error(&mut self, error: FormatError) {
-        match &mut self.pending_errors {
-            ExprStatePendingErrors::Minimal { any } => *any = true,
-            ExprStatePendingErrors::All(errors) => errors.push(error),
-        }
-    }
-
-    fn record_option_error(&mut self, error: FormatError) {
-        match &mut self.pending_option_errors {
-            ExprStatePendingErrors::Minimal { any } => *any = true,
-            ExprStatePendingErrors::All(errors) => errors.push(error),
-        }
-    }
-
-    fn take_option_errors(&mut self) -> Option<Vec<FormatError>> {
-        match &mut self.pending_option_errors {
-            ExprStatePendingErrors::Minimal { any } => {
-                *any = false;
-                None
-            }
-            ExprStatePendingErrors::All(errors) => Some(core::mem::take(errors)),
-        }
-    }
-
-    fn set_fallback(&mut self, fallback_id: u32) {
-        self.fallback_id = Some(fallback_id);
-    }
-
-    fn should_skip_call(&self) -> bool {
-        match &self.pending_errors {
-            ExprStatePendingErrors::Minimal { any } => *any,
-            ExprStatePendingErrors::All(errors) => !errors.is_empty(),
-        }
-    }
-
-    fn clear_fallback(&mut self) {
-        self.fallback_id = None;
-    }
-
-    fn has_fallback(&self) -> bool {
-        self.fallback_id.is_some()
     }
 
     fn take_fallback(&mut self, catalog: &Catalog) -> Result<Value, FormatError> {
-        let fallback_id = self.fallback_id.take();
-        expr_fallback_value(catalog, fallback_id)
-    }
-
-    fn take_function_fallback(&mut self, catalog: &Catalog) -> Result<Value, FormatError> {
-        let Some(fallback_id) = self.fallback_id.take() else {
-            return Ok(Value::Null);
-        };
-        catalog
-            .string(fallback_id)
-            .map_err(|_| FormatError::Trap(Trap::InvalidFallbackStringId))?;
-        Ok(Value::FunctionFallback(fallback_id))
-    }
-
-    fn take_pending_errors(&mut self) -> Option<Vec<FormatError>> {
-        match &mut self.pending_errors {
-            ExprStatePendingErrors::Minimal { any } => {
-                *any = false;
-                None
-            }
-            ExprStatePendingErrors::All(errors) => Some(core::mem::take(errors)),
-        }
-    }
-
-    fn clear_pending_errors(&mut self) {
-        match &mut self.pending_errors {
-            ExprStatePendingErrors::Minimal { any } => {
-                *any = false;
-            }
-            ExprStatePendingErrors::All(errors) => errors.clear(),
-        }
-        match &mut self.pending_option_errors {
-            ExprStatePendingErrors::Minimal { any } => *any = false,
-            ExprStatePendingErrors::All(errors) => errors.clear(),
+        match self.fallback_id.take() {
+            Some(id) => Ok(Value::Fallback(checked_fallback_id(catalog, id)?)),
+            None => Ok(Value::Null),
         }
     }
 
@@ -1272,41 +1190,19 @@ impl ExprState {
         catalog: &Catalog,
         diagnostics: &mut Option<&mut dyn DiagnosticsSink>,
     ) -> Result<usize, FormatError> {
-        let failed = self.should_skip_call() || stored_value(values, args, value_id)?.is_fallback();
-        if let Some(pending_errors) = self.take_pending_errors() {
-            for error in pending_errors {
-                record_diagnostic(diagnostics, error);
-            }
-        }
-
-        let function_failed = matches!(
-            stored_value(values, args, value_id)?,
-            Value::FunctionFallback(_)
-        );
-        let value_id = if function_failed {
-            if let Some(fallback_id) = self.fallback_id.take() {
-                catalog
-                    .string(fallback_id)
-                    .map_err(|_| FormatError::Trap(Trap::InvalidFallbackStringId))?;
-                store_value(values, Value::FunctionFallback(fallback_id))
-            } else {
-                value_id
-            }
-        } else if failed {
-            if let Some(fallback_id) = self.fallback_id.take() {
-                catalog
-                    .string(fallback_id)
-                    .map_err(|_| FormatError::Trap(Trap::InvalidFallbackStringId))?;
-                store_value(values, Value::Fallback(fallback_id))
-            } else {
-                value_id
-            }
-        } else {
-            value_id
+        let value = stored_value(values, args, value_id)?;
+        let failed = self.missing_operand.is_some() || value.is_fallback();
+        self.report_operands(catalog, diagnostics);
+        let Some(id) = self.fallback_id.take().filter(|_| failed) else {
+            return Ok(value_id);
         };
-
-        self.clear_fallback();
-        Ok(value_id)
+        let id = checked_fallback_id(catalog, id)?;
+        let fallback = if matches!(value, Value::FunctionFallback(_)) {
+            Value::FunctionFallback(id)
+        } else {
+            Value::Fallback(id)
+        };
+        Ok(store_value(values, fallback))
     }
 }
 
@@ -1335,7 +1231,7 @@ where
     stack.clear();
     locals.clear();
     let mut selector: Option<SelectorValue<'_>> = None;
-    let mut expr_state = ExprState::new(&diagnostics);
+    let mut expr_state = ExprState::default();
     let mut remaining_fuel = fuel;
     let mut direct_call_output = false;
     let mut rendered_id = PartIdBuffer::default();
@@ -1364,22 +1260,25 @@ where
                 }
                 stack.push(store_value(values, Value::StrRef(id)));
             }
-            Opcode::LoadArg => {
+            Opcode::LoadArg | Opcode::LoadOptionArg => {
                 let id = read_u32(code, base + 1)?;
-                let value = load_arg_value(args, catalog, id, &mut expr_state);
-                stack.push(match value {
-                    Some(key) => store_argument(values, key),
-                    None => store_value(values, Value::Null),
-                });
-            }
-            Opcode::LoadOptionArg => {
-                let id = read_u32(code, base + 1)?;
-                let fallback_id = read_u32(code, base + 5)?;
-                let value = load_option_arg_value(args, catalog, id, fallback_id, &mut expr_state)?;
-                stack.push(match value {
-                    Some(key) => store_argument(values, key),
-                    None => store_value(values, Value::Fallback(fallback_id)),
-                });
+                let value = if args.get_ref(id).is_some() {
+                    store_argument(values, id)
+                } else if opcode == Opcode::LoadOptionArg {
+                    if diagnostics.is_some() {
+                        expr_state.missing_options.push(id);
+                    }
+                    let fallback = checked_fallback_id(catalog, read_u32(code, base + 5)?)?;
+                    store_value(values, Value::Fallback(fallback))
+                } else {
+                    if expr_state.missing_operand.is_none() {
+                        expr_state.missing_operand = Some(id);
+                    } else if diagnostics.is_some() {
+                        expr_state.additional_operands.push(id);
+                    }
+                    store_value(values, Value::Null)
+                };
+                stack.push(value);
             }
             Opcode::StoreLocal => {
                 let slot = local_slot(code, base)?;
@@ -1501,7 +1400,7 @@ where
                 )?;
             }
             Opcode::ExprFallback => {
-                expr_state.set_fallback(read_u32(code, base + 1)?);
+                expr_state.fallback_id = Some(read_u32(code, base + 1)?);
             }
             Opcode::CallFunc | Opcode::CallSelect => {
                 let structured_output = sink.wants_structured_output();
@@ -1735,21 +1634,6 @@ fn load_string_selector_value<'a>(
     }
 }
 
-fn load_arg_value(
-    args: &dyn Args,
-    catalog: &Catalog,
-    key_id: StrId,
-    expr_state: &mut ExprState,
-) -> Option<StrId> {
-    match args.get_ref(key_id) {
-        Some(_) => Some(key_id),
-        None => {
-            expr_state.record_error(FormatError::MissingArg(format_id(catalog, key_id)));
-            None
-        }
-    }
-}
-
 fn resolve_optionless_string(
     value: &Value,
     catalog: &Catalog,
@@ -1757,12 +1641,8 @@ fn resolve_optionless_string(
     expr_state: &mut ExprState,
 ) -> Result<Value, FormatError> {
     let function_fallback = matches!(value, Value::FunctionFallback(_));
-    if expr_state.should_skip_call() || value.is_fallback() {
-        if let Some(pending_errors) = expr_state.take_pending_errors() {
-            for error in pending_errors {
-                record_diagnostic(diagnostics, error);
-            }
-        }
+    if expr_state.missing_operand.is_some() || value.is_fallback() {
+        expr_state.report_operands(catalog, diagnostics);
         if function_fallback {
             record_diagnostic(
                 diagnostics,
@@ -1784,25 +1664,8 @@ fn resolve_optionless_string(
             None => ResolvedString::from_borrowed("", value.direction()),
         }
     };
-    expr_state.clear_fallback();
+    expr_state.fallback_id = None;
     Ok(Value::String(resolved))
-}
-
-fn load_option_arg_value(
-    args: &dyn Args,
-    catalog: &Catalog,
-    key_id: StrId,
-    fallback_id: StrId,
-    expr_state: &mut ExprState,
-) -> Result<Option<StrId>, FormatError> {
-    if args.get_ref(key_id).is_some() {
-        return Ok(Some(key_id));
-    }
-    expr_state.record_option_error(FormatError::MissingArg(format_id(catalog, key_id)));
-    catalog
-        .string(fallback_id)
-        .map_err(|_| FormatError::Trap(Trap::InvalidFallbackStringId))?;
-    Ok(None)
 }
 
 fn decode_call_args(
@@ -1989,21 +1852,13 @@ fn handle_project_select<H: Host>(
     let fn_id = read_u16(code, base + 1)?;
     let value_id = stack.pop().ok_or(FormatError::StackUnderflow)?;
     let value = stored_value(values, args, value_id)?;
-    let prechecked_invalid_number =
-        matches!(value, Value::Number(number) if number.selection == NumberSelection::Invalid);
-    if prechecked_invalid_number {
-        stack.push(store_value(values, Value::Null));
-        return Ok(());
-    }
-    if matches!(value, Value::FunctionFallback(_)) {
+    if value.is_fallback()
+        || matches!(value, Value::Number(number) if number.selection == NumberSelection::Invalid)
+    {
         stack.push(store_value(values, Value::Null));
         return Ok(());
     }
     let mut on_error = |error| record_diagnostic(diagnostics, FormatError::Function(error));
-    if matches!(value, Value::Fallback(_)) {
-        stack.push(store_value(values, Value::Null));
-        return Ok(());
-    }
     let result = match host.project_select(catalog, index, fn_id, value, &mut on_error) {
         Ok(result) => {
             if matches!(result, Value::Null) {
@@ -2080,17 +1935,15 @@ fn handle_call_instruction<H: Host>(
     // A fallback can be propagated from a previously resolved local without
     // leaving a pending error in this expression. Such an operand still
     // short-circuits function resolution per MF2 formatting §16.1.
-    let has_pending_operand_error = expr_state.should_skip_call();
+    let has_pending_operand_error = expr_state.missing_operand.is_some();
     let has_propagated_fallback = matches!(call_args.first(), Some(Value::Fallback(_)));
     if has_pending_operand_error || has_propagated_fallback {
         // Option resolution is not reached when operand resolution fails.
         // Discard deferred option diagnostics so they cannot leak into a
         // later expression.
-        let _ = expr_state.take_option_errors();
-        if let Some(pending_errors) = expr_state.take_pending_errors() {
-            for error in pending_errors {
-                record_diagnostic(diagnostics, error);
-            }
+        expr_state.missing_options.clear();
+        expr_state.report_operands(catalog, diagnostics);
+        if diagnostics.is_some() {
             if host.function_is_known(catalog, index, fn_id) == Some(false) {
                 record_diagnostic(diagnostics, FormatError::UnknownFunction { fn_id });
             } else if let Some(error) = host.unresolved_operand_error(catalog, index, fn_id) {
@@ -2101,7 +1954,7 @@ fn handle_call_instruction<H: Host>(
             }
         }
         if opcode == Opcode::CallSelect {
-            expr_state.clear_fallback();
+            expr_state.fallback_id = None;
             Ok(Some(Value::Null))
         } else {
             Ok(Some(expr_state.take_fallback(catalog)?))
@@ -2161,10 +2014,8 @@ fn handle_resolved_call<H: Host>(
     expr_state: &mut ExprState,
     direct_sink: Option<&mut dyn FormatSink>,
 ) -> Result<Option<Value>, FormatError> {
-    if let Some(option_errors) = expr_state.take_option_errors() {
-        for error in option_errors {
-            record_diagnostic(diagnostics, error);
-        }
+    for id in expr_state.missing_options.drain(..) {
+        record_missing_arg(diagnostics, catalog, id);
     }
     for index in 0..call_options.raw_len() {
         let Some((_, value)) = call_options.raw_at(index) else {
@@ -2213,8 +2064,7 @@ fn handle_resolved_call<H: Host>(
 
     match call_result {
         Ok(result) => {
-            expr_state.clear_fallback();
-            expr_state.clear_pending_errors();
+            expr_state.fallback_id = None;
             if opcode == Opcode::CallSelect && matches!(result, Some(Value::Null)) {
                 // `Null` is the explicit host contract for an unselectable
                 // result. The callback has already reported the function
@@ -2232,13 +2082,13 @@ fn handle_resolved_call<H: Host>(
             };
             if opcode == Opcode::CallSelect {
                 record_diagnostic(diagnostics, into_bad_selector(err));
-                expr_state.clear_fallback();
-                expr_state.clear_pending_errors();
+                expr_state.fallback_id = None;
                 Ok(Some(Value::Null))
-            } else if expr_state.has_fallback() {
+            } else if let Some(id) = expr_state.fallback_id.take() {
                 record_diagnostic(diagnostics, err);
-                expr_state.clear_pending_errors();
-                expr_state.take_function_fallback(catalog).map(Some)
+                Ok(Some(Value::FunctionFallback(checked_fallback_id(
+                    catalog, id,
+                )?)))
             } else {
                 Err(err)
             }
@@ -2246,15 +2096,11 @@ fn handle_resolved_call<H: Host>(
     }
 }
 
-fn expr_fallback_value(catalog: &Catalog, fallback_id: Option<u32>) -> Result<Value, FormatError> {
-    if let Some(fb_id) = fallback_id {
-        catalog
-            .string(fb_id)
-            .map_err(|_| FormatError::Trap(Trap::InvalidFallbackStringId))?;
-        Ok(Value::Fallback(fb_id))
-    } else {
-        Ok(Value::Null)
-    }
+fn checked_fallback_id(catalog: &Catalog, id: StrId) -> Result<StrId, FormatError> {
+    catalog
+        .string(id)
+        .map_err(|_| FormatError::Trap(Trap::InvalidFallbackStringId))?;
+    Ok(id)
 }
 
 fn apply_rel_jump(pc: u32, next_pc: u32, rel32: i32) -> Result<u32, FormatError> {
@@ -2717,11 +2563,10 @@ fn emit_output_value<H: Host, S: FormatSink + ?Sized>(
 }
 
 fn emit_missing_arg<S: FormatSink + ?Sized>(sink: &mut S, catalog: &Catalog, key_id: StrId) {
-    let key = format_id(catalog, key_id);
+    let key = argument_name(catalog, key_id);
     let mut fallback = String::with_capacity(key.len() + 3);
-    fallback.push('{');
-    fallback.push('$');
-    fallback.push_str(&key);
+    fallback.push_str("{$");
+    fallback.push_str(key);
     fallback.push('}');
     sink.fallback(&fallback[1..fallback.len() - 1], &fallback);
 }
@@ -2886,8 +2731,8 @@ fn is_falsey(value: &Value, catalog: &Catalog) -> bool {
     ValueView::from_value(value, catalog).is_none_or(ValueView::is_falsey)
 }
 
-fn format_id(catalog: &Catalog, id: u32) -> String {
-    catalog.string(id).unwrap_or("<invalid-id>").to_string()
+fn argument_name(catalog: &Catalog, id: StrId) -> &str {
+    catalog.string(id).unwrap_or("<invalid-id>")
 }
 
 fn record_missing_arg(
@@ -2895,10 +2740,11 @@ fn record_missing_arg(
     catalog: &Catalog,
     key_id: StrId,
 ) {
-    record_diagnostic(
-        diagnostics,
-        FormatError::MissingArg(format_id(catalog, key_id)),
-    );
+    if let Some(sink) = diagnostics {
+        sink.record(FormatError::MissingArg(
+            argument_name(catalog, key_id).to_string(),
+        ));
+    }
 }
 
 fn record_bad_selector(
@@ -3566,6 +3412,64 @@ mod tests {
     }
 
     #[test]
+    fn missing_operands_are_reported_in_load_order() {
+        let code = TestOps::new()
+            .load_arg(1)
+            .load_arg(2)
+            .expr_fallback(3)
+            .call_func(9, 2, 0)
+            .out_val()
+            .halt()
+            .build();
+        let catalog = catalog_for_test(&["main", "a", "b", "{$a}"], "", &code);
+        let mut formatter = formatter_noop(&catalog);
+        let mut sink = String::new();
+        let errors = formatter
+            .format_to_for_test_by_id("main", &[], &mut sink)
+            .unwrap();
+        assert_eq!(sink, "{$a}");
+        assert_eq!(
+            errors,
+            vec![
+                FormatError::MissingArg("a".to_string()),
+                FormatError::MissingArg("b".to_string()),
+                FormatError::UnknownFunction { fn_id: 9 },
+            ]
+        );
+    }
+
+    #[cfg(feature = "compile")]
+    #[test]
+    fn failed_operand_suppresses_only_its_own_option_diagnostics() {
+        use crate::runtime::BuiltinHost;
+        let catalog = Catalog::compile_str(
+            "{$x :number minimumFractionDigits=$skip} {$n :number minimumFractionDigits=$digits}",
+        )
+        .unwrap();
+        let host = BuiltinHost::new(&"en".parse().unwrap()).unwrap();
+        let mut formatter = Formatter::new(&catalog, host).unwrap();
+        let args = [(catalog.string_id("n").unwrap(), Value::Int(42))];
+        let mut sink = String::new();
+        let errors = formatter
+            .format_to_for_test_by_id("main", &args, &mut sink)
+            .unwrap();
+        assert_eq!(sink, "{$x} 42");
+        assert_eq!(
+            errors,
+            vec![
+                FormatError::MissingArg("x".to_string()),
+                FormatError::Function(MessageFunctionError::BadOperand),
+                FormatError::MissingArg("digits".to_string()),
+                FormatError::Function(MessageFunctionError::BadOption),
+            ]
+        );
+        assert_eq!(
+            formatter.format_by_id_for_test("main", &args).unwrap(),
+            sink
+        );
+    }
+
+    #[test]
     fn propagated_local_fallback_skips_reannotation() {
         let code = TestOps::new()
             .load_arg(1)
@@ -3645,7 +3549,12 @@ mod tests {
     #[test]
     fn expr_fallback_uses_strref_when_catalog_string_exists() {
         let catalog = catalog_for_test(&["main", "{$name}"], "", &[Opcode::Halt as u8]);
-        let value = expr_fallback_value(&catalog, Some(1)).expect("fallback");
+        let mut state = ExprState {
+            fallback_id: Some(1),
+            ..ExprState::default()
+        };
+        let value = state.take_fallback(&catalog).expect("fallback");
+        assert_eq!(state.fallback_id, None);
 
         assert_eq!(value, Value::Fallback(1));
     }
