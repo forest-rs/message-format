@@ -1,0 +1,23 @@
+[package]
+name = "embedded-catalog"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+description = "Embed MessageFormat catalogs in a Rust application with locale fallback."
+publish = false
+
+[dependencies]
+message-format.workspace = true
+
+[build-dependencies]
+message-format = { features = ["compile"], workspace = true }
+message-format-resource-json.workspace = true
+
+[lints]
+workspace = true

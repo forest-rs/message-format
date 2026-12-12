@@ -1,6 +1,25 @@
 # message-format
 
-Rust workspace for compiling and executing MessageFormat catalogs.
+Compile MessageFormat 2 translations into binary catalogs and format them in Rust.
+
+## Embed translations in an application
+
+Run the [embedded catalog example](https://github.com/forest-rs/message-format/tree/main/examples/embedded-catalog) from the workspace root.
+
+```sh
+cargo run -p embedded-catalog
+```
+
+The application requests Canadian French. It prints `Allô Ada !` from the
+regional catalog and finds `Aide` in the parent French catalog.
+
+The example's `build.rs` tracks two JSON files and compiles each to a separate
+`.mfcat` file in Cargo's `OUT_DIR`. The application embeds those bytes with
+`include_bytes!` and loads them with `Catalog::from_bytes`. Only the build
+script needs the `compile` feature and the JSON adapter.
+
+To check what the application depends on, run
+`cargo tree -p embedded-catalog -e normal,features`.
 
 ## Workspace
 

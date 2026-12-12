@@ -14,7 +14,20 @@
 #![no_std]
 #![doc = "Message-format runtime and optional compiler APIs."]
 
-//! # Recommended Flow
+//! # Embed translations at build time
+//!
+//! For translations shipped with an application, enable `compile` on the
+//! `message-format` build dependency. A build script can compile one catalog per
+//! locale into Cargo's `OUT_DIR`. In the application, load the embedded bytes with
+//! [`Catalog::from_bytes`] and use [`CatalogBundle`] for message-level fallback.
+//! The application needs only the runtime, available with the default features.
+//!
+//! The [embedded catalog example](https://github.com/forest-rs/message-format/tree/main/examples/embedded-catalog)
+//! includes the Cargo manifest, build script, JSON translations and a fallback test.
+//!
+//! # Compile a message at runtime
+//!
+//! Enable the `compile` feature on the application dependency for this example.
 //!
 //! ```rust
 //! # #[cfg(feature = "compile")]
@@ -32,7 +45,7 @@
 //! # }
 //! ```
 //!
-//! # Advanced Flow
+//! # Fall back across locales
 //!
 //! A [`CatalogBundle`] creates a multi-catalog formatter with message-level
 //! fallback. All catalogs whose locale appears in the CLDR fallback chain for
