@@ -1628,33 +1628,39 @@ fn bench_runtime_compiled_declarations(c: &mut Criterion) {
         });
     }
 
-    let identified_catalog =
-        compile_catalog(".local $n = {21 :number u:id=item} {{a={$n} b={$n} c={$n}}}");
-    let identified_host = BuiltinHost::new(&locale("en-US")).expect("host");
-    let mut identified_formatter =
-        Formatter::new(&identified_catalog, identified_host).expect("formatter");
-    let identified_message = identified_formatter
-        .resolve("main")
-        .expect("resolved message");
-    let identified_args: Vec<(u32, Value)> = Vec::new();
-    let mut identified_sink = CountingSink {
-        structured: true,
-        ..CountingSink::default()
-    };
-    group.bench_function("structured_number_id_reused_three_places", |b| {
-        b.iter(|| {
-            identified_sink.reset();
-            identified_formatter
-                .format_to(
-                    identified_message,
-                    black_box(&identified_args),
-                    &mut identified_sink,
-                    None,
-                )
-                .expect("format");
-            black_box((identified_sink.events, identified_sink.bytes));
+    for (label, operand, rendered) in [
+        ("number", "21", "21"),
+        ("grouped_integer", "12345", "12,345"),
+        ("grouped_decimal", "12345.67", "12,345.67"),
+    ] {
+        let source = ".local $n = {VALUE :number u:id=item} {{a={$n} b={$n} c={$n}}}"
+            .replace("VALUE", operand);
+        let catalog = compile_catalog(&source);
+        let host = BuiltinHost::new(&locale("en-US")).expect("host");
+        let mut formatter = Formatter::new(&catalog, host).expect("formatter");
+        let message = formatter.resolve("main").expect("message");
+        let mut sink = CountingSink {
+            structured: true,
+            ..CountingSink::default()
+        };
+        formatter
+            .format_to(message, &[], &mut sink, None)
+            .expect("format");
+        assert_eq!(
+            sink.bytes,
+            "a= b= c=".len() + 3 * (rendered.len() + "item".len()),
+            "the sink must receive all three formatted values and their IDs"
+        );
+        group.bench_function(format!("structured_{label}_id_reused_three_places"), |b| {
+            b.iter(|| {
+                sink.reset();
+                formatter
+                    .format_to(message, black_box(&[]), &mut sink, None)
+                    .expect("format");
+                black_box((sink.events, sink.bytes));
+            });
         });
-    });
+    }
 
     let chain_catalog =
         compile_catalog(".input {$x :string} .local $n = {$x :number} {{value={$n}}}");
