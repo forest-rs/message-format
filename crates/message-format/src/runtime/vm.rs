@@ -1102,13 +1102,10 @@ impl<'a> SelectorValue<'a> {
                         str_id: None,
                     })
             }
-            Value::Formatted(value) if value.selection.is_some() => Self::Borrowed {
-                view: ValueView::Number(
-                    value
-                        .selection
-                        .as_ref()
-                        .expect("guard requires selectable formatted value"),
-                ),
+            Value::Formatted(value) => Self::Borrowed {
+                view: value
+                    .selection()
+                    .map_or_else(|| ValueView::Formatted(value.text()), ValueView::Number),
                 str_id: None,
             },
             Value::LitRef { off, len } => {
@@ -2710,7 +2707,7 @@ fn emit_value_ref<S: FormatSink + ?Sized>(sink: &mut S, catalog: &Catalog, value
     if sink.wants_structured_output() {
         let part = match value {
             Value::String(text) => Some((FormattedValueKind::String, Cow::Borrowed(text.text()))),
-            Value::Formatted(value) => Some((value.kind, Cow::Borrowed(value.text()))),
+            Value::Formatted(value) => Some((value.kind(), Cow::Borrowed(value.text()))),
             Value::Number(number) => Some((FormattedValueKind::Number, Cow::Owned(number.text()))),
             _ => None,
         };
@@ -2829,7 +2826,7 @@ fn format_value_display<'a>(value: &'a Value, catalog: &'a Catalog) -> Cow<'a, s
 
 fn value_case_match(value: &Value, case: &str, catalog: &Catalog) -> CaseMatch {
     if let Value::Formatted(value) = value
-        && let Some(number) = &value.selection
+        && let Some(number) = value.selection()
     {
         return ValueView::Number(number).case_match(case);
     }

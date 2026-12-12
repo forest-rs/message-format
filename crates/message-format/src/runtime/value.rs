@@ -75,16 +75,31 @@ pub enum Value {
     ResolvedSelect(Box<ResolvedSelect>),
 }
 
-/// Output of a non-selecting built-in formatter with its source value intact.
+/// Output of a built-in formatter with its source value intact.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ResolvedFormatted {
     pub(crate) source: Value,
     pub(crate) formatted: String,
-    pub(crate) kind: super::vm::FormattedValueKind,
     pub(crate) direction: ValueDirection,
-    pub(crate) selection: Option<ResolvedNumber>,
-    pub(crate) currency: Option<ResolvedCurrencyOptions>,
-    pub(crate) datetime: Option<ResolvedDateTimeOptions>,
+    pub(crate) presentation: ResolvedPresentation,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum ResolvedPresentation {
+    Percent {
+        selection: ResolvedNumber,
+        layout: NumberLayout,
+    },
+    Currency(ResolvedCurrencyOptions),
+    DateTime(ResolvedDateTimeOptions),
+}
+
+/// Scientific notation and non-finite values use ASCII punctuation.
+/// ICU percent patterns localize separators but preserve the digit count.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NumberLayout {
+    Ascii,
+    Localized { integer_digits: u16 },
 }
 
 /// Date/time presentation retained for structured output.
@@ -126,60 +141,33 @@ pub(crate) enum CurrencySign {
 }
 
 impl ResolvedFormatted {
-    #[cfg(all(test, feature = "compile"))]
-    pub(crate) fn new(source: Value, formatted: String) -> Self {
-        Self {
-            source,
-            formatted,
-            direction: ValueDirection::Unspecified,
-            kind: super::vm::FormattedValueKind::String,
-            selection: None,
-            currency: None,
-            datetime: None,
-        }
-    }
-
-    pub(crate) fn selectable(source: Value, formatted: String, selection: ResolvedNumber) -> Self {
-        Self {
-            source,
-            formatted,
-            direction: ValueDirection::Unspecified,
-            kind: super::vm::FormattedValueKind::Number,
-            selection: Some(selection),
-            currency: None,
-            datetime: None,
-        }
-    }
-
-    pub(crate) fn currency(
+    pub(crate) fn from_parts(
         source: Value,
         formatted: String,
-        currency: ResolvedCurrencyOptions,
+        presentation: ResolvedPresentation,
     ) -> Self {
         Self {
             source,
             formatted,
+            presentation,
             direction: ValueDirection::Unspecified,
-            kind: super::vm::FormattedValueKind::Number,
-            selection: None,
-            currency: Some(currency),
-            datetime: None,
         }
     }
 
-    pub(crate) fn datetime(
-        source: Value,
-        formatted: String,
-        options: ResolvedDateTimeOptions,
-    ) -> Self {
-        Self {
-            source,
-            formatted,
-            direction: ValueDirection::Unspecified,
-            kind: super::vm::FormattedValueKind::DateTime,
-            selection: None,
-            currency: None,
-            datetime: Some(options),
+    pub(crate) fn kind(&self) -> super::vm::FormattedValueKind {
+        use super::vm::FormattedValueKind;
+        match self.presentation {
+            ResolvedPresentation::Percent { .. } | ResolvedPresentation::Currency(_) => {
+                FormattedValueKind::Number
+            }
+            ResolvedPresentation::DateTime(_) => FormattedValueKind::DateTime,
+        }
+    }
+
+    pub(crate) fn selection(&self) -> Option<&ResolvedNumber> {
+        match &self.presentation {
+            ResolvedPresentation::Percent { selection, .. } => Some(selection),
+            _ => None,
         }
     }
 
