@@ -444,6 +444,45 @@ mod tests {
     }
 
     #[test]
+    fn isolation_surrounds_the_same_parts_and_diagnostics() {
+        for src in [
+            "Total {$x}",
+            ".input {$x :number} {{Total {$x}}}",
+            ".local $d = {|2024-02-20| :date} {{Day {$d}}}",
+            "Hello {$missing}",
+            "Hello {|world|}",
+        ] {
+            let mut case = DifferentialCase {
+                id: "isolation".to_string(),
+                src: src.to_string(),
+                locale: default_locale(),
+                bidi_isolation: "none".to_string(),
+                params: if src.contains("$x") {
+                    BTreeMap::from([("x".to_string(), serde_json::json!(12345))])
+                } else {
+                    BTreeMap::new()
+                },
+            };
+            let plain = observe(&case);
+            case.bidi_isolation = "default".to_string();
+            let isolated = observe(&case);
+            assert_eq!(plain.phase, DifferentialPhase::Format, "{src}");
+            assert_eq!(plain.parts.len(), 2, "{src}");
+            assert_eq!(isolated.errors, plain.errors, "{src}");
+            assert_eq!(
+                isolated.parts,
+                [
+                    plain.parts[0].clone(),
+                    serde_json::json!({"type": "bidiIsolation", "value": "\u{2068}"}),
+                    plain.parts[1].clone(),
+                    serde_json::json!({"type": "bidiIsolation", "value": "\u{2069}"}),
+                ],
+                "{src}"
+            );
+        }
+    }
+
+    #[test]
     fn observes_compile_rejection() {
         let case = DifferentialCase {
             id: "invalid".to_string(),

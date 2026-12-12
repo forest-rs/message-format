@@ -1228,22 +1228,11 @@ fn format_string(
     options: &EffectiveOptions<'_>,
 ) -> ResolvedString {
     let dir = options.get(BuiltinOptionKey::UDir);
-    if let Value::String(value) = value
-        && dir.as_deref() == Some("\0inherit")
-    {
-        // Compiler-generated default isolation preserves explicit direction
-        // already established by a stored resolved string.
-        let mut resolved = value.clone();
-        if resolved.direction == StringDirection::Unspecified {
-            resolved.direction = StringDirection::Auto;
-        }
-        return resolved;
-    }
     let direction = match dir.as_deref() {
         None => StringDirection::Unspecified,
         Some("ltr") => StringDirection::Ltr,
         Some("rtl") => StringDirection::Rtl,
-        Some("auto" | "\0inherit") => StringDirection::Auto,
+        Some("auto") => StringDirection::Auto,
         Some(_) => StringDirection::Unspecified,
     };
     if let Value::Int(value) = value {
@@ -2180,11 +2169,7 @@ fn validate_builtin_option_values(
     func: BuiltinFn,
     options: &EffectiveOptions<'_>,
 ) -> Result<(), FormatError> {
-    validate_enum_option(
-        options,
-        BuiltinOptionKey::UDir,
-        &["ltr", "rtl", "auto", "\0inherit"],
-    )?;
+    validate_enum_option(options, BuiltinOptionKey::UDir, &["ltr", "rtl", "auto"])?;
     match func {
         BuiltinFn::Number | BuiltinFn::Integer => {}
         BuiltinFn::Date => {

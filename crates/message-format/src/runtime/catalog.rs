@@ -582,6 +582,7 @@ fn validate_instruction_operands(
         | Opcode::LoadArg
         | Opcode::OutLit
         | Opcode::OutArg
+        | Opcode::OutArgIsolated
         | Opcode::SelectArg
         | Opcode::SelectStringArg
         | Opcode::CaseStr
@@ -606,7 +607,7 @@ fn validate_instruction_operands(
             // complete u32 operand here, including truncated instructions.
             let _ = read_u32(code, base + 1)?;
         }
-        Opcode::OutSlice | Opcode::OutExpr => {
+        Opcode::OutSlice | Opcode::OutExpr | Opcode::OutExprIsolated => {
             let offset = read_u32(code, base + 1)?;
             let len = read_u32(code, base + 5)?;
             validate_literal_ref(decoded.pc, offset, len, literals)?;
@@ -654,11 +655,16 @@ fn validate_literal_ref(
 fn stack_effect(code: &[u8], decoded: vm::Decoded) -> (u32, u32) {
     let base = decoded.pc as usize;
     match decoded.opcode {
-        Opcode::JmpIfFalse | Opcode::OutVal | Opcode::SelectBegin | Opcode::StoreLocal => (1, 0),
+        Opcode::JmpIfFalse
+        | Opcode::OutVal
+        | Opcode::OutValIsolated
+        | Opcode::SelectBegin
+        | Opcode::StoreLocal => (1, 0),
         Opcode::PushConst | Opcode::LoadArg | Opcode::LoadOptionArg => (0, 1),
         Opcode::LoadLocal => (0, 1),
         Opcode::CheckSelector
         | Opcode::OutArg
+        | Opcode::OutArgIsolated
         | Opcode::SelectArg
         | Opcode::SelectStringArg
         | Opcode::SelectLocal => (0, 0),
@@ -1614,6 +1620,35 @@ mod tests {
         );
         let catalog = Catalog::from_bytes(&bytes).expect("valid catalog");
         assert_eq!(catalog.code(), code.as_slice());
+    }
+
+    #[test]
+    fn isolated_outputs_require_valid_operands_and_stack() {
+        let check = |code: &[u8]| {
+            let messages = [MessageEntry {
+                name_str_id: 0,
+                entry_pc: 0,
+            }];
+            let bytes = build_catalog(&["main"], "", &messages, code);
+            Catalog::from_bytes(&bytes).expect_err("invalid isolated output")
+        };
+
+        let mut arg = TestOps::new().out_arg(99).halt().build();
+        arg[0] = Opcode::OutArgIsolated as u8;
+        assert_eq!(
+            check(&arg),
+            CatalogError::InvalidStringRef { pc: 0, id: 99 }
+        );
+
+        let mut literal = TestOps::new().out_expr(0, 1).halt().build();
+        literal[0] = Opcode::OutExprIsolated as u8;
+        assert!(matches!(
+            check(&literal),
+            CatalogError::InvalidLiteralRef { pc: 0, .. }
+        ));
+
+        let empty = [Opcode::OutValIsolated as u8, Opcode::Halt as u8];
+        assert_eq!(check(&empty), CatalogError::BadPc { pc: 0 });
     }
 
     #[test]

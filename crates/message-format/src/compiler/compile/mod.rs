@@ -39,7 +39,7 @@ mod lowering;
 
 use encoder::{encode_catalog, sort_messages};
 pub use error::{CompileError, DiagnosticContext};
-use frontend::parse_single_message_with_source;
+use frontend::parse_single_message;
 use interning::{collect_catalog_items, function_dynamic_options};
 use lowering::{LiteralPool, lower_parts};
 
@@ -58,17 +58,14 @@ pub enum LiteralDeduplication {
 /// Compile-time behavior options.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CompileOptions {
-    /// Whether bare placeholder expressions are implicitly treated as `:string`.
+    /// Surround bare placeholders and undirected `:string` output with
+    /// bidirectional isolation controls. Disabled by default.
     ///
-    /// When `true`, expressions like `{ $name }` that have no explicit function
-    /// annotation are lowered as if they were `{ $name :string }`. This enables
-    /// default bidi-isolation behavior for those
-    /// interpolations.
-    ///
-    /// This option does not rewrite explicitly annotated expressions such as
-    /// `{ $name :number }`, selectors, or markup expressions.
-    ///
-    /// Default: `false`.
+    /// Isolation preserves locale formatting, structured parts and fallback
+    /// diagnostics. A stored string with an explicit direction retains its own
+    /// controls. Other function annotations, markup and selectors are unchanged.
+    /// Sinks receive the controls separately through
+    /// [`FormatSink::bidi_isolation`](crate::runtime::FormatSink::bidi_isolation).
     pub default_bidi_isolation: bool,
     /// Whether repeated literal text fragments are deduplicated in `LITS`.
     ///
@@ -442,28 +439,25 @@ impl CatalogBuilder {
             .iter()
             .find(|source| source.id == source_id)
             .cloned();
-        let mut message =
-            parse_single_message_with_source(input.source, self.options, Some(source_id)).map_err(
-                |error| {
-                    BuildError::error(
-                        source_info.map(|source| {
-                            Box::new(BuildErrorContext {
-                                source,
-                                message_id: input.message_id.to_string(),
-                                message_source: Some(input.source.to_string()),
-                                message_origin: Some(SourceSpan {
-                                    source_id,
-                                    byte_start: 0,
-                                    byte_end: input.source.len(),
-                                    line: Some(1),
-                                    column: Some(1),
-                                }),
-                            })
+        let mut message = parse_single_message(input.source, Some(source_id)).map_err(|error| {
+            BuildError::error(
+                source_info.map(|source| {
+                    Box::new(BuildErrorContext {
+                        source,
+                        message_id: input.message_id.to_string(),
+                        message_source: Some(input.source.to_string()),
+                        message_origin: Some(SourceSpan {
+                            source_id,
+                            byte_start: 0,
+                            byte_end: input.source.len(),
+                            line: Some(1),
+                            column: Some(1),
                         }),
-                        error,
-                    )
-                },
-            )?;
+                    })
+                }),
+                error,
+            )
+        })?;
         message.id = input.message_id.to_string();
         self.add_message(message)?;
         Ok(source_id)
@@ -486,21 +480,20 @@ impl CatalogBuilder {
         };
 
         for resource in input.resources {
-            let message =
-                parse_message_resource(&resource, self.options, source_id).map_err(|error| {
-                    BuildError::error(
-                        Some(Box::new(BuildErrorContext {
-                            source: source_info.clone(),
-                            message_id: resource.id.clone(),
-                            message_source: Some(resource.source.clone()),
-                            message_origin: resource
-                                .origin
-                                .as_ref()
-                                .map(|origin| resource_span_to_source_span(origin, source_id)),
-                        })),
-                        error,
-                    )
-                })?;
+            let message = parse_message_resource(&resource, source_id).map_err(|error| {
+                BuildError::error(
+                    Some(Box::new(BuildErrorContext {
+                        source: source_info.clone(),
+                        message_id: resource.id.clone(),
+                        message_source: Some(resource.source.clone()),
+                        message_origin: resource
+                            .origin
+                            .as_ref()
+                            .map(|origin| resource_span_to_source_span(origin, source_id)),
+                    })),
+                    error,
+                )
+            })?;
             self.add_message(message)?;
         }
 
@@ -593,7 +586,7 @@ pub fn compile_str(source: &str) -> Result<Vec<u8>, CompileError> {
 pub fn compile(source: &str, options: CompileOptions) -> Result<Vec<u8>, CompileError> {
     #[cfg(feature = "profiling")]
     profiling::function_scope!();
-    let message = parse_single_message_with_source(source, options, Some(SourceId(0)))?;
+    let message = parse_single_message(source, Some(SourceId(0)))?;
     compile_parsed_messages(vec![message], None, options)
 }
 
@@ -608,7 +601,7 @@ pub fn compile_with_manifest(
 ) -> Result<Vec<u8>, CompileError> {
     #[cfg(feature = "profiling")]
     profiling::function_scope!();
-    let message = parse_single_message_with_source(source, options, Some(SourceId(0)))?;
+    let message = parse_single_message(source, Some(SourceId(0)))?;
     compile_parsed_messages(vec![message], Some(manifest), options)
 }
 
@@ -702,7 +695,7 @@ fn collect_resource_input(
     };
 
     for resource in input.resources {
-        match parse_message_resource(&resource, builder.options, source_id) {
+        match parse_message_resource(&resource, source_id) {
             Ok(message) => {
                 if let Err(error) = builder.add_message(message) {
                     diagnostics.push(error);
@@ -871,6 +864,7 @@ fn encode_messages(
             &items.function_ids,
             &mut literals,
             &mut code,
+            options.default_bidi_isolation,
         )?;
         code.push(schema::Opcode::Halt as u8);
     }
@@ -936,10 +930,9 @@ fn build_source_map(messages: Vec<Message>, sources: Vec<SourceInfo>) -> SourceM
 
 fn parse_message_resource(
     resource: &MessageResource,
-    options: CompileOptions,
     source_id: SourceId,
 ) -> Result<Message, CompileError> {
-    let mut message = parse_single_message_with_source(&resource.source, options, Some(source_id))?;
+    let mut message = parse_single_message(&resource.source, Some(source_id))?;
     message.id = resource.id.clone();
     message.origin = resource
         .origin
@@ -1038,9 +1031,6 @@ fn collect_builtin_function_errors(
         let FunctionOptionValue::Literal(found) = &option.value else {
             continue;
         };
-        if func.name == "string" && option.key == "u:dir" && found == "\0inherit" {
-            continue;
-        }
         if value.iter().any(|candidate| candidate == found) {
             continue;
         }

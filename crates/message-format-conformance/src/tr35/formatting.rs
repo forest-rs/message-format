@@ -110,6 +110,42 @@ fn format_to_self_closing_markup_through_compiler() {
 // TR35 §18 — Bidi isolation
 // ---------------------------------------------------------------------------
 
+#[test]
+fn isolation_preserves_formatted_values_and_direction() {
+    let opts = CompileOptions {
+        default_bidi_isolation: true,
+        ..CompileOptions::default()
+    };
+    let args = [("x", Value::Int(12345))];
+    for source in ["Total {$x}", ".input {$x :number} {{Total {$x}}}"] {
+        assert_eq!(
+            format_with_options_raw(source, &args, opts),
+            "Total \u{2068}12,345\u{2069}",
+            "{source}"
+        );
+    }
+    assert_eq!(
+        format_with_options_raw(
+            ".input {$x :string} .match $x 12345 {{Total {$n}}} * {{other}}",
+            &[("x", Value::Int(12345)), ("n", Value::Int(12345))],
+            opts
+        ),
+        "Total \u{2068}12,345\u{2069}"
+    );
+    assert_eq!(
+        format_with_options_raw("Total {$x :string}", &args, opts),
+        "Total \u{2068}12345\u{2069}"
+    );
+    assert_eq!(
+        format_with_options_raw(
+            ".local $s = {world :string u:dir=rtl} {{Hello {$s}}}",
+            &[],
+            opts
+        ),
+        "Hello \u{2067}world\u{2069}"
+    );
+}
+
 /// TR35 §18 — With `default_bidi_isolation`, bare placeholders get bidi wrapping.
 #[test]
 fn bidi_isolation_wraps_placeholders() {

@@ -15,10 +15,10 @@ use crate::compiler::manifest::{
     FunctionSelectorKeyKind,
 };
 use crate::compiler::resource::{MessageResource, ResourceInput, ResourceSpan};
-use crate::compiler::semantic::{DetachedSourceSpan, OperandLiteralKind, SelectorExpr};
+use crate::compiler::semantic::{DetachedSourceSpan, SelectorExpr};
 use crate::compiler::test_support::FormatterTestExt;
 
-use super::frontend::{lower_expression_node_to_part, parse_messages};
+use super::frontend::lower_expression_node_to_part;
 use super::*;
 
 fn expect_compiled(report: CompileReport) -> CompiledCatalog {
@@ -269,9 +269,7 @@ fn structured_optionless_string_selector_resolves_literal_exactly() {
 fn repeated_match_prefix_keeps_the_first_key_origin() {
     let source = ".input {$x :string}\n.input {$y :string}\n.match $x $y\n\
                   |e\u{301}| one {{first}}\né two {{second}}\n* * {{fallback}}";
-    let message =
-        parse_single_message_with_source(source, CompileOptions::default(), Some(SourceId(7)))
-            .expect("valid match");
+    let message = parse_single_message(source, Some(SourceId(7))).expect("valid match");
     let Some(Part::Select(select)) = message.parts.last() else {
         panic!("expected a match");
     };
@@ -3126,57 +3124,23 @@ fn compiles_and_formats_interpolation() {
 }
 
 #[test]
-fn default_bidi_isolation_rewrites_bare_interpolation_to_string_call() {
-    let messages = parse_messages(
-        "{ $name }",
+fn isolated_placeholders_use_the_default_formatter_without_a_function_call() {
+    let bytes = compile(
+        "{$name} {hello}",
         CompileOptions {
             default_bidi_isolation: true,
             ..CompileOptions::default()
         },
     )
-    .expect("parsed");
-    assert_eq!(messages.len(), 1);
-    assert_eq!(messages[0].id, "main");
-    match messages[0].parts.as_slice() {
-        [
-            Part::Call(CallExpr {
-                operand: Operand::Var(var),
-                func,
-                ..
-            }),
-        ] => {
-            assert_eq!(var, "name");
-            assert_eq!(func.name, "string");
-        }
-        other => panic!("unexpected lowered parts: {other:?}"),
-    }
-}
-
-#[test]
-fn default_bidi_isolation_rewrites_bare_literal_expression_to_string_call() {
-    let messages = parse_messages(
-        "{ hello }",
-        CompileOptions {
-            default_bidi_isolation: true,
-            ..CompileOptions::default()
-        },
-    )
-    .expect("parsed");
-    assert_eq!(messages.len(), 1);
-    match messages[0].parts.as_slice() {
-        [
-            Part::Call(CallExpr {
-                operand: Operand::Literal { value, kind },
-                func,
-                ..
-            }),
-        ] => {
-            assert_eq!(value, "hello");
-            assert_eq!(*kind, OperandLiteralKind::String);
-            assert_eq!(func.name, "string");
-        }
-        other => panic!("unexpected lowered parts: {other:?}"),
-    }
+    .expect("compiled");
+    let catalog = Catalog::from_bytes(&bytes).expect("catalog");
+    assert_eq!(catalog.func_count(), 0);
+    let mut formatter = Formatter::new(&catalog, NoopHost).expect("formatter");
+    let args = [arg(&catalog, "name", Value::from("Ada"))];
+    let out = formatter
+        .format_by_id_for_test("main", &args)
+        .expect("formatted");
+    assert_eq!(out, "\u{2068}Ada\u{2069} \u{2068}hello\u{2069}");
 }
 
 #[test]
