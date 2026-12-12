@@ -36,6 +36,8 @@ mod error;
 mod frontend;
 mod interning;
 mod lowering;
+mod translation;
+pub use translation::UnexpectedArgument;
 
 use encoder::{encode_catalog, sort_messages};
 pub use error::{CompileError, DiagnosticContext};
