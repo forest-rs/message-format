@@ -288,7 +288,7 @@ impl FormatSink for PartsSink {
                         .fields
                         .iter()
                         .map(
-                            |field| serde_json::json!({ "type": field.kind, "value": field.value }),
+                            |field| serde_json::json!({ "type": field.kind.as_str(), "value": field.value }),
                         )
                         .collect(),
                 ),

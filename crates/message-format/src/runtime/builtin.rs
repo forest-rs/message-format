@@ -56,25 +56,31 @@ use crate::runtime::{
         Value, ValueDirection,
     },
     vm::{
-        ExpressionWriter, FormatDirection, FormatField, FormatSink, FormattedValue,
-        FormattedValueKind, FunctionOptions, Host, format_i64,
+        ExpressionWriter, FormatDirection, FormatField, FormatFieldKind, FormatSink,
+        FormattedValue, FormattedValueKind, FunctionOptions, Host, format_i64,
     },
 };
 
 const MAX_EXACT_I64_IN_F64: i64 = 9_007_199_254_740_992;
 
+#[derive(Clone, Copy)]
+enum PartCategory {
+    Decimal,
+    DateTime,
+}
+
 struct PartCollector {
-    category: &'static str,
-    semantic: &'static str,
-    decimal: Option<&'static str>,
+    category: PartCategory,
+    semantic: FormatFieldKind<'static>,
+    decimal: Option<FormatFieldKind<'static>>,
     fields: Vec<FormatField<'static>>,
 }
 
 impl PartCollector {
-    fn new(category: &'static str) -> Self {
+    fn new(category: PartCategory) -> Self {
         Self {
             category,
-            semantic: "literal",
+            semantic: FormatFieldKind::LITERAL,
             decimal: None,
             fields: Vec::new(),
         }
@@ -87,24 +93,14 @@ impl PartCollector {
 
 impl fmt::Write for PartCollector {
     fn write_str(&mut self, value: &str) -> fmt::Result {
-        if value.is_empty() {
-            return Ok(());
-        }
-        let kind = match (self.category, self.semantic, self.decimal) {
-            ("datetime", "second", Some("fraction")) => "fractionalSecond",
-            ("datetime", "second", Some("decimal")) => "literal",
+        let kind = match (self.semantic, self.decimal) {
+            (FormatFieldKind::SECOND, Some(FormatFieldKind::FRACTION)) => {
+                FormatFieldKind::FRACTIONAL_SECOND
+            }
+            (FormatFieldKind::SECOND, Some(FormatFieldKind::DECIMAL)) => FormatFieldKind::LITERAL,
             _ => self.semantic,
         };
-        if let Some(last) = self.fields.last_mut()
-            && last.kind == kind
-        {
-            last.value.to_mut().push_str(value);
-        } else {
-            self.fields.push(FormatField {
-                kind,
-                value: Cow::Owned(value.to_string()),
-            });
-        }
+        push_owned_field(&mut self.fields, kind, value);
         Ok(())
     }
 }
@@ -119,10 +115,13 @@ impl PartsWrite for PartCollector {
     ) -> fmt::Result {
         // Each nested callback needs only the innermost label in each category.
         let previous = (self.semantic, self.decimal);
-        if part.category == self.category {
-            self.semantic = part.value;
-        } else if part.category == "decimal" {
-            self.decimal = Some(part.value);
+        let kind = FormatFieldKind::new(part.value);
+        match (self.category, part.category) {
+            (PartCategory::Decimal, "decimal") | (PartCategory::DateTime, "datetime") => {
+                self.semantic = kind;
+            }
+            (PartCategory::DateTime, "decimal") => self.decimal = Some(kind),
+            _ => {}
         }
         let result = write(self);
         (self.semantic, self.decimal) = previous;
@@ -132,7 +131,7 @@ impl PartsWrite for PartCollector {
 
 fn collect_icu_parts(
     value: &impl Writeable,
-    category: &'static str,
+    category: PartCategory,
 ) -> Result<Vec<FormatField<'static>>, FormatError> {
     let mut collector = PartCollector::new(category);
     value
@@ -1797,7 +1796,7 @@ fn render_resolved_number_inner(
         cached_decimal_formatter(locale, cache, format.grouping, format.numbering_system)?
             .format(&decimal);
     let fields = if structured {
-        collect_icu_parts(&formatted, "decimal")?
+        collect_icu_parts(&formatted, PartCategory::Decimal)?
     } else {
         Vec::new()
     };
@@ -1902,7 +1901,7 @@ fn localized_number_separators(
     .map_err(|_| implementation_failure(ImplementationFailure::Host))?;
     let probe = Decimal::from_str("12345.6")
         .map_err(|_| implementation_failure(ImplementationFailure::Host))?;
-    let fields = collect_icu_parts(&formatter.format(&probe), "decimal")?;
+    let fields = collect_icu_parts(&formatter.format(&probe), PartCategory::Decimal)?;
     let separator = |kind| {
         fields
             .iter()
@@ -1910,7 +1909,10 @@ fn localized_number_separators(
             .and_then(|field| field.value.chars().next())
             .ok_or_else(|| implementation_failure(ImplementationFailure::Host))
     };
-    Ok((separator("decimal")?, separator("group")?))
+    Ok((
+        separator(FormatFieldKind::DECIMAL)?,
+        separator(FormatFieldKind::GROUP)?,
+    ))
 }
 
 fn split_number_parts(value: &str, separators: (char, char)) -> Vec<FormatField<'static>> {
@@ -1924,42 +1926,44 @@ fn split_number_parts(value: &str, separators: (char, char)) -> Vec<FormatField<
     for ch in value.chars() {
         let kind = if ch.is_numeric() {
             if exponent {
-                "exponentInteger"
+                FormatFieldKind::EXPONENT_INTEGER
             } else if fraction {
-                "fraction"
+                FormatFieldKind::FRACTION
             } else {
-                "integer"
+                FormatFieldKind::INTEGER
             }
         } else {
             match ch {
                 '+' | '＋' => {
                     if exponent {
-                        "exponentPlusSign"
+                        FormatFieldKind::EXPONENT_PLUS_SIGN
                     } else {
-                        "plusSign"
+                        FormatFieldKind::PLUS_SIGN
                     }
                 }
                 '-' | '−' => {
                     if exponent {
-                        "exponentMinusSign"
+                        FormatFieldKind::EXPONENT_MINUS_SIGN
                     } else {
-                        "minusSign"
+                        FormatFieldKind::MINUS_SIGN
                     }
                 }
                 'e' | 'E' | 'Ｅ' => {
                     exponent = true;
                     fraction = false;
-                    "exponentSeparator"
+                    FormatFieldKind::EXPONENT_SEPARATOR
                 }
                 _ if ch == decimal_separator => {
                     fraction = true;
-                    "decimal"
+                    FormatFieldKind::DECIMAL
                 }
-                _ if ch == group_separator => "group",
-                '%' | '\u{66a}' => "percentSign",
-                _ if has_nan && ch.is_alphabetic() => "nan",
-                _ if has_infinity && (ch.is_alphabetic() || ch == '∞') => "infinity",
-                _ => "literal",
+                _ if ch == group_separator => FormatFieldKind::GROUP,
+                '%' | '\u{66a}' => FormatFieldKind::PERCENT_SIGN,
+                _ if has_nan && ch.is_alphabetic() => FormatFieldKind::NAN,
+                _ if has_infinity && (ch.is_alphabetic() || ch == '∞') => {
+                    FormatFieldKind::INFINITY
+                }
+                _ => FormatFieldKind::LITERAL,
             }
         };
         if let Some(last) = fields.last_mut()
@@ -2686,7 +2690,7 @@ fn format_resolved_currency_parts(
     };
     let formatter = cached_currency_formatter(locale, cache, options)?;
     let formatted = formatter.format_fixed_decimal(&number);
-    let fields = collect_icu_parts(&formatted, "decimal")?;
+    let fields = collect_icu_parts(&formatted, PartCategory::Decimal)?;
     Ok(label_currency_parts(fields, options.display))
 }
 
@@ -2699,7 +2703,7 @@ fn label_currency_parts(
     }
     let mut labeled = Vec::with_capacity(fields.len() + 2);
     for field in fields {
-        if field.kind != "literal" {
+        if field.kind != FormatFieldKind::LITERAL {
             labeled.push(field);
             continue;
         }
@@ -2708,28 +2712,28 @@ fn label_currency_parts(
             let start = value.len() - value.trim_start().len();
             let end = value.trim_end().len();
             if start >= end {
-                push_owned_field(&mut labeled, "literal", &value);
+                push_owned_field(&mut labeled, FormatFieldKind::LITERAL, &value);
                 continue;
             }
-            push_owned_field(&mut labeled, "literal", &value[..start]);
-            push_owned_field(&mut labeled, "currency", &value[start..end]);
-            push_owned_field(&mut labeled, "literal", &value[end..]);
+            push_owned_field(&mut labeled, FormatFieldKind::LITERAL, &value[..start]);
+            push_owned_field(&mut labeled, FormatFieldKind::CURRENCY, &value[start..end]);
+            push_owned_field(&mut labeled, FormatFieldKind::LITERAL, &value[end..]);
             continue;
         }
         let mut current_kind = None;
         let mut current = String::new();
         for ch in value.chars() {
             let kind = match ch {
-                '+' | '＋' => "plusSign",
-                '-' | '−' => "minusSign",
+                '+' | '＋' => FormatFieldKind::PLUS_SIGN,
+                '-' | '−' => FormatFieldKind::MINUS_SIGN,
                 '(' | ')' | '\u{200e}' | '\u{200f}' | '\u{2066}' | '\u{2067}' | '\u{2068}'
                 | '\u{2069}'
                     if !ch.is_whitespace() =>
                 {
-                    "literal"
+                    FormatFieldKind::LITERAL
                 }
-                _ if ch.is_whitespace() => "literal",
-                _ => "currency",
+                _ if ch.is_whitespace() => FormatFieldKind::LITERAL,
+                _ => FormatFieldKind::CURRENCY,
             };
             if current_kind.is_some_and(|active| active != kind) {
                 push_owned_field(&mut labeled, current_kind.expect("field kind"), &current);
@@ -2745,7 +2749,11 @@ fn label_currency_parts(
     labeled
 }
 
-fn push_owned_field(fields: &mut Vec<FormatField<'static>>, kind: &'static str, value: &str) {
+fn push_owned_field(
+    fields: &mut Vec<FormatField<'static>>,
+    kind: FormatFieldKind<'static>,
+    value: &str,
+) {
     if value.is_empty() {
         return;
     }
@@ -3627,14 +3635,14 @@ fn format_resolved_datetime_parts(
     match options {
         ResolvedDateTimeOptions::Date(style) => collect_icu_parts(
             &cached_date_formatter(locale, &mut formatters.date, style)?.format(&datetime.date),
-            "datetime",
+            PartCategory::DateTime,
         ),
         ResolvedDateTimeOptions::Time(precision) => {
             let precision = TimePrecisionBucket::from_icu(precision)?;
             collect_icu_parts(
                 &cached_time_formatter(locale, &mut formatters.time, precision)?
                     .format(&datetime.time),
-                "datetime",
+                PartCategory::DateTime,
             )
         }
         ResolvedDateTimeOptions::DateTime {
@@ -3645,7 +3653,7 @@ fn format_resolved_datetime_parts(
             collect_icu_parts(
                 &cached_datetime_formatter(locale, &mut formatters.datetime, style, precision)?
                     .format(&datetime),
-                "datetime",
+                PartCategory::DateTime,
             )
         }
         ResolvedDateTimeOptions::Fields {
@@ -3668,7 +3676,7 @@ fn format_resolved_datetime_parts(
                     hour_cycle,
                 )?
                 .format(&datetime),
-                "datetime",
+                PartCategory::DateTime,
             )
         }
     }
@@ -3750,10 +3758,27 @@ mod tests {
     use core::ops::{Deref, DerefMut};
 
     #[test]
+    fn unknown_icu_field_names_survive_collection() {
+        use core::fmt::Write;
+
+        let mut collector = PartCollector::new(PartCategory::DateTime);
+        let part = Part {
+            category: "datetime",
+            value: "futureField",
+        };
+        collector
+            .with_part(part, |sink| sink.write_str("text"))
+            .unwrap();
+        let fields = collector.finish();
+        assert_eq!(fields[0].kind.as_str(), "futureField");
+        assert_eq!(fields[0].value, "text");
+    }
+
+    #[test]
     fn nested_parts_restore_outer_labels_even_after_a_write_error() {
         use core::fmt::Write;
 
-        let mut collector = PartCollector::new("datetime");
+        let mut collector = PartCollector::new(PartCategory::DateTime);
         collector
             .with_part(icu_datetime::parts::SECOND, |sink| {
                 sink.write_str("12")?;
@@ -3770,7 +3795,7 @@ mod tests {
         let fields = collector.finish();
         let labels: Vec<_> = fields
             .iter()
-            .map(|field| (field.kind, field.value.as_ref()))
+            .map(|field| (field.kind.as_str(), field.value.as_ref()))
             .collect();
         assert_eq!(
             labels,
@@ -5400,9 +5425,14 @@ mod tests {
             rendered
                 .fields
                 .iter()
-                .any(|field| field.kind == "decimal" && field.value == ",")
+                .any(|field| field.kind == FormatFieldKind::DECIMAL && field.value == ",")
         );
-        assert!(!rendered.fields.iter().any(|field| field.kind == "group"));
+        assert!(
+            !rendered
+                .fields
+                .iter()
+                .any(|field| field.kind == FormatFieldKind::GROUP)
+        );
     }
 
     #[test]
