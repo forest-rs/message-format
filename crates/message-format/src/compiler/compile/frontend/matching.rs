@@ -37,7 +37,6 @@ impl LoweredMatchArm {
 pub(super) struct ParsedMatchDeclaration<'a> {
     pub(super) selectors: Vec<String>,
     pub(super) arms: Vec<MatchArm<'a>>,
-    pub(super) duplicate_keys: Vec<crate::compiler::syntax::semantic::VariantKeyOccurrence>,
 }
 
 pub(super) fn lower_match_declaration_prelude(
@@ -66,11 +65,7 @@ pub(super) fn lower_match_declaration_prelude(
         arms.push(MatchArm { keys, pattern });
     }
 
-    ParsedMatchDeclaration {
-        selectors,
-        arms,
-        duplicate_keys: prelude.duplicate_keys,
-    }
+    ParsedMatchDeclaration { selectors, arms }
 }
 
 pub(super) fn build_nested_match_ir(
