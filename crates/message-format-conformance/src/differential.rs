@@ -444,6 +444,43 @@ mod tests {
     }
 
     #[test]
+    fn part_ids_follow_their_source_across_reuse_and_overrides() {
+        fn ids(result: &DifferentialObservation) -> Vec<&str> {
+            result
+                .parts
+                .iter()
+                .map(|part| part["id"].as_str().expect("part ID"))
+                .collect()
+        }
+        let mut case = DifferentialCase {
+            id: "part-ids".into(),
+            src: ".local $s = {world :string u:id=root} .local $t = {$s :string u:id=$id} \
+                  {{{$s}{$t}{$t :string}{$s :string u:id=leaf}{$s}}}"
+                .into(),
+            locale: default_locale(),
+            bidi_isolation: "none".into(),
+            params: BTreeMap::from([("id".into(), serde_json::json!("child"))]),
+        };
+        let result = observe(&case);
+        assert!(result.errors.is_empty());
+        assert_eq!(ids(&result), ["root", "child", "child", "leaf", "root"]);
+
+        case.params.clear();
+        let result = observe(&case);
+        assert_eq!(result.errors, ["unresolved-variable", "bad-option"]);
+        assert_eq!(ids(&result), ["root", "root", "root", "leaf", "root"]);
+
+        case.src = ".local $a = {a :string u:id=$x} .local $b = {b :string u:id=$y} \
+                    {{{$a}{$a}{$b}{$a}{$b}}}"
+            .into();
+        case.params.insert("x".into(), serde_json::json!(12345));
+        case.params.insert("y".into(), serde_json::json!(1.25));
+        let result = observe(&case);
+        assert!(result.errors.is_empty());
+        assert_eq!(ids(&result), ["12345", "12345", "1.25", "12345", "1.25"]);
+    }
+
+    #[test]
     fn string_direction_inherits_unless_overridden() {
         for (option, direction, opening, error) in [
             ("u:dir=inherit", "rtl", "\u{2067}", None),
