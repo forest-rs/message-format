@@ -50,10 +50,10 @@ use crate::runtime::{
         UnsupportedOperation,
     },
     value::{
-        CurrencyDisplay, CurrencySign, NumberFormatOptions, NumberGrouping, NumberNotation,
-        NumberSelection, NumberSignDisplay, NumberStyle, NumberValue, ResolvedCurrencyOptions,
-        ResolvedDateTimeOptions, ResolvedFormatted, ResolvedNumber, ResolvedSelect, ResolvedString,
-        Value, ValueDirection,
+        CurrencyDisplay, CurrencySign, NumberFormatOptions, NumberGrouping, NumberLayout,
+        NumberNotation, NumberSelection, NumberSignDisplay, NumberStyle, NumberValue,
+        ResolvedCurrencyOptions, ResolvedDateTimeOptions, ResolvedFormatted, ResolvedNumber,
+        ResolvedPresentation, ResolvedSelect, ResolvedString, Value, ValueDirection,
     },
     vm::{
         ExpressionWriter, FormatDirection, FormatField, FormatFieldKind, FormatSink,
@@ -623,13 +623,20 @@ impl BuiltinHost {
             }
             BuiltinFn::Percent => {
                 let (source, selection) = resolve_percent(raw_arg, catalog, &options)?;
-                let mut presentation = source.clone();
-                presentation.format.style = NumberStyle::Percent;
-                let formatted = render_resolved_number(locale, icu_formatters, &presentation)?;
-                Ok(Value::Formatted(Box::new(ResolvedFormatted::selectable(
+                let rendered = render_resolved_number_inner(
+                    locale,
+                    icu_formatters,
+                    &source,
+                    NumberStyle::Percent,
+                    false,
+                )?;
+                Ok(Value::Formatted(Box::new(ResolvedFormatted::from_parts(
                     Value::Number(source),
-                    formatted,
-                    selection,
+                    rendered.text,
+                    ResolvedPresentation::Percent {
+                        selection,
+                        layout: rendered.layout,
+                    },
                 ))))
             }
             BuiltinFn::Currency => {
@@ -646,8 +653,10 @@ impl BuiltinHost {
                     Value::Formatted(value) => value.source.clone(),
                     value => value.clone(),
                 };
-                Ok(Value::Formatted(Box::new(ResolvedFormatted::currency(
-                    source, formatted, currency,
+                Ok(Value::Formatted(Box::new(ResolvedFormatted::from_parts(
+                    source,
+                    formatted,
+                    ResolvedPresentation::Currency(currency),
                 ))))
             }
             BuiltinFn::Offset => Ok(Value::Number(resolve_offset(raw_arg, catalog, &options)?)),
@@ -1041,7 +1050,7 @@ impl Host for BuiltinHost {
         };
         if entry.func == BuiltinFn::Percent
             && let Value::Formatted(value) = value
-            && let Some(number) = &value.selection
+            && let Some(number) = value.selection()
         {
             return project_resolved_number(self, index, number).map_err(into_host_call_error);
         }
@@ -1132,7 +1141,7 @@ impl Host for BuiltinHost {
                     ) else {
                         return false;
                     };
-                    emit(value.kind, value.text(), &fields, self.direction);
+                    emit(value.kind(), value.text(), &fields, self.direction);
                     return true;
                 }
                 Value::Number(number) => {
@@ -1140,6 +1149,7 @@ impl Host for BuiltinHost {
                         &self.locale,
                         &mut self.icu_formatters,
                         number,
+                        number.format.style,
                         true,
                     ) else {
                         return false;
@@ -1280,8 +1290,10 @@ fn resolved_datetime(value: &Value, formatted: String, options: ResolvedDateTime
         Value::Formatted(value) => value.source.clone(),
         value => value.clone(),
     };
-    Value::Formatted(Box::new(ResolvedFormatted::datetime(
-        source, formatted, options,
+    Value::Formatted(Box::new(ResolvedFormatted::from_parts(
+        source,
+        formatted,
+        ResolvedPresentation::DateTime(options),
     )))
 }
 
@@ -1630,23 +1642,16 @@ fn format_resolved_parts<'a>(
     catalog: &Catalog,
     value: &'a ResolvedFormatted,
 ) -> Result<Vec<FormatField<'a>>, FormatError> {
-    if let Some(options) = value.datetime {
-        format_resolved_datetime_parts(locale, cache, catalog, value, options)
-    } else if let Some(options) = value.currency.as_ref() {
-        format_resolved_currency_parts(locale, &mut cache.currency, catalog, value, options)
-    } else if let Some(number) = &value.selection {
-        // A percent retains its exact presentation. Selection and display can
-        // have different precision, so take the fields from the displayed text.
-        let separators = if matches!(number.value, NumberValue::NonFinite(_))
-            || number.format.notation != NumberNotation::Standard
-        {
-            ('.', ',')
-        } else {
-            localized_number_separators(locale, number.format.numbering_system)?
-        };
-        Ok(split_number_parts(value.text(), separators, Cow::Borrowed))
-    } else {
-        Ok(Vec::new())
+    match &value.presentation {
+        ResolvedPresentation::DateTime(options) => {
+            format_resolved_datetime_parts(locale, cache, catalog, value, *options)
+        }
+        ResolvedPresentation::Currency(options) => {
+            format_resolved_currency_parts(locale, &mut cache.currency, catalog, value, options)
+        }
+        ResolvedPresentation::Percent { layout, .. } => {
+            Ok(split_number_parts(value.text(), *layout, Cow::Borrowed))
+        }
     }
 }
 
@@ -1655,18 +1660,36 @@ fn render_resolved_number(
     cache: &mut IcuFormatterCache,
     number: &ResolvedNumber,
 ) -> Result<String, FormatError> {
-    render_resolved_number_inner(locale, cache, number, false).map(|rendered| rendered.text)
+    render_resolved_number_inner(locale, cache, number, number.format.style, false)
+        .map(|rendered| rendered.text)
 }
 
 struct RenderedNumber {
     text: String,
+    layout: NumberLayout,
     fields: Vec<FormatField<'static>>,
+}
+
+impl RenderedNumber {
+    fn from_text(text: String, layout: NumberLayout, structured: bool) -> Self {
+        let fields = if structured {
+            split_number_parts(&text, layout, |s| Cow::Owned(s.into()))
+        } else {
+            Vec::new()
+        };
+        Self {
+            text,
+            layout,
+            fields,
+        }
+    }
 }
 
 fn render_resolved_number_inner(
     locale: &Locale,
     cache: &mut IcuFormatterCache,
     number: &ResolvedNumber,
+    style: NumberStyle,
     structured: bool,
 ) -> Result<RenderedNumber, FormatError> {
     let format = number.format;
@@ -1681,21 +1704,17 @@ fn render_resolved_number_inner(
             },
             value.to_string(),
         );
-        if format.style == NumberStyle::Percent {
+        if style == NumberStyle::Percent {
             rendered.push('%');
         }
-        let fields = if structured {
-            split_number_parts(&rendered, ('.', ','), |s| Cow::Owned(s.into()))
-        } else {
-            Vec::new()
-        };
-        return Ok(RenderedNumber {
-            text: rendered,
-            fields,
-        });
+        return Ok(RenderedNumber::from_text(
+            rendered,
+            NumberLayout::Ascii,
+            structured,
+        ));
     }
     let number_text = number.text();
-    let number_text = if format.style == NumberStyle::Percent {
+    let number_text = if style == NumberStyle::Percent {
         multiply_decimal_by_100(&number_text)?
     } else {
         number_text
@@ -1728,18 +1747,14 @@ fn render_resolved_number_inner(
                 format.notation == NumberNotation::Engineering,
             ),
         );
-        if format.style == NumberStyle::Percent {
+        if style == NumberStyle::Percent {
             rendered.push('%');
         }
-        let fields = if structured {
-            split_number_parts(&rendered, ('.', ','), |s| Cow::Owned(s.into()))
-        } else {
-            Vec::new()
-        };
-        return Ok(RenderedNumber {
-            text: rendered,
-            fields,
-        });
+        return Ok(RenderedNumber::from_text(
+            rendered,
+            NumberLayout::Ascii,
+            structured,
+        ));
     }
     let text = if format.minimum_significant_digits.is_some()
         || format.maximum_significant_digits.is_some()
@@ -1768,7 +1783,10 @@ fn render_resolved_number_inner(
     let text = apply_minimum_integer_digits(text, format.minimum_integer_digits.map(usize::from));
     let mut decimal = Decimal::from_str(&text)
         .map_err(|_| implementation_failure(ImplementationFailure::Host))?;
-    if format.style == NumberStyle::Percent {
+    let layout = NumberLayout::Localized {
+        integer_digits: decimal.magnitude_range().end().unsigned_abs() + 1,
+    };
+    if style == NumberStyle::Percent {
         let display = if decimal.sign() == Sign::Positive {
             // The localized percent pattern supplies the plus sign.
             decimal.set_sign(Sign::None);
@@ -1785,19 +1803,7 @@ fn render_resolved_number_inner(
         )?
         .format(&decimal)
         .to_string();
-        let fields = if structured {
-            split_number_parts(
-                &formatted,
-                localized_number_separators(locale, format.numbering_system)?,
-                |s| Cow::Owned(s.into()),
-            )
-        } else {
-            Vec::new()
-        };
-        return Ok(RenderedNumber {
-            text: formatted,
-            fields,
-        });
+        return Ok(RenderedNumber::from_text(formatted, layout, structured));
     }
     let formatted =
         cached_decimal_formatter(locale, cache, format.grouping, format.numbering_system)?
@@ -1809,6 +1815,7 @@ fn render_resolved_number_inner(
     };
     Ok(RenderedNumber {
         text: formatted.to_string(),
+        layout,
         fields,
     })
 }
@@ -1895,51 +1902,35 @@ fn cached_percent_formatter<'a>(
         .formatter)
 }
 
-fn localized_number_separators(
-    locale: &Locale,
-    numbering_system: Option<NumberingSystem>,
-) -> Result<(char, char), FormatError> {
-    let mut preferences = DecimalFormatterPreferences::from(locale);
-    preferences.numbering_system = numbering_system;
-    let formatter = DecimalFormatter::try_new(
-        preferences,
-        DecimalFormatterOptions::from(GroupingStrategy::Always),
-    )
-    .map_err(|_| implementation_failure(ImplementationFailure::Host))?;
-    let probe = Decimal::from_str("12345.6")
-        .map_err(|_| implementation_failure(ImplementationFailure::Host))?;
-    let fields = collect_icu_parts(&formatter.format(&probe), PartCategory::Decimal)?;
-    let separator = |kind| {
-        fields
-            .iter()
-            .find(|field| field.kind == kind)
-            .and_then(|field| field.value.chars().next())
-            .ok_or_else(|| implementation_failure(ImplementationFailure::Host))
-    };
-    Ok((
-        separator(FormatFieldKind::DECIMAL)?,
-        separator(FormatFieldKind::GROUP)?,
-    ))
+fn is_number_digit(ch: char) -> bool {
+    // The hanidec numbering system also uses ideographs outside Unicode's
+    // decimal digit categories.
+    ch.is_numeric()
+        || matches!(
+            ch,
+            '一' | '二' | '三' | '四' | '五' | '六' | '七' | '八' | '九'
+        )
 }
 
 fn split_number_parts<'a, 'b>(
     value: &'a str,
-    separators: (char, char),
+    layout: NumberLayout,
     field_value: impl Fn(&'a str) -> Cow<'b, str>,
 ) -> Vec<FormatField<'b>> {
-    let (decimal_separator, group_separator) = separators;
+    let mut integer_digits = 0_u16;
     let mut fields = Vec::new();
     let mut start = 0;
     let mut current = None;
     let mut fraction = false;
     let mut exponent = false;
     for (index, ch) in value.char_indices() {
-        let kind = if ch.is_numeric() {
+        let kind = if is_number_digit(ch) {
             if exponent {
                 FormatFieldKind::EXPONENT_INTEGER
             } else if fraction {
                 FormatFieldKind::FRACTION
             } else {
+                integer_digits += 1;
                 FormatFieldKind::INTEGER
             }
         } else {
@@ -1963,12 +1954,25 @@ fn split_number_parts<'a, 'b>(
                     fraction = false;
                     FormatFieldKind::EXPONENT_SEPARATOR
                 }
-                _ if ch == decimal_separator => {
+                '.' if layout == NumberLayout::Ascii => {
                     fraction = true;
                     FormatFieldKind::DECIMAL
                 }
-                _ if ch == group_separator => FormatFieldKind::GROUP,
                 '%' | '\u{66a}' => FormatFieldKind::PERCENT_SIGN,
+                // Group and decimal separators occur between digits. A space
+                // before the percent sign can be the same character as a
+                // grouping separator, but it belongs to the pattern.
+                _ if current == Some(FormatFieldKind::INTEGER)
+                    && value[index + ch.len_utf8()..].starts_with(is_number_digit) =>
+                {
+                    if matches!(layout, NumberLayout::Localized { integer_digits: total } if integer_digits == total)
+                    {
+                        fraction = true;
+                        FormatFieldKind::DECIMAL
+                    } else {
+                        FormatFieldKind::GROUP
+                    }
+                }
                 _ if ch.is_alphabetic() && value.contains("NaN") => FormatFieldKind::NAN,
                 '∞' => FormatFieldKind::INFINITY,
                 _ if ch.is_alphabetic() && value.contains("inf") => FormatFieldKind::INFINITY,
@@ -2594,7 +2598,10 @@ fn resolve_currency<'a>(
     options: &EffectiveOptions<'_>,
 ) -> Result<(Cow<'a, Decimal>, ResolvedCurrencyOptions), FormatError> {
     let inherited = match value {
-        Value::Formatted(value) => value.currency.as_ref(),
+        Value::Formatted(value) => match &value.presentation {
+            ResolvedPresentation::Currency(options) => Some(options),
+            _ => None,
+        },
         _ => None,
     };
     let currency = match options.get(BuiltinOptionKey::Currency) {
@@ -5478,6 +5485,52 @@ mod tests {
     }
 
     #[test]
+    fn percent_distinguishes_grouping_from_suffix_spacing() {
+        let mut host = builtin_host(&[
+            "percent minimumFractionDigits=2",
+            "number style=percent minimumFractionDigits=2",
+        ]);
+        host.host = BuiltinHost::new(&"ru-RU".parse().unwrap()).unwrap();
+        for id in [0, 1] {
+            let value = host
+                .call(id, &[Value::Float(12.34)], FunctionOptions::new(&[]))
+                .unwrap();
+            let sink = host.structured(&value);
+            let fields: Vec<_> = sink
+                .fields
+                .iter()
+                .map(|(kind, text)| (kind.as_str(), text.as_str()))
+                .collect();
+            assert_eq!(
+                fields,
+                [
+                    ("integer", "1"),
+                    ("group", "\u{a0}"),
+                    ("integer", "234"),
+                    ("decimal", ","),
+                    ("fraction", "00"),
+                    ("literal", "\u{a0}"),
+                    ("percentSign", "%"),
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn percent_counts_han_decimal_digits_across_grouping() {
+        let mut host = builtin_host(&["percent numberingSystem=hanidec minimumFractionDigits=1"]);
+        let value = host
+            .call(0, &[Value::Float(12.345)], FunctionOptions::new(&[]))
+            .unwrap();
+        let sink = host.structured(&value);
+        assert_eq!(sink.value, "一,二三四.五%");
+        assert_eq!(sink.fields[0].0, "integer");
+        assert_eq!(sink.fields[1].0, "group");
+        assert_eq!(sink.fields[3].0, "decimal");
+        assert_eq!(sink.fields[4].0, "fraction");
+    }
+
+    #[test]
     fn structured_percent_uses_locale_decimal_separator() {
         let locale = Locale::from_str("de-DE").expect("locale");
         let mut format = NumberFormatOptions::DEFAULT;
@@ -5490,9 +5543,14 @@ mod tests {
             NumberSelection::None,
             false,
         );
-        let rendered =
-            render_resolved_number_inner(&locale, &mut IcuFormatterCache::default(), &number, true)
-                .expect("formatted");
+        let rendered = render_resolved_number_inner(
+            &locale,
+            &mut IcuFormatterCache::default(),
+            &number,
+            number.format.style,
+            true,
+        )
+        .expect("formatted");
         assert_eq!(rendered.text, "42,000 %");
         assert!(
             rendered

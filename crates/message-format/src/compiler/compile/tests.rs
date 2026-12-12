@@ -955,9 +955,17 @@ fn structured_string_selector_matches_formatted_presentation() {
     builder
         .add_message(
             Message::builder("main")
+                .part(Part::Bind {
+                    slot: 0,
+                    fallback: String::from("{$v}"),
+                    value: Box::new(Part::call(CallExpr::new(
+                        Operand::var("v"),
+                        FunctionSpec::new("percent"),
+                    ))),
+                })
                 .select(
                     SelectExpr::builder(SelectorExpr::call(
-                        Operand::var("v"),
+                        Operand::Local(0),
                         FunctionSpec::new("string"),
                     ))
                     .arm("1%", vec![Part::text("MATCH")])
@@ -972,11 +980,7 @@ fn structured_string_selector_matches_formatted_presentation() {
     let locale = "en".parse().expect("locale");
     let host = BuiltinHost::new(&locale).expect("host");
     let mut formatter = Formatter::new(&catalog, host).expect("formatter");
-    let value = Value::Formatted(Box::new(crate::runtime::ResolvedFormatted::new(
-        Value::Float(0.01),
-        "1%".to_string(),
-    )));
-    let args = vec![arg(&catalog, "v", value)];
+    let args = [arg(&catalog, "v", Value::Float(0.01))];
 
     assert_eq!(
         formatter
