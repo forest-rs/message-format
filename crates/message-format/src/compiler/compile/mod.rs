@@ -819,17 +819,7 @@ fn encode_messages(
 ) -> Result<EncodedMessages, CompileError> {
     let items = collect_catalog_items(messages)?;
 
-    let mut string_map = BTreeMap::new();
-    for (idx, key) in items.strings.into_iter().enumerate() {
-        let id = u32::try_from(idx).map_err(|_| CompileError::TooManyStrings)?;
-        string_map.insert(key, id);
-    }
-
-    let mut strings = vec![""; string_map.len()];
-    for (value, id) in &string_map {
-        strings[*id as usize] = value;
-    }
-
+    let string_map = &items.strings;
     let func_entries: Vec<FuncEntry> = items
         .functions
         .iter()
@@ -838,16 +828,19 @@ fn encode_messages(
                 .get(&cf.name)
                 .expect("function name must be in string pool");
             let static_options = cf
-                .static_options
+                .options
                 .iter()
-                .map(|(k, v)| {
+                .filter_map(|option| {
+                    let FunctionOptionValue::Literal(value) = &option.value else {
+                        return None;
+                    };
                     let key_id = *string_map
-                        .get(k)
+                        .get(&option.key)
                         .expect("option key must be in string pool");
                     let val_id = *string_map
-                        .get(v)
+                        .get(value)
                         .expect("option value must be in string pool");
-                    (key_id, val_id)
+                    Some((key_id, val_id))
                 })
                 .collect();
             FuncEntry {
@@ -874,7 +867,7 @@ fn encode_messages(
 
         lower_parts(
             &message.parts,
-            &string_map,
+            string_map,
             &items.function_ids,
             &mut literals,
             &mut code,
@@ -884,7 +877,13 @@ fn encode_messages(
     sort_messages(&mut entries);
 
     let (literals, literal_stats) = literals.into_parts();
-    let bytes = encode_catalog(&strings, &literals, &entries, &code, &func_entries)?;
+    let bytes = encode_catalog(
+        &string_map.ordered(),
+        &literals,
+        &entries,
+        &code,
+        &func_entries,
+    )?;
     Ok(EncodedMessages {
         bytes,
         literal_stats,
