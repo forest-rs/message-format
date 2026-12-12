@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 use alloc::vec::Vec;
-use core::fmt;
+use core::{cmp::Ordering, fmt};
 
 use icu_normalizer::ComposingNormalizer;
 
@@ -64,31 +64,62 @@ impl fmt::Display for UnexpectedArgument<'_> {
     }
 }
 
+fn compare_names(a: &str, b: &str) -> Ordering {
+    let nfc = ComposingNormalizer::new_nfc();
+    nfc.normalize_iter(a.chars())
+        .cmp(nfc.normalize_iter(b.chars()))
+}
+
+// collect_arguments already sorted and deduplicated exact spellings.
+fn names_are_nfc(names: &[&str]) -> bool {
+    let nfc = ComposingNormalizer::new_nfc();
+    names
+        .iter()
+        .all(|name| name.is_ascii() || nfc.is_normalized(name))
+}
+
+fn dedup_spellings(names: &mut Vec<&str>) {
+    names.sort_unstable_by(|a, b| compare_names(a, b).then_with(|| a.cmp(b)));
+    names.dedup_by(|a, b| compare_names(a, b).is_eq());
+}
+
+// Both lists are sorted and unique under the supplied comparison.
+// Walk the reference once, consuming each match as we go.
+fn retain_unexpected(
+    actual: &mut Vec<&str>,
+    mut allowed: &[&str],
+    compare: impl Fn(&str, &str) -> Ordering,
+) {
+    actual.retain(|arg| {
+        while let Some((name, rest)) = allowed.split_first() {
+            match compare(name, arg) {
+                Ordering::Less => allowed = rest,
+                Ordering::Equal => {
+                    allowed = rest;
+                    return false;
+                }
+                Ordering::Greater => break,
+            }
+        }
+        true
+    });
+}
+
 // Compare normalized iterators only after a spelling mismatch. Keep a
 // deterministic original spelling to point callers back to each source.
 fn reconcile_spellings(actual: &mut Vec<&str>, allowed: &mut Vec<&str>) {
-    let nfc = ComposingNormalizer::new_nfc();
-    let normalized = |name: &&str| name.is_ascii() || nfc.is_normalized(name);
-    let reference_is_nfc = allowed.iter().all(normalized);
-    let translation_is_nfc = actual.iter().all(normalized);
+    let reference_is_nfc = names_are_nfc(allowed);
+    let translation_is_nfc = names_are_nfc(actual);
     if reference_is_nfc && translation_is_nfc {
         return;
     }
-    let compare = |a: &str, b: &str| {
-        nfc.normalize_iter(a.chars())
-            .cmp(nfc.normalize_iter(b.chars()))
-    };
-    let dedup = |names: &mut Vec<&str>| {
-        names.sort_unstable_by(|a, b| compare(a, b).then_with(|| a.cmp(b)));
-        names.dedup_by(|a, b| compare(a, b).is_eq());
-    };
     if !translation_is_nfc {
-        dedup(actual);
+        dedup_spellings(actual);
     }
     if !reference_is_nfc {
-        dedup(allowed);
+        dedup_spellings(allowed);
     }
-    actual.retain(|arg| allowed.binary_search_by(|name| compare(name, arg)).is_err());
+    retain_unexpected(actual, allowed, compare_names);
 }
 
 impl CatalogBuilder {
@@ -149,7 +180,10 @@ impl CatalogBuilder {
                 continue;
             }
             collect_arguments(&original.parts, &mut allowed);
-            actual.retain(|arg| allowed.binary_search(arg).is_err());
+            if actual == allowed {
+                continue;
+            }
+            retain_unexpected(&mut actual, &allowed, str::cmp);
             if actual.is_empty() {
                 continue;
             }
@@ -213,6 +247,15 @@ mod tests {
             "child:2:3: message \"greeting\" uses unexpected argument $digits\nparent:2:3: reference message uses $amount $kind"
         );
         child.compile().into_result().unwrap();
+    }
+
+    #[test]
+    fn reports_names_before_between_and_after_reference_arguments() {
+        let parent = catalog("parent", "{$b} {$d} {$f} {$h}");
+        let child = catalog("child", "{$a} {$d} {$e} {$h} {$i}");
+        let issues = child.unexpected_arguments(&parent);
+        let names: Vec<_> = issues.iter().map(|issue| issue.argument).collect();
+        assert_eq!(names, ["a", "e", "i"]);
     }
 
     #[test]
