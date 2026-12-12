@@ -9,6 +9,7 @@ use alloc::{
     borrow::Cow, boxed::Box, collections::BTreeMap, format, string::String, string::ToString,
     vec::Vec,
 };
+use core::fmt::Write as _;
 use core::str::FromStr;
 use core::{fmt, num::NonZeroU8, ops::Range};
 
@@ -156,6 +157,49 @@ fn collect_icu_parts(
     Ok(collector.finish())
 }
 
+// Scratch text borrowed only for the duration of a structured sink callback.
+// Callers can retry with owned storage before emitting any part.
+struct InlineText {
+    bytes: [u8; 128],
+    len: usize,
+}
+
+impl InlineText {
+    fn new() -> Self {
+        Self {
+            bytes: [0; 128],
+            len: 0,
+        }
+    }
+
+    fn locale<'a>(&'a mut self, locale: &'a Locale) -> Cow<'a, str> {
+        if let Some(tag) = locale.writeable_borrow() {
+            return Cow::Borrowed(tag);
+        }
+        self.len = 0;
+        if locale.write_to(self).is_ok() {
+            return Cow::Borrowed(self.as_str());
+        }
+        locale.write_to_string()
+    }
+
+    fn as_str(&self) -> &str {
+        core::str::from_utf8(&self.bytes[..self.len]).expect("wrote complete strings")
+    }
+}
+
+impl fmt::Write for InlineText {
+    fn write_str(&mut self, value: &str) -> fmt::Result {
+        let end = self.len + value.len();
+        self.bytes
+            .get_mut(self.len..end)
+            .ok_or(fmt::Error)?
+            .copy_from_slice(value.as_bytes());
+        self.len = end;
+        Ok(())
+    }
+}
+
 // Record boundaries while ICU writes, then borrow fields from the finished text.
 fn emit_decimal(
     formatted: &impl Writeable,
@@ -164,25 +208,20 @@ fn emit_decimal(
     // A signed i64 with 19 digits and eight Indian grouping separators
     // takes 18 fields. Allow four UTF-8 bytes per digit and separator.
     const CAPACITY: usize = 18;
-    let mut bytes = [0; 128];
+    let mut text = InlineText::new();
     let mut fields = [EMPTY_FIELD; CAPACITY];
     let mut ends = [0; CAPACITY];
-    let (mut len, mut count) = (0, 0);
+    let mut count = 0;
     let mut record = |kind, value: &str| {
         if value.is_empty() {
             return Ok(());
         }
-        let end = len + value.len();
-        bytes
-            .get_mut(len..end)
-            .ok_or(fmt::Error)?
-            .copy_from_slice(value.as_bytes());
+        text.write_str(value)?;
         if count == 0 || fields[count - 1].kind != kind {
             fields.get_mut(count).ok_or(fmt::Error)?.kind = kind;
             count += 1;
         }
-        ends[count - 1] = end;
-        len = end;
+        ends[count - 1] = text.len;
         Ok(())
     };
     let mut collector = PartCollector::new(PartCategory::Decimal, &mut record);
@@ -192,7 +231,7 @@ fn emit_decimal(
         emit(&formatted.write_to_string(), &fields);
         return Ok(());
     }
-    let text = core::str::from_utf8(&bytes[..len]).expect("wrote complete strings");
+    let text = text.as_str();
     let fields = &mut fields[..count];
     let mut start = 0;
     for (i, field) in fields.iter_mut().enumerate() {
@@ -1140,13 +1179,14 @@ impl Host for BuiltinHost {
         sink: &mut dyn FormatSink,
     ) -> bool {
         if sink.wants_structured_output() {
+            let mut tag = InlineText::new();
             let mut emit = |kind, text: &str, fields: &[FormatField<'_>], direction| {
                 value.direction().emit_part(
                     sink,
                     FormattedValue {
                         kind,
                         value: Cow::Borrowed(text),
-                        locale: Some(self.locale.write_to_string()),
+                        locale: Some(tag.locale(&self.locale)),
                         id: None,
                         direction,
                         fields,
@@ -4557,9 +4597,16 @@ mod tests {
     }
 
     #[test]
-    fn structured_parts_borrow_simple_locales_and_preserve_extensions() {
+    fn structured_parts_borrow_short_locale_tags_and_preserve_long_extensions() {
         let mut host = builtin_host(&["string", "number", "date"]);
-        for tag in ["en", "fr-CA-u-nu-latn"] {
+        let long = format!("en-US-x{}", "-abcdefgh".repeat(16));
+        for tag in [
+            "en",
+            "en-US",
+            "zh-Hant-TW",
+            "fr-CA-u-nu-latn",
+            long.as_str(),
+        ] {
             host.host = BuiltinHost::new(&tag.parse().expect("locale")).expect("host");
             for (id, input) in [
                 (0, Value::from("hello")),
@@ -4571,8 +4618,8 @@ mod tests {
                     .expect("resolved");
                 let part = host.structured(&value);
                 assert_eq!(part.locale.as_deref(), Some(tag));
-                if tag == "en" {
-                    assert!(part.borrowed_locale);
+                if tag != long {
+                    assert!(part.borrowed_locale, "{tag}");
                 }
             }
         }

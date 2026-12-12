@@ -897,7 +897,8 @@ pub struct FormattedValue<'a> {
     pub kind: FormattedValueKind,
     /// Complete rendered value, excluding bidi isolation controls.
     pub value: Cow<'a, str>,
-    /// Resolved locale, when the formatter supplies one.
+    /// Resolved locale, when the formatter supplies one. The tag may borrow
+    /// temporary storage. Copy it if you need it after the sink callback.
     pub locale: Option<Cow<'a, str>>,
     /// User-provided `u:id`, when present. Reannotating a value inherits
     /// its ID unless the new annotation supplies one. Copy the borrowed ID
