@@ -3037,16 +3037,20 @@ fn into_bad_selector(error: FormatError) -> FormatError {
 }
 
 fn read_u16(bytes: &[u8], pos: usize) -> Result<u16, FormatError> {
-    let raw = bytes.get(pos..pos + 2).ok_or(FormatError::BadPc {
-        pc: bad_pc_from_pos(pos)?,
-    })?;
+    let Some(raw) = bytes.get(pos..pos + 2) else {
+        return Err(FormatError::BadPc {
+            pc: bad_pc_from_pos(pos)?,
+        });
+    };
     Ok(u16::from_le_bytes([raw[0], raw[1]]))
 }
 
 fn read_u32(bytes: &[u8], pos: usize) -> Result<u32, FormatError> {
-    let raw = bytes.get(pos..pos + 4).ok_or(FormatError::BadPc {
-        pc: bad_pc_from_pos(pos)?,
-    })?;
+    let Some(raw) = bytes.get(pos..pos + 4) else {
+        return Err(FormatError::BadPc {
+            pc: bad_pc_from_pos(pos)?,
+        });
+    };
     Ok(u32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]))
 }
 
