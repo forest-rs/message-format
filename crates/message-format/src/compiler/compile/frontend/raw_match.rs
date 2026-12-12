@@ -1,19 +1,19 @@
 // Copyright 2026 the Message Format Authors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-use alloc::{format, string::String, vec::Vec};
+use alloc::{format, vec::Vec};
 
 use super::*;
 use crate::compiler::semantic::SelectorExpr;
 use crate::compiler::syntax::{
-    semantic::first_duplicate_by,
+    semantic::{MatchDeclarationPrelude, MatchVariantPrelude, first_duplicate_by},
     span::{byte_to_line_col, quoted_snippet},
 };
 
 use super::bindings::DeclarationPlan;
 use super::matching::{
-    LoweredMatchArm, MatchArm, build_nested_match_ir, builtin_selector_accepts_variant_key,
-    builtin_selector_variant_key_expectation, lower_match_declaration_prelude,
+    LoweredMatchArm, MatchSource, build_nested_match_ir, builtin_selector_accepts_variant_key,
+    builtin_selector_variant_key_expectation,
 };
 use super::pattern::{FunctionOriginContext, lower_pattern_node_to_parts};
 
@@ -21,33 +21,32 @@ pub(super) fn lower_raw_match_ir(
     source: &str,
     ctx: SourceContext,
     plan: &DeclarationPlan,
-    match_prelude: crate::compiler::syntax::semantic::MatchDeclarationPrelude<'_>,
+    match_prelude: MatchDeclarationPrelude<'_>,
     options: CompileOptions,
     function_origin: Option<FunctionOriginContext>,
 ) -> Result<Vec<Part>, CompileError> {
-    let mut parsed_match = lower_match_declaration_prelude(match_prelude);
-    annotate_match_key_origins(
-        source,
-        ctx,
-        function_origin.map(|origin| origin.source_id),
-        &mut parsed_match.arms,
-    );
     let arms = lower_match_arm_patterns(
         source,
-        parsed_match.arms,
+        match_prelude.variants,
         plan,
         ctx,
         options,
         function_origin,
     )?;
-    let selectors = analyze_selectors(source, ctx, &parsed_match.selectors, plan)?;
+    let mut selectors = Vec::with_capacity(match_prelude.selectors.len());
+    for selector in match_prelude.selectors {
+        selectors.push(analyze_selector(source, ctx, &selector.canonical, plan)?);
+    }
     validate_match_arms(source, ctx, &selectors, &arms)?;
 
-    let (line, _) = ctx.location(source, 0);
+    let match_source = MatchSource {
+        text: source,
+        ctx,
+        id: function_origin.map(|origin| origin.source_id),
+    };
     let candidates = (0..arms.len()).collect::<Vec<_>>();
-    let mut dispatch_selectors = selectors;
     let mut checks = Vec::new();
-    for selector in &mut dispatch_selectors {
+    for selector in &mut selectors {
         let SelectorExpr::Local { slot, func } = selector else {
             continue;
         };
@@ -62,45 +61,12 @@ pub(super) fn lower_raw_match_ir(
         *selector = SelectorExpr::CheckedLocal { slot, func };
     }
     let mut dispatch =
-        build_nested_match_ir(&dispatch_selectors, &arms, 0, &candidates, None, line)?;
+        build_nested_match_ir(&selectors, &arms, 0, &candidates, None, &match_source)?;
+    if checks.is_empty() {
+        return Ok(dispatch);
+    }
     checks.append(&mut dispatch);
     Ok(checks)
-}
-
-fn annotate_match_key_origins(
-    source: &str,
-    ctx: SourceContext,
-    source_id: Option<SourceId>,
-    arms: &mut [MatchArm<'_>],
-) {
-    let Some(source_id) = source_id else {
-        return;
-    };
-    for arm in arms {
-        for key in &mut arm.keys {
-            let (line, column) = ctx.location(source, key.span.start);
-            key.origin = Some(SourceSpan {
-                source_id,
-                byte_start: key.span.start,
-                byte_end: key.span.end,
-                line: Some(line),
-                column: Some(column),
-            });
-        }
-    }
-}
-
-fn analyze_selectors(
-    source: &str,
-    ctx: SourceContext,
-    selectors: &[String],
-    plan: &DeclarationPlan,
-) -> Result<Vec<SelectorExpr>, CompileError> {
-    let mut parts = Vec::with_capacity(selectors.len());
-    for selector in selectors {
-        parts.push(analyze_selector(source, ctx, selector, plan)?);
-    }
-    Ok(parts)
 }
 
 fn analyze_selector(
@@ -159,11 +125,8 @@ fn validate_match_arms(
         return Err(CompileError::duplicate_variant(line));
     }
     if selectors.len() == 1
-        && let Some((first, duplicate)) = first_duplicate_by(arms, |a, b| {
-            let a = &a.keys[0];
-            let b = &b.keys[0];
-            (a.is_default, &a.key).cmp(&(b.is_default, &b.key))
-        })
+        && let Some((first, duplicate)) =
+            first_duplicate_by(arms, |a, b| a.keys[0].literal.cmp(&b.keys[0].literal))
     {
         let span = duplicate.keys[0].span.clone();
         let (line, column) = ctx.location(source, span.start);
@@ -195,15 +158,15 @@ fn validate_builtin_selector_variant_keys(
         };
         for arm in arms {
             let key = &arm.keys[selector_index];
-            if key.is_default || builtin_selector_accepts_variant_key(selector, &key.key) {
+            let Some(literal) = key.literal.as_deref() else {
+                continue;
+            };
+            if builtin_selector_accepts_variant_key(selector, literal) {
                 continue;
             }
             let (line, column) = ctx.location(source, key.span.start);
             return Err(CompileError::invalid_variant_key_detail(
-                line,
-                column,
-                expected,
-                key.key.clone(),
+                line, column, expected, literal,
             ));
         }
     }
@@ -212,7 +175,7 @@ fn validate_builtin_selector_variant_keys(
 
 fn lower_match_arm_patterns(
     source: &str,
-    arms: Vec<MatchArm<'_>>,
+    arms: Vec<MatchVariantPrelude<'_>>,
     plan: &DeclarationPlan,
     ctx: SourceContext,
     options: CompileOptions,
