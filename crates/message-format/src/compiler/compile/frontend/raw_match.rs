@@ -5,7 +5,10 @@ use alloc::{format, string::String, vec::Vec};
 
 use super::*;
 use crate::compiler::semantic::SelectorExpr;
-use crate::compiler::syntax::span::byte_to_line_col;
+use crate::compiler::syntax::{
+    semantic::first_duplicate_by,
+    span::{byte_to_line_col, quoted_snippet},
+};
 
 use super::bindings::DeclarationPlan;
 use super::matching::{
@@ -38,7 +41,7 @@ pub(super) fn lower_raw_match_ir(
         function_origin,
     )?;
     let selectors = analyze_selectors(source, ctx, &parsed_match.selectors, plan)?;
-    validate_match_arms(source, ctx, &selectors, &arms, &parsed_match.duplicate_keys)?;
+    validate_match_arms(source, ctx, &selectors, &arms)?;
 
     let (line, _) = ctx.location(source, 0);
     let candidates = (0..arms.len()).collect::<Vec<_>>();
@@ -130,7 +133,6 @@ fn validate_match_arms(
     ctx: SourceContext,
     selectors: &[SelectorExpr],
     arms: &[LoweredMatchArm],
-    duplicate_keys: &[crate::compiler::syntax::semantic::VariantKeyOccurrence],
 ) -> Result<(), CompileError> {
     if arms.is_empty() {
         let (line, col) = ctx.location(source, 0);
@@ -156,10 +158,25 @@ fn validate_match_arms(
         let (line, _) = ctx.location(source, 0);
         return Err(CompileError::duplicate_variant(line));
     }
-    if selectors.len() == 1 {
-        crate::compiler::syntax::semantic::validate_no_duplicate_single_selector_keys(
-            duplicate_keys,
-        )?;
+    if selectors.len() == 1
+        && let Some((first, duplicate)) = first_duplicate_by(arms, |a, b| {
+            let a = &a.keys[0];
+            let b = &b.keys[0];
+            (a.is_default, &a.key).cmp(&(b.is_default, &b.key))
+        })
+    {
+        let span = duplicate.keys[0].span.clone();
+        let (line, column) = ctx.location(source, span.start);
+        let (first_line, first_column) = ctx.location(source, first.keys[0].span.start);
+        return Err(CompileError::duplicate_variant_detail(
+            line,
+            column,
+            "unique variant key (NFC-normalized)",
+            format!(
+                "{} duplicates key first seen at {first_line}:{first_column}",
+                quoted_snippet(&source[span]),
+            ),
+        ));
     }
     validate_builtin_selector_variant_keys(source, ctx, selectors, arms)?;
 

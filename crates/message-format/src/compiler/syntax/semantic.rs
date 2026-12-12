@@ -4,12 +4,12 @@
 //! Semantic checks for parsed syntax scaffolding.
 
 use alloc::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeSet,
     format,
     string::{String, ToString},
     vec::Vec,
 };
-use core::ops::Range;
+use core::{cmp::Ordering, ops::Range};
 
 use icu_normalizer::ComposingNormalizer;
 
@@ -80,7 +80,6 @@ pub(crate) struct CanonicalDeclarationPrelude<'a> {
 pub(crate) struct MatchDeclarationPrelude<'a> {
     pub(crate) selectors: Vec<MatchSelectorPrelude>,
     pub(crate) variants: Vec<MatchVariantPrelude<'a>>,
-    pub(crate) duplicate_keys: Vec<VariantKeyOccurrence>,
 }
 
 /// Parsed and canonicalized `.match` selector payload.
@@ -103,16 +102,6 @@ pub(crate) struct MatchVariantKeyPrelude {
     pub(crate) span: Range<usize>,
     /// NFC literal text, or None for a wildcard.
     pub(crate) literal: Option<String>,
-}
-
-/// Single-selector variant-key occurrence metadata for diagnostics.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct VariantKeyOccurrence {
-    pub(crate) key: String,
-    pub(crate) is_default: bool,
-    pub(crate) line: usize,
-    pub(crate) column: usize,
-    pub(crate) display: String,
 }
 
 /// Parse a variable token like `$name` into a validated identifier.
@@ -186,33 +175,32 @@ pub(crate) fn parse_function_spec_node(
     })
 }
 
-/// Validate that single-selector variant keys are unique under NFC normalization.
-pub(crate) fn validate_no_duplicate_single_selector_keys(
-    keys: &[VariantKeyOccurrence],
-) -> Result<(), CompileError> {
-    let normalizer = ComposingNormalizer::new_nfc();
-    let mut first: BTreeMap<String, (usize, usize)> = BTreeMap::new();
-    for occurrence in keys {
-        if occurrence.is_default {
-            continue;
+/// Return the first repeated row in source order and its original occurrence.
+/// Compare only normalized keys, never source spans or pattern bodies.
+pub(crate) fn first_duplicate_by<T>(
+    rows: &[T],
+    compare: impl Fn(&T, &T) -> Ordering,
+) -> Option<(&T, &T)> {
+    // A short scan avoids allocating for typical matches. Bound the
+    // quadratic work for generated messages with many variants.
+    if rows.len() <= 8 {
+        for (i, row) in rows.iter().enumerate() {
+            if let Some(first) = rows[..i].iter().find(|prev| compare(prev, row).is_eq()) {
+                return Some((first, row));
+            }
         }
-        let normalized = normalizer.normalize(&occurrence.key).to_string();
-        if let Some(previous) = first.get(&normalized) {
-            return Err(CompileError::duplicate_variant_detail(
-                occurrence.line,
-                occurrence.column,
-                "unique variant key (NFC-normalized)",
-                format!(
-                    "{} duplicates key first seen at {}:{}",
-                    quoted_snippet(&occurrence.display),
-                    previous.0,
-                    previous.1
-                ),
-            ));
-        }
-        first.insert(normalized, (occurrence.line, occurrence.column));
+        return None;
     }
-    Ok(())
+
+    // Sort indices so equal keys stay in source order without moving rows.
+    // Several keys can repeat. Report whichever duplicate occurs first.
+    let mut order: Vec<_> = (0..rows.len()).collect();
+    order.sort_unstable_by(|&a, &b| compare(&rows[a], &rows[b]).then(a.cmp(&b)));
+    order
+        .windows(2)
+        .filter(|pair| compare(&rows[pair[0]], &rows[pair[1]]).is_eq())
+        .min_by_key(|pair| pair[1])
+        .map(|pair| (&rows[pair[0]], &rows[pair[1]]))
 }
 
 /// Validate that multi-selector variant key tuples are unique.
@@ -221,24 +209,20 @@ fn validate_no_duplicate_variant_tuples(
     ctx: SourceContext,
     source: &str,
 ) -> Result<(), CompileError> {
-    let mut seen = BTreeMap::new();
-    for variant in variants {
-        let tuple: Vec<_> = variant
-            .keys
+    if let Some((first, duplicate)) = first_duplicate_by(variants, |a, b| {
+        a.keys
             .iter()
-            .map(|key| key.literal.as_deref())
-            .collect();
-        let start = variant.keys.first().map_or(0, |key| key.span.start);
-        if let Some(previous) = seen.insert(tuple, start) {
-            let (line, col) = ctx.location(source, start);
-            let (first_line, first_col) = ctx.location(source, previous);
-            return Err(CompileError::duplicate_variant_detail(
-                line,
-                col,
-                "unique variant key tuple",
-                format!("duplicates variant first seen at {first_line}:{first_col}"),
-            ));
-        }
+            .map(|key| &key.literal)
+            .cmp(b.keys.iter().map(|key| &key.literal))
+    }) {
+        let (line, col) = ctx.location(source, duplicate.keys[0].span.start);
+        let (first_line, first_col) = ctx.location(source, first.keys[0].span.start);
+        return Err(CompileError::duplicate_variant_detail(
+            line,
+            col,
+            "unique variant key tuple",
+            format!("duplicates variant first seen at {first_line}:{first_col}"),
+        ));
     }
     Ok(())
 }
@@ -541,7 +525,6 @@ pub(crate) fn parse_match_declaration_prelude_from_document<'a>(
         });
     }
 
-    let mut duplicate_keys = Vec::new();
     let variants = variants
         .iter()
         .map(|variant| {
@@ -575,16 +558,6 @@ pub(crate) fn parse_match_declaration_prelude_from_document<'a>(
                     // Unicode Normalization Form C."
                     let normalizer = ComposingNormalizer::new_nfc();
                     let decoded = normalizer.normalize(&decoded).to_string();
-                    if parsed_selectors.len() == 1 {
-                        let (line, column) = ctx.location(source, key.span.start);
-                        duplicate_keys.push(VariantKeyOccurrence {
-                            key: decoded.clone(),
-                            is_default: false,
-                            line,
-                            column,
-                            display: raw.to_string(),
-                        });
-                    }
                     Ok(MatchVariantKeyPrelude {
                         span: key.span.clone(),
                         literal: Some(decoded),
@@ -606,7 +579,6 @@ pub(crate) fn parse_match_declaration_prelude_from_document<'a>(
     Ok(Some(MatchDeclarationPrelude {
         selectors: parsed_selectors,
         variants,
-        duplicate_keys,
     }))
 }
 
@@ -1005,12 +977,11 @@ fn declaration_payload_error(
 
 #[cfg(test)]
 mod tests {
-    use alloc::{string::ToString, vec, vec::Vec};
+    use alloc::{vec, vec::Vec};
 
     use super::{
-        VariantKeyOccurrence, parse_declaration_prelude, parse_function_spec_node,
+        first_duplicate_by, parse_declaration_prelude, parse_function_spec_node,
         parse_match_declaration_prelude, parse_prefixed_variable_token,
-        validate_no_duplicate_single_selector_keys,
     };
     use crate::compiler::syntax::ast::ExpressionPayloadNode;
     use crate::compiler::syntax::span::SourceContext;
@@ -1138,8 +1109,6 @@ mod tests {
         assert_eq!(payload.variants.len(), 2);
         assert_eq!(payload.variants[0].keys[0].literal.as_deref(), Some("a|b"));
         assert_eq!(payload.variants[1].keys[0].literal, None);
-        assert_eq!(payload.duplicate_keys.len(), 1);
-        assert_eq!(payload.duplicate_keys[0].key, "a|b");
     }
 
     #[test]
@@ -1284,24 +1253,21 @@ mod tests {
     }
 
     #[test]
+    fn duplicate_detection_preserves_source_order_across_sizes() {
+        // "a" sorts before "z" but repeats later. The third "z" must
+        // not displace the first two occurrences either.
+        let keys = ["z", "a", "z", "a", "z", "f", "g", "h", "i", "j"];
+        for len in [4, 8, 9, 10] {
+            let rows: Vec<_> = keys[..len].iter().enumerate().collect();
+            let pair = first_duplicate_by(&rows, |a, b| a.1.cmp(b.1));
+            assert_eq!(pair, Some((&rows[0], &rows[2])));
+        }
+    }
+
+    #[test]
     fn rejects_duplicate_normalized_variant_keys() {
-        let keys = vec![
-            VariantKeyOccurrence {
-                key: "Ḍ̇".to_string(),
-                is_default: false,
-                line: 1,
-                column: 7,
-                display: "Ḍ̇".to_string(),
-            },
-            VariantKeyOccurrence {
-                key: "Ḍ̇".to_string(),
-                is_default: false,
-                line: 1,
-                column: 15,
-                display: "Ḍ̇".to_string(),
-            },
-        ];
-        let err = validate_no_duplicate_single_selector_keys(&keys).expect_err("must fail");
+        let src = ".match $x $y Ḍ̇ * {{one}} Ḍ̇ * {{two}} * * {{other}}";
+        let err = parse_match_declaration_prelude(src, line_ctx(1)).expect_err("must fail");
         assert!(matches!(
             err,
             crate::compiler::compile::CompileError::DuplicateVariant { .. }
