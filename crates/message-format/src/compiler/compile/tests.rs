@@ -266,6 +266,25 @@ fn structured_optionless_string_selector_resolves_literal_exactly() {
 }
 
 #[test]
+fn repeated_match_prefix_keeps_the_first_key_origin() {
+    let source = ".input {$x :string}\n.input {$y :string}\n.match $x $y\n\
+                  |e\u{301}| one {{first}}\né two {{second}}\n* * {{fallback}}";
+    let message =
+        parse_single_message_with_source(source, CompileOptions::default(), Some(SourceId(7)))
+            .expect("valid match");
+    let Some(Part::Select(select)) = message.parts.last() else {
+        panic!("expected a match");
+    };
+    assert_eq!(select.arms.len(), 1);
+    let arm = &select.arms[0];
+    assert_eq!(arm.key, "é");
+    let origin = arm.origin.as_ref().expect("key origin");
+    assert_eq!(origin.source_id, SourceId(7));
+    assert_eq!((origin.line, origin.column), (Some(4), Some(2)));
+    assert_eq!(&source[origin.byte_start..origin.byte_end], "e\u{301}");
+}
+
+#[test]
 fn repeated_bare_string_selector_does_not_require_a_host() {
     let bytes = compile_str(".input {$kind :string} .match $kind $kind a a {{A}} * * {{OTHER}}")
         .expect("compiled");

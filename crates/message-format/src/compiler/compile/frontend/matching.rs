@@ -1,71 +1,54 @@
 // Copyright 2026 the Message Format Authors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-use alloc::{borrow::ToOwned, string::String, vec, vec::Vec};
+use alloc::{borrow::ToOwned, vec, vec::Vec};
 use core::ops::Range;
 
 use super::*;
 use crate::common::text::parse_number_literal;
 use crate::compiler::semantic::{SelectorExpr, SourceSpan};
+use crate::compiler::syntax::semantic::MatchVariantKeyPrelude;
 
-#[derive(Clone)]
-pub(super) struct MatchKey {
-    pub(super) key: String,
-    pub(super) is_default: bool,
-    pub(super) span: Range<usize>,
-    pub(super) origin: Option<SourceSpan>,
-}
-
-#[derive(Clone)]
-pub(super) struct MatchArm<'a> {
-    pub(super) keys: Vec<MatchKey>,
-    pub(super) pattern: &'a crate::compiler::syntax::ast::PatternNode<'a>,
-}
-
-#[derive(Clone)]
 pub(super) struct LoweredMatchArm {
-    pub(super) keys: Vec<MatchKey>,
+    pub(super) keys: Vec<MatchVariantKeyPrelude>,
     pub(super) parts: Vec<Part>,
 }
 
 impl LoweredMatchArm {
     pub(super) fn is_default(&self) -> bool {
-        self.keys.iter().all(|key| key.is_default)
+        self.keys.iter().all(|key| key.literal.is_none())
     }
 }
 
-pub(super) struct ParsedMatchDeclaration<'a> {
-    pub(super) selectors: Vec<String>,
-    pub(super) arms: Vec<MatchArm<'a>>,
+pub(super) struct MatchSource<'a> {
+    pub(super) text: &'a str,
+    pub(super) ctx: SourceContext,
+    pub(super) id: Option<SourceId>,
 }
 
-pub(super) fn lower_match_declaration_prelude(
-    prelude: crate::compiler::syntax::semantic::MatchDeclarationPrelude<'_>,
-) -> ParsedMatchDeclaration<'_> {
-    let selectors = prelude
-        .selectors
-        .into_iter()
-        .map(|selector| selector.canonical)
-        .collect::<Vec<_>>();
+impl MatchSource<'_> {
+    fn invalid_expr(&self) -> CompileError {
+        CompileError::invalid_expr(self.ctx.location(self.text, 0).0)
+    }
 
-    let mut arms = Vec::with_capacity(prelude.variants.len());
-    for variant in prelude.variants {
-        let mut keys = Vec::with_capacity(selectors.len());
-        for key in variant.keys {
-            let is_default = key.literal.is_none();
-            keys.push(MatchKey {
-                key: key.literal.unwrap_or_default(),
-                is_default,
-                span: key.span,
-                origin: None,
-            });
+    // Only keys emitted into the owned IR need a string and source origin.
+    fn select_arm(&self, key: &str, span: &Range<usize>, parts: Vec<Part>) -> SelectArm {
+        let origin = self.id.map(|source_id| {
+            let (line, column) = self.ctx.location(self.text, span.start);
+            SourceSpan {
+                source_id,
+                byte_start: span.start,
+                byte_end: span.end,
+                line: Some(line),
+                column: Some(column),
+            }
+        });
+        SelectArm {
+            key: key.to_owned(),
+            parts,
+            origin,
         }
-
-        let pattern = variant.pattern;
-        arms.push(MatchArm { keys, pattern });
     }
-
-    ParsedMatchDeclaration { selectors, arms }
 }
 
 pub(super) fn build_nested_match_ir(
@@ -74,36 +57,38 @@ pub(super) fn build_nested_match_ir(
     level: usize,
     candidates: &[usize],
     fallback: Option<&[Part]>,
-    line: usize,
+    source: &MatchSource<'_>,
 ) -> Result<Vec<Part>, CompileError> {
     if candidates.is_empty() {
         return fallback
             .map(|parts| parts.to_vec())
-            .ok_or(CompileError::invalid_expr(line));
+            .ok_or_else(|| source.invalid_expr());
     }
 
     if level >= selectors.len() {
         return Ok(
-            arms[*candidates.first().ok_or(CompileError::invalid_expr(line))?]
+            arms[*candidates.first().ok_or_else(|| source.invalid_expr())?]
                 .parts
                 .clone(),
         );
     }
 
     if let Some(plan) = numeric_selector_lowering_plan(&selectors[level]) {
-        return build_numeric_match_ir(selectors, arms, level, candidates, fallback, line, &plan);
+        return build_numeric_match_ir(selectors, arms, level, candidates, fallback, source, &plan);
     }
 
     if level + 1 == selectors.len() {
-        return build_leaf_match_ir(selectors, arms, level, candidates, fallback, line);
+        return build_leaf_match_ir(selectors, arms, level, candidates, fallback, source);
     }
 
     let mut seen = BTreeSet::new();
     let mut exact_keys = Vec::new();
     for idx in candidates {
         let key = &arms[*idx].keys[level];
-        if !key.is_default && seen.insert(key.key.as_str()) {
-            exact_keys.push(key.clone());
+        if let Some(literal) = key.literal.as_deref()
+            && seen.insert(literal)
+        {
+            exact_keys.push((literal, &key.span));
         }
     }
 
@@ -111,7 +96,7 @@ pub(super) fn build_nested_match_ir(
     let default = if default_candidates.is_empty() {
         fallback
             .map(|parts| parts.to_vec())
-            .ok_or(CompileError::invalid_expr(line))?
+            .ok_or_else(|| source.invalid_expr())?
     } else {
         build_nested_match_ir(
             selectors,
@@ -119,7 +104,7 @@ pub(super) fn build_nested_match_ir(
             level + 1,
             &default_candidates,
             fallback,
-            line,
+            source,
         )?
     };
 
@@ -134,12 +119,12 @@ pub(super) fn build_nested_match_ir(
         })]);
     }
 
-    let mut lowered_arms = Vec::new();
-    for key in exact_keys {
-        let branch = exact_match_candidates(arms, candidates, level, &key.key);
+    let mut lowered_arms = Vec::with_capacity(exact_keys.len());
+    for (key, span) in exact_keys {
+        let branch = match_candidates(arms, candidates, level, Some(key));
         let parts =
-            build_nested_match_ir(selectors, arms, level + 1, &branch, Some(&default), line)?;
-        lowered_arms.push(select_arm_from_key(key, parts));
+            build_nested_match_ir(selectors, arms, level + 1, &branch, Some(&default), source)?;
+        lowered_arms.push(source.select_arm(key, span, parts));
     }
 
     Ok(vec![Part::Select(SelectExpr {
@@ -155,14 +140,14 @@ fn build_numeric_match_ir(
     level: usize,
     candidates: &[usize],
     fallback: Option<&[Part]>,
-    line: usize,
+    source: &MatchSource<'_>,
     plan: &NumericSelectorLoweringPlan,
 ) -> Result<Vec<Part>, CompileError> {
     let default_candidates = match_candidates(arms, candidates, level, None);
     let default = if default_candidates.is_empty() {
         fallback
             .map(|parts| parts.to_vec())
-            .ok_or(CompileError::invalid_expr(line))?
+            .ok_or_else(|| source.invalid_expr())?
     } else {
         build_nested_match_ir(
             selectors,
@@ -170,25 +155,25 @@ fn build_numeric_match_ir(
             level + 1,
             &default_candidates,
             fallback,
-            line,
+            source,
         )?
     };
 
-    let mut seen_exact = BTreeSet::new();
+    let mut seen = BTreeSet::new();
     let mut exact_keys = Vec::new();
-    let mut seen_keyword = BTreeSet::new();
     let mut keyword_keys = Vec::new();
     for idx in candidates {
         let key = &arms[*idx].keys[level];
-        if key.is_default {
+        let Some(literal) = key.literal.as_deref() else {
+            continue;
+        };
+        if !seen.insert(literal) {
             continue;
         }
-        if parse_number_literal(&key.key).is_some() {
-            if seen_exact.insert(key.key.as_str()) {
-                exact_keys.push(key.clone());
-            }
-        } else if seen_keyword.insert(key.key.as_str()) {
-            keyword_keys.push(key.clone());
+        if parse_number_literal(literal).is_some() {
+            exact_keys.push((literal, &key.span));
+        } else {
+            keyword_keys.push((literal, &key.span));
         }
     }
 
@@ -206,11 +191,11 @@ fn build_numeric_match_ir(
         default.clone()
     } else {
         let mut keyword_arms = Vec::with_capacity(keyword_keys.len());
-        for key in keyword_keys {
-            let branch = exact_match_candidates(arms, candidates, level, &key.key);
+        for (key, span) in keyword_keys {
+            let branch = match_candidates(arms, candidates, level, Some(key));
             let parts =
-                build_nested_match_ir(selectors, arms, level + 1, &branch, Some(&default), line)?;
-            keyword_arms.push(select_arm_from_key(key, parts));
+                build_nested_match_ir(selectors, arms, level + 1, &branch, Some(&default), source)?;
+            keyword_arms.push(source.select_arm(key, span, parts));
         }
         vec![Part::Select(SelectExpr {
             selector: plan.keyword_selector.clone(),
@@ -224,17 +209,17 @@ fn build_numeric_match_ir(
     }
 
     let mut exact_arms = Vec::with_capacity(exact_keys.len());
-    for key in exact_keys {
-        let branch = exact_match_candidates(arms, candidates, level, &key.key);
+    for (key, span) in exact_keys {
+        let branch = match_candidates(arms, candidates, level, Some(key));
         let parts = build_nested_match_ir(
             selectors,
             arms,
             level + 1,
             &branch,
             Some(&keyword_fallback),
-            line,
+            source,
         )?;
-        exact_arms.push(select_arm_from_key(key, parts));
+        exact_arms.push(source.select_arm(key, span, parts));
     }
 
     Ok(vec![Part::Select(SelectExpr {
@@ -250,7 +235,7 @@ fn build_leaf_match_ir(
     level: usize,
     candidates: &[usize],
     fallback: Option<&[Part]>,
-    line: usize,
+    source: &MatchSource<'_>,
 ) -> Result<Vec<Part>, CompileError> {
     // Each recursion step fixes one exact key or wildcard. Candidates at
     // a leaf thus share a prefix, and validation has already rejected
@@ -258,19 +243,19 @@ fn build_leaf_match_ir(
     let default = candidates
         .iter()
         .copied()
-        .find(|&idx| arms[idx].keys[level].is_default);
+        .find(|&idx| arms[idx].keys[level].literal.is_none());
     let mut lowered_arms = Vec::with_capacity(candidates.len() - usize::from(default.is_some()));
     for &idx in candidates {
         let arm = &arms[idx];
         let key = &arm.keys[level];
-        if !key.is_default {
-            lowered_arms.push(select_arm_from_key(key.clone(), arm.parts.clone()));
+        if let Some(literal) = key.literal.as_deref() {
+            lowered_arms.push(source.select_arm(literal, &key.span, arm.parts.clone()));
         }
     }
     let default = default
         .map(|idx| arms[idx].parts.as_slice())
         .or(fallback)
-        .ok_or_else(|| CompileError::invalid_expr(line))?
+        .ok_or_else(|| source.invalid_expr())?
         .to_vec();
 
     Ok(vec![Part::Select(SelectExpr {
@@ -289,29 +274,7 @@ fn match_candidates(
     candidates
         .iter()
         .copied()
-        .filter(|idx| {
-            let arm_key = &arms[*idx].keys[level];
-            match key {
-                Some(expected) => !arm_key.is_default && arm_key.key == expected,
-                None => arm_key.is_default,
-            }
-        })
-        .collect()
-}
-
-fn exact_match_candidates(
-    arms: &[LoweredMatchArm],
-    candidates: &[usize],
-    level: usize,
-    expected: &str,
-) -> Vec<usize> {
-    candidates
-        .iter()
-        .copied()
-        .filter(|idx| {
-            let arm_key = &arms[*idx].keys[level];
-            !arm_key.is_default && arm_key.key == expected
-        })
+        .filter(|&idx| arms[idx].keys[level].literal.as_deref() == key)
         .collect()
 }
 
@@ -401,14 +364,6 @@ fn builtin_numeric_selector_mode_for_func(
         None if !has_select_option => Some(BuiltinNumericSelectorMode::Plural),
         Some(_) => Some(BuiltinNumericSelectorMode::Dynamic),
         None => unreachable!("select option without literal or variable payload"),
-    }
-}
-
-fn select_arm_from_key(key: MatchKey, parts: Vec<Part>) -> SelectArm {
-    SelectArm {
-        key: key.key,
-        parts,
-        origin: key.origin,
     }
 }
 
@@ -529,6 +484,7 @@ fn clone_numeric_selector_with_select(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alloc::string::String;
 
     #[test]
     fn unchecked_numeric_local_keeps_a_real_keyword_selector_call() {
