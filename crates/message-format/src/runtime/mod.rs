@@ -61,7 +61,12 @@
 //! # Structured Output and Markup
 //!
 //! [`Formatter::format_to`] is the advanced runtime entry point. It streams
-//! four kinds of events into a [`FormatSink`]:
+//! events into a [`FormatSink`]. For structured output, return `true` from
+//! [`FormatSink::wants_structured_output`] and inspect [`FormattedValue::fields`]
+//! in [`FormatSink::formatted_value`]. Use [`FormatFieldKind`] to distinguish
+//! localized digits, signs, date components and other fields.
+//!
+//! The basic callbacks handle
 //!
 //! - literal text copied directly from the pattern
 //! - expression text produced by variables, literals, and function results
@@ -213,9 +218,9 @@ pub use schema::{FuncEntry, MessageEntry, Opcode};
 pub use value::{ArgNameError, Args, MessageArgs, ResolvedSelect, ResolvedString, StrId, Value};
 pub use value::{ResolvedFormatted, ResolvedNumber};
 pub use vm::{
-    DiagnosticsSink, ExpressionWriter, FormatDirection, FormatField, FormatOption, FormatSink,
-    FormattedValue, FormattedValueKind, FunctionOptions, Host, HostFn, MarkupKind, MessageHandle,
-    NoopHost,
+    DiagnosticsSink, ExpressionWriter, FormatDirection, FormatField, FormatFieldKind, FormatOption,
+    FormatSink, FormattedValue, FormattedValueKind, FunctionOptions, Host, HostFn, MarkupKind,
+    MessageHandle, NoopHost,
 };
 
 /// Catalog decoding and verification.

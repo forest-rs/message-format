@@ -751,11 +751,119 @@ pub enum FormatDirection {
     RightToLeft,
 }
 
+/// A borrowed field name in [`FormattedValue::fields`].
+///
+/// Match the constants to style individual pieces of a localized value.
+/// The set of names is open. Custom hosts and future ICU versions can supply
+/// other names, preserved exactly by [`Self::as_str`].
+///
+/// ```
+/// use message_format::runtime::{FormatField, FormatFieldKind};
+///
+/// fn emphasize(field: &FormatField<'_>) -> bool {
+///     matches!(field.kind, FormatFieldKind::INTEGER | FormatFieldKind::FRACTION)
+/// }
+///
+/// let amount = FormatField { kind: FormatFieldKind::INTEGER, value: "42".into() };
+/// assert!(emphasize(&amount));
+/// assert_eq!(amount.kind.as_str(), "integer");
+///
+/// let name = String::from("custom:tax");
+/// let tax = FormatField { kind: FormatFieldKind::new(&name), value: "VAT".into() };
+/// assert!(!emphasize(&tax));
+/// assert_eq!(tax.kind.as_str(), "custom:tax");
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct FormatFieldKind<'a>(&'a str);
+
+impl<'a> FormatFieldKind<'a> {
+    /// Borrow a field name, including any host-defined name.
+    #[must_use]
+    pub const fn new(name: &'a str) -> Self {
+        Self(name)
+    }
+
+    /// Return the original label for serialization or display.
+    #[must_use]
+    pub const fn as_str(self) -> &'a str {
+        self.0
+    }
+
+    /// Text between semantic fields, such as date punctuation.
+    pub const LITERAL: Self = Self("literal");
+
+    /// Integer digits between grouping separators.
+    pub const INTEGER: Self = Self(icu_decimal::parts::INTEGER.value);
+    /// Fraction digits after the decimal separator.
+    pub const FRACTION: Self = Self(icu_decimal::parts::FRACTION.value);
+    /// Decimal separator.
+    pub const DECIMAL: Self = Self(icu_decimal::parts::DECIMAL.value);
+    /// Digit grouping separator.
+    pub const GROUP: Self = Self(icu_decimal::parts::GROUP.value);
+    /// Positive sign.
+    pub const PLUS_SIGN: Self = Self(icu_decimal::parts::PLUS_SIGN.value);
+    /// Negative sign.
+    pub const MINUS_SIGN: Self = Self(icu_decimal::parts::MINUS_SIGN.value);
+    /// Currency symbol, code or name.
+    pub const CURRENCY: Self = Self("currency");
+    /// Percent sign.
+    pub const PERCENT_SIGN: Self = Self("percentSign");
+    /// Separator between a mantissa and its exponent.
+    pub const EXPONENT_SEPARATOR: Self = Self("exponentSeparator");
+    /// Positive exponent sign.
+    pub const EXPONENT_PLUS_SIGN: Self = Self("exponentPlusSign");
+    /// Negative exponent sign.
+    pub const EXPONENT_MINUS_SIGN: Self = Self("exponentMinusSign");
+    /// Exponent digits.
+    pub const EXPONENT_INTEGER: Self = Self("exponentInteger");
+    /// NaN representation.
+    pub const NAN: Self = Self("nan");
+    /// Infinity representation.
+    pub const INFINITY: Self = Self("infinity");
+
+    /// Calendar era.
+    pub const ERA: Self = Self(icu_datetime::parts::ERA.value);
+    /// Calendar year.
+    pub const YEAR: Self = Self(icu_datetime::parts::YEAR.value);
+    /// Gregorian year associated with a non-Gregorian calendar year.
+    pub const RELATED_YEAR: Self = Self(icu_datetime::parts::RELATED_YEAR.value);
+    /// Name of a year in a cyclic calendar.
+    pub const YEAR_NAME: Self = Self(icu_datetime::parts::YEAR_NAME.value);
+    /// Year counted across era boundaries.
+    pub const EXTENDED_YEAR: Self = Self(icu_datetime::parts::EXTENDED_YEAR.value);
+    /// Month name or number.
+    pub const MONTH: Self = Self(icu_datetime::parts::MONTH.value);
+    /// Day of the month.
+    pub const DAY: Self = Self(icu_datetime::parts::DAY.value);
+    /// Julian day number.
+    pub const JULIAN_DAY: Self = Self(icu_datetime::parts::JULIAN_DAY.value);
+    /// Day of the week.
+    pub const WEEKDAY: Self = Self(icu_datetime::parts::WEEKDAY.value);
+    /// Day period, such as AM or PM.
+    pub const DAY_PERIOD: Self = Self(icu_datetime::parts::DAY_PERIOD.value);
+    /// Hour of the day.
+    pub const HOUR: Self = Self(icu_datetime::parts::HOUR.value);
+    /// Minute of the hour.
+    pub const MINUTE: Self = Self(icu_datetime::parts::MINUTE.value);
+    /// Whole seconds.
+    pub const SECOND: Self = Self(icu_datetime::parts::SECOND.value);
+    /// Digits of a fractional second.
+    pub const FRACTIONAL_SECOND: Self = Self("fractionalSecond");
+    /// Time zone name or offset.
+    pub const TIME_ZONE_NAME: Self = Self(icu_datetime::parts::TIME_ZONE_NAME.value);
+}
+
+impl fmt::Display for FormatFieldKind<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
 /// One semantic field within a formatted value.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FormatField<'a> {
-    /// Field kind, such as `integer`.
-    pub kind: &'a str,
+    /// Semantic role, such as [`FormatFieldKind::INTEGER`].
+    pub kind: FormatFieldKind<'a>,
     /// Rendered field value.
     pub value: Cow<'a, str>,
 }
