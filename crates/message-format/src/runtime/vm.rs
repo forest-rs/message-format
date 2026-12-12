@@ -134,11 +134,16 @@ pub struct MessageHandle {
 /// Resolved function options. Fallback-valued options are retained privately
 /// for provenance but are omitted from [`Self::iter`] and [`Self::get`].
 #[derive(Clone, Copy)]
-pub struct FunctionOptions<'a> {
-    raw: &'a [(u32, Value)],
-    stored: &'a [(u32, usize)],
-    values: &'a [StoredValue],
-    args: Option<&'a dyn Args>,
+pub struct FunctionOptions<'a>(OptionSource<'a>);
+
+#[derive(Clone, Copy)]
+enum OptionSource<'a> {
+    Direct(&'a [(u32, Value)]),
+    Stored {
+        options: &'a [(u32, usize)],
+        values: &'a [StoredValue],
+        args: &'a dyn Args,
+    },
 }
 
 impl<'a> FunctionOptions<'a> {
@@ -149,40 +154,39 @@ impl<'a> FunctionOptions<'a> {
     /// function entry.
     #[must_use]
     pub fn new(raw: &'a [(u32, Value)]) -> Self {
-        Self {
-            raw,
-            stored: &[],
-            values: &[],
-            args: None,
-        }
+        Self(OptionSource::Direct(raw))
     }
 
     fn from_stored(
-        stored: &'a [(u32, usize)],
+        options: &'a [(u32, usize)],
         values: &'a [StoredValue],
         args: &'a dyn Args,
     ) -> Self {
-        Self {
-            raw: &[],
-            stored,
+        Self(OptionSource::Stored {
+            options,
             values,
-            args: Some(args),
-        }
+            args,
+        })
     }
 
     fn raw_len(self) -> usize {
-        self.args.map_or(self.raw.len(), |_| self.stored.len())
+        match self.0 {
+            OptionSource::Direct(raw) => raw.len(),
+            OptionSource::Stored { options, .. } => options.len(),
+        }
     }
 
     fn raw_at(self, index: usize) -> Option<(u32, &'a Value)> {
-        if let Some(args) = self.args {
-            let (key, value_id) = *self.stored.get(index)?;
-            self.values
-                .get(value_id)?
-                .value(args)
-                .map(|value| (key, value))
-        } else {
-            self.raw.get(index).map(|(key, value)| (*key, value))
+        match self.0 {
+            OptionSource::Direct(raw) => raw.get(index).map(|(key, value)| (*key, value)),
+            OptionSource::Stored {
+                options,
+                values,
+                args,
+            } => {
+                let (key, id) = *options.get(index)?;
+                Some((key, values.get(id)?.value(args)?))
+            }
         }
     }
 
