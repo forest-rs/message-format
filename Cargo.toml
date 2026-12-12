@@ -6,6 +6,7 @@ members = [
     "crates/message-format-conformance",
     "crates/message-format-resource-json",
     "crates/message-format-resource-toml",
+    "examples/embedded-catalog",
     "wind_tunnel",
 ]
 resolver = "2"

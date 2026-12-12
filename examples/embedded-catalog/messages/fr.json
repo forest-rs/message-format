@@ -1,0 +1,4 @@
+{
+  "welcome": "Bonjour {$name} !",
+  "help": "Aide"
+}
