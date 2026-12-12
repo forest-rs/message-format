@@ -13,7 +13,7 @@ use crate::compiler::syntax::ast::{
     DeclarationPayloadNode, ExpressionDiagnosticHint, ExpressionKindNode, ExpressionNode,
     ExpressionPayloadNode, FunctionSpecNode, LiteralExpressionNode, MarkupKind, MarkupNode,
     MatchParseError, MatchVariantNode, OptionNode, OptionValue, PatternNode, PatternSegmentNode,
-    SyntaxDocument, VarExpressionNode, VariantKeyNode,
+    SyntaxDocument, VarExpressionNode, VariantKeyKind, VariantKeyNode,
 };
 use crate::compiler::syntax::charset::{
     is_mf2_whitespace, is_name_char, is_name_start, is_quoted_char,
@@ -1198,7 +1198,7 @@ impl<'a> Parser<'a> {
             let first_key = keys.len();
             while !self.at_end() && !self.remaining().starts_with("{{") {
                 let key_start = self.pos;
-                let Some((key, next)) = self.parse_match_key() else {
+                let Some(key) = self.parse_match_key() else {
                     return (
                         self.pos,
                         Err(MatchParseError::MalformedKey {
@@ -1207,7 +1207,6 @@ impl<'a> Parser<'a> {
                     );
                 };
                 keys.push(key);
-                self.pos = next;
                 // ABNF: key *(s key) requires whitespace between keys.
                 if !self.skip_whitespace() {
                     break;
@@ -1258,71 +1257,48 @@ impl<'a> Parser<'a> {
         )
     }
 
-    fn parse_match_key(&mut self) -> Option<(VariantKeyNode<'a>, usize)> {
+    fn parse_match_key(&mut self) -> Option<VariantKeyNode> {
+        let start = self.pos;
         if self.eat('*') {
-            let span = (self.pos - 1)..self.pos;
-            return Some((
-                VariantKeyNode {
-                    span,
-                    text: "*",
-                    is_default: true,
-                    is_quoted: false,
-                },
-                self.pos,
-            ));
+            return Some(VariantKeyNode {
+                span: start..self.pos,
+                kind: VariantKeyKind::Wildcard,
+            });
         }
 
-        if self.peek() == Some('|') {
-            let _start = self.pos;
-            self.advance(); // eat `|`
+        if self.eat('|') {
             let content_start = self.pos;
             loop {
-                match self.peek() {
-                    Some('\\') => {
+                match self.peek()? {
+                    '\\' => {
                         self.advance();
                         self.advance(); // skip escaped char
                     }
-                    Some('|') => {
-                        let content_end = self.pos;
-                        self.advance(); // eat closing `|`
-                        return Some((
-                            VariantKeyNode {
-                                span: content_start..content_end,
-                                text: &self.src[content_start..content_end],
-                                is_default: false,
-                                is_quoted: true,
-                            },
-                            self.pos,
-                        ));
+                    '|' => {
+                        let span = content_start..self.pos;
+                        self.advance();
+                        return Some(VariantKeyNode {
+                            span,
+                            kind: VariantKeyKind::Quoted,
+                        });
                     }
-                    Some(_) => {
+                    _ => {
                         self.advance();
                     }
-                    None => return None,
                 }
             }
         }
 
-        // Unquoted key — read until whitespace or `{`
-        let start = self.pos;
         while let Some(ch) = self.peek() {
             if is_ignorable_char(ch) || ch == '{' {
                 break;
             }
             self.pos += ch.len_utf8();
         }
-        if self.pos == start {
-            return None;
-        }
-        Some((
-            VariantKeyNode {
-                span: start..self.pos,
-                text: &self.src[start..self.pos],
-                is_default: false,
-                is_quoted: false,
-            },
-            self.pos,
-        ))
+        (self.pos != start).then_some(VariantKeyNode {
+            span: start..self.pos,
+            kind: VariantKeyKind::Unquoted,
+        })
     }
 
     fn parse_variant_pattern_span(&mut self) -> Option<(Range<usize>, usize)> {
@@ -1646,7 +1622,7 @@ mod tests {
             panic!("expected match payload");
         };
         let row = &keys[variants[0].keys.clone()];
-        assert!(row[0].is_quoted);
+        assert_eq!(row[0].kind, super::VariantKeyKind::Quoted);
         assert_eq!(&src[row[0].span.clone()], "a\\|b");
     }
 

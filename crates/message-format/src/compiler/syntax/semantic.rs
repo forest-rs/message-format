@@ -22,7 +22,10 @@ use crate::compiler::syntax::literal::parse_literal_text;
 use crate::compiler::syntax::parser::parse_document;
 use crate::compiler::syntax::span::{SourceContext, byte_to_line_col, quoted_snippet};
 use crate::compiler::syntax::{
-    ast::{DeclarationKind, DeclarationNode, DeclarationPayloadNode, MatchVariantNode},
+    ast::{
+        DeclarationKind, DeclarationNode, DeclarationPayloadNode, MatchVariantNode, VariantKeyKind,
+        VariantKeyNode,
+    },
     ident::{
         canonicalize_identifier, is_identifier, is_ignorable_char, strip_boundary_bidi_controls,
     },
@@ -446,7 +449,7 @@ pub(crate) fn canonicalize_declaration_prelude<'a>(
 
 /// Parse `.match` declaration prelude payload from an existing syntax document, if present.
 pub(crate) fn parse_match_declaration_prelude_from_document<'a>(
-    source: &str,
+    source: &'a str,
     doc: &'a crate::compiler::syntax::ast::SyntaxDocument<'a>,
     ctx: SourceContext,
 ) -> Result<Option<MatchDeclarationPrelude<'a>>, CompileError> {
@@ -526,7 +529,7 @@ pub(crate) fn parse_match_declaration_prelude_from_document<'a>(
             ));
         }
         for key in &keys[variant.keys.clone()] {
-            let literal = if key.is_default {
+            let literal = if key.kind == VariantKeyKind::Wildcard {
                 None
             } else {
                 let decoded = decode_variant_key(key, source, ctx)?;
@@ -556,18 +559,19 @@ pub(crate) fn parse_match_declaration_prelude_from_document<'a>(
 }
 
 fn decode_variant_key<'a>(
-    key: &crate::compiler::syntax::ast::VariantKeyNode<'a>,
-    source: &str,
+    key: &VariantKeyNode,
+    source: &'a str,
     ctx: SourceContext,
 ) -> Result<Cow<'a, str>, CompileError> {
-    if key.is_quoted {
-        if !key.text.contains('\\') {
-            return Ok(Cow::Borrowed(key.text));
+    let text = &source[key.span.clone()];
+    if key.kind == VariantKeyKind::Quoted {
+        if !text.contains('\\') {
+            return Ok(Cow::Borrowed(text));
         }
         let (line, _) = ctx.location(source, key.span.start);
-        return decode_quoted_literal(key.text, line).map(Cow::Owned);
+        return decode_quoted_literal(text, line).map(Cow::Owned);
     }
-    let text = key.text.trim();
+    let text = text.trim();
     Ok(if text.chars().any(is_bidi_control) {
         Cow::Owned(strip_bidi_controls(text))
     } else {
