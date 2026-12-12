@@ -1,61 +1,53 @@
 # Contributing
 
-Thanks for contributing to `message-format`.
-
 ## Workflow
 
-1. Create or pick a ticket in `tk`.
-2. Move ticket to `in_progress`.
-3. Make a small, reviewable change.
-4. Run required gates locally.
-5. Commit with a focused message.
-6. Add ticket notes and close ticket when complete.
+Start each independent change on a topic branch from the current base.
+Group related commits into a pull request that can be reviewed on its own.
+Each commit should explain what changed and why, and include the relevant
+tests and documentation. Leave routine verification details to CI.
 
-## Ticket Commands
+Work can stand on its own without a ticket, ADR or plan file. Keep local
+investigations in `.local-dev/` and exclude it through `.git/info/exclude`.
+Put durable information where people and agents will look for it.
+
+- Write rustdoc for public contracts. Show how to use the API, recognize
+  recoverable errors, retry and verify results. Prefer runnable examples.
+- Explain internal invariants next to the code that depends on them.
+- Keep existing references accurate when a change affects
+  [architecture](docs/architecture-boundaries.md),
+  [diagnostics](docs/error-model.md) or
+  [runtime semantics](docs/runtime-vm-semantics.md).
+
+Until the first release, update callers and examples alongside API changes.
+Skip migration notes during this period.
+
+## Implementation
+
+- Keep core crates small and explicit. Discuss new production dependencies
+  and uses of `unsafe` before introducing them.
+- Cover behavior changes with deterministic tests.
+- Keep benchmark dependencies in `wind_tunnel`. Compare elapsed time and
+  allocations on equivalent workloads and report any tradeoffs in the PR.
+
+## Validation
+
+Run the workspace checks before submitting a PR.
 
 ```sh
-tk create "Title"
-tk start <id>
-tk add-note <id> "What changed and why"
-tk close <id>
-```
-
-## Required Gates
-
-Run these before each commit:
-
-```sh
-cargo fmt --all
+typos
+taplo fmt --check
+cargo fmt --all --check
 cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo test --workspace --all-features
 cargo doc --workspace --all-features --no-deps
-typos
+cargo check -p message-format --no-default-features
+cargo check -p message-format --no-default-features --features compile
 ```
 
-For behavior parity checks:
+For MF2 behavior changes, also run the conformance scoreboard with a
+checkout of `message-format-wg` alongside this repository.
 
 ```sh
 cargo run -p message-format-conformance --bin wg_scoreboard
 ```
-
-## Commit Guidance
-
-- Keep commits small and single-purpose.
-- Separate code and ticket state updates into distinct commits when practical.
-- Do not bundle unrelated refactors with behavior changes.
-
-## Architecture Rules
-
-- Keep core crates small and explicit.
-- Avoid adding production dependencies unless clearly justified.
-- Keep benchmark dependencies in `wind_tunnel`, not core crates.
-- Update these docs when contracts change:
-  - `docs/architecture-boundaries.md`
-  - `docs/error-model.md`
-  - `docs/runtime-vm-semantics.md`
-
-## Public API and Diagnostics
-
-- Public items should be documented.
-- Behavior changes require tests.
-- Compiler/runtime error contract changes must update docs in the same change.
