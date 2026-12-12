@@ -25,7 +25,7 @@ pub(super) fn lower_raw_match_ir(
     options: CompileOptions,
     function_origin: Option<FunctionOriginContext>,
 ) -> Result<Vec<Part>, CompileError> {
-    let arms = lower_match_arm_patterns(
+    let mut arms = lower_match_arm_patterns(
         source,
         match_prelude.variants,
         plan,
@@ -61,7 +61,7 @@ pub(super) fn lower_raw_match_ir(
         *selector = SelectorExpr::CheckedLocal { slot, func };
     }
     let mut dispatch =
-        build_nested_match_ir(&selectors, &arms, 0, &candidates, None, &match_source)?;
+        build_nested_match_ir(&selectors, &mut arms, 0, &candidates, None, &match_source)?;
     if checks.is_empty() {
         return Ok(dispatch);
     }
