@@ -783,127 +783,95 @@ impl AbstractExecutionVerifier {
     fn verify(&mut self, code: &[u8], entry_pc: u32) -> Result<(), CatalogError> {
         use core::cmp::Reverse;
 
-        self.heap.clear();
-        self.heap
-            .push(Reverse(AbstractExecutionState::from_pc(entry_pc)));
         let heap = &mut self.heap;
-
-        'outer: while let Some(Reverse(AbstractExecutionState {
-            mut cycle,
-            mut pc,
-            mut min_stack_depth,
-            mut initialized_locals,
-            mut select_depth,
-        })) = heap.pop()
-        {
-            let mut heap_peek = heap.peek().cloned();
-            loop {
-                // Reduce the amount of repeated work
-                while let Some(Reverse(peeked)) = heap_peek
-                    && peeked.pc == pc
-                    && peeked.cycle <= cycle
-                    && peeked.select_depth == select_depth
-                {
-                    min_stack_depth = min_stack_depth.min(peeked.min_stack_depth);
-                    initialized_locals = initialized_locals.min(peeked.initialized_locals);
-                    heap.pop();
-                    heap_peek = heap.peek().cloned();
-                }
-
-                let decoded = vm::decode(code, pc)?;
-
-                update_select_depth(&mut select_depth, decoded)?;
-
-                let (pops, pushes) = stack_effect(code, decoded);
-                match decoded.opcode {
-                    Opcode::CheckSelector | Opcode::LoadLocal | Opcode::SelectLocal => {
-                        let slot = read_u32(code, pc as usize + 1)?;
-                        if slot >= initialized_locals {
-                            return Err(CatalogError::InvalidLocalSlot { pc, slot });
-                        }
-                    }
-                    Opcode::StoreLocal => {
-                        let slot = read_u32(code, pc as usize + 1)?;
-                        if slot > initialized_locals {
-                            return Err(CatalogError::InvalidLocalSlot { pc, slot });
-                        }
-                        if slot == initialized_locals {
-                            initialized_locals = initialized_locals
-                                .checked_add(1)
-                                .ok_or(CatalogError::InvalidLocalSlot { pc, slot })?;
-                        }
-                    }
-                    _ => {}
-                }
-                if (pops, pushes) != (0, 0) {
-                    if min_stack_depth < pops {
-                        return Err(CatalogError::BadPc { pc });
-                    }
-                    min_stack_depth = min_stack_depth - pops + pushes;
-                }
-                match decoded.flow_kind() {
-                    vm::FlowKind::Stop => {
-                        if select_depth != 0 {
-                            return Err(CatalogError::InvalidSelectSequence {
-                                pc,
-                                opcode: decoded.opcode,
-                            });
-                        }
-                        continue 'outer;
-                    }
-                    vm::FlowKind::Linear => {
-                        if (decoded.next_pc as usize) < code.len() {
-                            pc = decoded.next_pc;
-                        } else {
-                            return Err(CatalogError::UnterminatedEntry { entry_pc });
-                        }
-                    }
-                    vm::FlowKind::JumpOnly => {
-                        if let Some(target) = decoded.jump_target() {
-                            #[expect(
-                                clippy::cast_possible_truncation,
-                                reason = "already validated by verify_code first pass"
-                            )]
-                            let target = target as u32;
-                            if target <= pc {
-                                cycle = cycle
-                                    .checked_add(1)
-                                    .ok_or(CatalogError::AmbiguouslyTerminatedEntry { entry_pc })?;
-                            }
-                            pc = target;
-                        }
-                    }
-                    vm::FlowKind::Conditional => {
-                        if let Some(target) = decoded.jump_target() {
-                            #[expect(
-                                clippy::cast_possible_truncation,
-                                reason = "already validated by verify_code first pass"
-                            )]
-                            let target = target as u32;
-                            if target <= pc {
-                                cycle = cycle
-                                    .checked_add(1)
-                                    .ok_or(CatalogError::AmbiguouslyTerminatedEntry { entry_pc })?;
-                            }
-                            heap.push(Reverse(AbstractExecutionState {
-                                cycle,
-                                pc: target,
-                                min_stack_depth,
-                                initialized_locals,
-                                select_depth,
-                            }));
-                        }
-                        if (decoded.next_pc as usize) < code.len() {
-                            pc = decoded.next_pc;
-                        } else {
-                            return Err(CatalogError::UnterminatedEntry { entry_pc });
-                        }
-                    }
-                }
+        heap.clear();
+        // Execute the entry directly. Only a conditional branch needs
+        // storage for a second path.
+        let mut state = AbstractExecutionState::from_pc(entry_pc);
+        loop {
+            let pc = state.pc;
+            // At a join, only the stack and locals present on both paths
+            // are guaranteed. A conditional may have changed the heap head.
+            while let Some(Reverse(other)) = heap.peek()
+                && other.pc == pc
+                && other.cycle <= state.cycle
+                && other.select_depth == state.select_depth
+            {
+                state.min_stack_depth = state.min_stack_depth.min(other.min_stack_depth);
+                state.initialized_locals = state.initialized_locals.min(other.initialized_locals);
+                heap.pop();
             }
-        }
 
-        Ok(())
+            let decoded = vm::decode(code, pc)?;
+
+            update_select_depth(&mut state.select_depth, decoded)?;
+
+            let (pops, pushes) = stack_effect(code, decoded);
+            match decoded.opcode {
+                Opcode::CheckSelector | Opcode::LoadLocal | Opcode::SelectLocal => {
+                    let slot = read_u32(code, pc as usize + 1)?;
+                    if slot >= state.initialized_locals {
+                        return Err(CatalogError::InvalidLocalSlot { pc, slot });
+                    }
+                }
+                Opcode::StoreLocal => {
+                    let slot = read_u32(code, pc as usize + 1)?;
+                    if slot > state.initialized_locals {
+                        return Err(CatalogError::InvalidLocalSlot { pc, slot });
+                    }
+                    if slot == state.initialized_locals {
+                        state.initialized_locals = state
+                            .initialized_locals
+                            .checked_add(1)
+                            .ok_or(CatalogError::InvalidLocalSlot { pc, slot })?;
+                    }
+                }
+                _ => {}
+            }
+            if (pops, pushes) != (0, 0) {
+                if state.min_stack_depth < pops {
+                    return Err(CatalogError::BadPc { pc });
+                }
+                state.min_stack_depth = state.min_stack_depth - pops + pushes;
+            }
+            if decoded.opcode == Opcode::Halt {
+                if state.select_depth != 0 {
+                    return Err(CatalogError::InvalidSelectSequence {
+                        pc,
+                        opcode: decoded.opcode,
+                    });
+                }
+                let Some(Reverse(next)) = heap.pop() else {
+                    return Ok(());
+                };
+                state = next;
+                continue;
+            }
+            if let Some(target) = decoded.jump_target() {
+                let target = u32::try_from(target).map_err(|_| CatalogError::BadJump {
+                    from_pc: pc,
+                    to_pc: target,
+                })?;
+                if target <= pc {
+                    state.cycle = state
+                        .cycle
+                        .checked_add(1)
+                        .ok_or(CatalogError::AmbiguouslyTerminatedEntry { entry_pc })?;
+                }
+                if decoded.flow_kind() == vm::FlowKind::JumpOnly {
+                    state.pc = target;
+                    continue;
+                }
+                heap.push(Reverse(AbstractExecutionState {
+                    pc: target,
+                    ..state
+                }));
+            }
+            if decoded.next_pc as usize >= code.len() {
+                return Err(CatalogError::UnterminatedEntry { entry_pc });
+            }
+            state.pc = decoded.next_pc;
+        }
     }
 }
 
@@ -1277,6 +1245,14 @@ mod tests {
         bytes[chunk_entry_offset(0)..chunk_entry_offset(0) + 4].copy_from_slice(b"JUNK");
         let err = Catalog::from_bytes(&bytes).expect_err("must fail");
         assert_eq!(err, CatalogError::MissingChunk("STRS"));
+    }
+
+    #[test]
+    fn straight_line_verification_needs_no_pending_paths() {
+        let mut verifier = AbstractExecutionVerifier::default();
+        let code = TestOps::new().load_arg(0).out_val().halt().build();
+        verifier.verify(&code, 0).unwrap();
+        assert_eq!(verifier.heap.capacity(), 0);
     }
 
     #[test]
