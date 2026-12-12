@@ -172,9 +172,7 @@ fn lower_parts_inner<'a>(
         let unwind = state
             .depth
             .checked_sub(continuation.depth)
-            .ok_or(CompileError::internal(
-                "default continuation outside selector scope",
-            ))?;
+            .ok_or_else(|| CompileError::internal("default continuation outside selector scope"))?;
         for _ in 0..unwind {
             code.push(schema::Opcode::SelectEnd as u8);
         }
@@ -205,7 +203,7 @@ fn lower_parts_inner<'a>(
             Part::Var(name) => {
                 let str_id = *string_map
                     .get(name)
-                    .ok_or(CompileError::internal("missing interned variable"))?;
+                    .ok_or_else(|| CompileError::internal("missing interned variable"))?;
                 code.push(schema::Opcode::OutArg as u8);
                 code.extend_from_slice(&str_id.to_le_bytes());
             }
@@ -224,7 +222,7 @@ fn lower_parts_inner<'a>(
                 emit_markup_options(options, string_map, code)?;
                 let name_str_id = *string_map
                     .get(name)
-                    .ok_or(CompileError::internal("missing interned markup name"))?;
+                    .ok_or_else(|| CompileError::internal("missing interned markup name"))?;
                 let opcode = match part {
                     Part::MarkupOpen { .. } => schema::Opcode::MarkupOpen,
                     Part::MarkupClose { .. } => schema::Opcode::MarkupClose,
@@ -249,7 +247,7 @@ fn lower_parts_inner<'a>(
                 emit_value_part(value, string_map, func_map, literals, code)?;
                 let fallback_id = *string_map
                     .get(fallback)
-                    .ok_or(CompileError::internal("missing declaration fallback"))?;
+                    .ok_or_else(|| CompileError::internal("missing declaration fallback"))?;
                 code.push(schema::Opcode::ExprFallback as u8);
                 code.extend_from_slice(&fallback_id.to_le_bytes());
                 code.push(schema::Opcode::StoreLocal as u8);
@@ -270,16 +268,16 @@ fn emit_value_part(
 ) -> Result<(), CompileError> {
     match part {
         Part::Literal(value) => {
-            let value_id = *string_map.get(value).ok_or(CompileError::internal(
-                "missing interned declaration literal",
-            ))?;
+            let value_id = *string_map
+                .get(value)
+                .ok_or_else(|| CompileError::internal("missing interned declaration literal"))?;
             code.push(schema::Opcode::PushConst as u8);
             code.extend_from_slice(&value_id.to_le_bytes());
         }
         Part::Var(name) => {
-            let value_id = *string_map.get(name).ok_or(CompileError::internal(
-                "missing interned declaration variable",
-            ))?;
+            let value_id = *string_map
+                .get(name)
+                .ok_or_else(|| CompileError::internal("missing interned declaration variable"))?;
             code.push(schema::Opcode::LoadArg as u8);
             code.extend_from_slice(&value_id.to_le_bytes());
         }
@@ -310,28 +308,28 @@ fn emit_markup_options(
     for option in options {
         let key_str_id = *string_map
             .get(&option.key)
-            .ok_or(CompileError::internal("missing interned string"))?;
+            .ok_or_else(|| CompileError::internal("missing interned string"))?;
         code.push(schema::Opcode::PushConst as u8);
         code.extend_from_slice(&key_str_id.to_le_bytes());
         match &option.value {
             FunctionOptionValue::Literal(value) => {
                 let value_str_id = *string_map
                     .get(value)
-                    .ok_or(CompileError::internal("missing interned string"))?;
+                    .ok_or_else(|| CompileError::internal("missing interned string"))?;
                 code.push(schema::Opcode::PushConst as u8);
                 code.extend_from_slice(&value_str_id.to_le_bytes());
             }
             FunctionOptionValue::Var(var) => {
                 let var_str_id = *string_map
                     .get(var)
-                    .ok_or(CompileError::internal("missing interned variable"))?;
+                    .ok_or_else(|| CompileError::internal("missing interned variable"))?;
                 code.push(schema::Opcode::LoadArg as u8);
                 code.extend_from_slice(&var_str_id.to_le_bytes());
             }
             FunctionOptionValue::ResolvedVar { value, .. } => {
                 let value_str_id = *string_map
                     .get(value)
-                    .ok_or(CompileError::internal("missing interned string"))?;
+                    .ok_or_else(|| CompileError::internal("missing interned string"))?;
                 code.push(schema::Opcode::PushConst as u8);
                 code.extend_from_slice(&value_str_id.to_le_bytes());
             }
@@ -358,7 +356,7 @@ fn lower_select<'a>(
     for (arm_idx, arm) in select.arms.iter().enumerate() {
         let key_str_id = *string_map
             .get(&arm.key)
-            .ok_or(CompileError::internal("missing interned string"))?;
+            .ok_or_else(|| CompileError::internal("missing interned string"))?;
         code.push(schema::Opcode::CaseStr as u8);
         code.extend_from_slice(&key_str_id.to_le_bytes());
         let rel_pos = code.len();
@@ -453,7 +451,7 @@ fn emit_selector_start(
         SelectorExpr::Var(name) => {
             let str_id = *string_map
                 .get(name)
-                .ok_or(CompileError::internal("missing interned variable"))?;
+                .ok_or_else(|| CompileError::internal("missing interned variable"))?;
             code.push(schema::Opcode::SelectArg as u8);
             code.extend_from_slice(&str_id.to_le_bytes());
             Ok(())
@@ -464,7 +462,7 @@ fn emit_selector_start(
         } if func.name == "string" && func.options.is_empty() => {
             let str_id = *string_map
                 .get(name)
-                .ok_or(CompileError::internal("missing interned variable"))?;
+                .ok_or_else(|| CompileError::internal("missing interned variable"))?;
             code.push(schema::Opcode::SelectStringArg as u8);
             code.extend_from_slice(&str_id.to_le_bytes());
             Ok(())
@@ -485,9 +483,7 @@ fn emit_local_projection(
 ) -> Result<(), CompileError> {
     let fn_id = *func_map
         .get(&function_catalog_key(func))
-        .ok_or(CompileError::internal(
-            "missing stored selector function entry",
-        ))?;
+        .ok_or_else(|| CompileError::internal("missing stored selector function entry"))?;
     code.push(schema::Opcode::LoadLocal as u8);
     code.extend_from_slice(&slot.to_le_bytes());
     code.push(schema::Opcode::ProjectSelect as u8);
@@ -524,13 +520,13 @@ fn lower_selector(
             let func_key = function_catalog_key(func);
             let fn_id = *func_map
                 .get(&func_key)
-                .ok_or(CompileError::internal("missing function entry"))?;
+                .ok_or_else(|| CompileError::internal("missing function entry"))?;
             let dynamic_options = function_dynamic_options(func);
             emit_operand(operand, string_map, func_map, code)?;
             for (key, value, local, resolved) in dynamic_options.iter().copied() {
                 let key_str_id = *string_map
                     .get(key)
-                    .ok_or(CompileError::internal("missing interned string"))?;
+                    .ok_or_else(|| CompileError::internal("missing interned string"))?;
                 code.push(schema::Opcode::PushConst as u8);
                 code.extend_from_slice(&key_str_id.to_le_bytes());
                 if let Some(slot) = local {
@@ -539,7 +535,7 @@ fn lower_selector(
                 } else {
                     let value_str_id = *string_map
                         .get(resolved.unwrap_or(value))
-                        .ok_or(CompileError::internal("missing interned variable"))?;
+                        .ok_or_else(|| CompileError::internal("missing interned variable"))?;
                     if resolved.is_some() {
                         code.push(schema::Opcode::PushConst as u8);
                         code.extend_from_slice(&value_str_id.to_le_bytes());
@@ -547,9 +543,9 @@ fn lower_selector(
                         code.push(schema::Opcode::LoadOptionArg as u8);
                         code.extend_from_slice(&value_str_id.to_le_bytes());
                         let fallback = format!("{{${value}}}");
-                        let fallback_id = *string_map
-                            .get(&fallback)
-                            .ok_or(CompileError::internal("missing interned option fallback"))?;
+                        let fallback_id = *string_map.get(&fallback).ok_or_else(|| {
+                            CompileError::internal("missing interned option fallback")
+                        })?;
                         code.extend_from_slice(&fallback_id.to_le_bytes());
                     }
                 }
@@ -568,7 +564,7 @@ fn lower_selector(
             code.push(schema::Opcode::PushConst as u8);
             let value_str_id = *string_map
                 .get(value)
-                .ok_or(CompileError::internal("missing interned string"))?;
+                .ok_or_else(|| CompileError::internal("missing interned string"))?;
             code.extend_from_slice(&value_str_id.to_le_bytes());
             Ok(())
         }
@@ -597,7 +593,7 @@ fn emit_operand(
         Operand::Var(var) => {
             let var_str_id = *string_map
                 .get(var)
-                .ok_or(CompileError::internal("missing interned variable"))?;
+                .ok_or_else(|| CompileError::internal("missing interned variable"))?;
             code.push(schema::Opcode::LoadArg as u8);
             code.extend_from_slice(&var_str_id.to_le_bytes());
         }
@@ -608,7 +604,7 @@ fn emit_operand(
         Operand::Literal { value, .. } => {
             let value_str_id = *string_map
                 .get(value)
-                .ok_or(CompileError::internal("missing interned string"))?;
+                .ok_or_else(|| CompileError::internal("missing interned string"))?;
             code.push(schema::Opcode::PushConst as u8);
             code.extend_from_slice(&value_str_id.to_le_bytes());
         }
@@ -631,7 +627,7 @@ fn emit_call(
             .unwrap_or_else(|| render_operand_fallback(&call.operand, &call.func));
         let fallback_id = *string_map
             .get(&fallback)
-            .ok_or(CompileError::internal("missing string fallback"))?;
+            .ok_or_else(|| CompileError::internal("missing string fallback"))?;
         code.push(schema::Opcode::ExprFallback as u8);
         code.extend_from_slice(&fallback_id.to_le_bytes());
         code.push(schema::Opcode::ResolveString as u8);
@@ -640,13 +636,13 @@ fn emit_call(
     let func_key = function_catalog_key(&call.func);
     let fn_id = *func_map
         .get(&func_key)
-        .ok_or(CompileError::internal("missing function entry"))?;
+        .ok_or_else(|| CompileError::internal("missing function entry"))?;
     let dynamic_options = function_dynamic_options(&call.func);
     emit_operand(&call.operand, string_map, func_map, code)?;
     for (key, value, local, resolved) in dynamic_options.iter().copied() {
         let key_str_id = *string_map
             .get(key)
-            .ok_or(CompileError::internal("missing interned string"))?;
+            .ok_or_else(|| CompileError::internal("missing interned string"))?;
         code.push(schema::Opcode::PushConst as u8);
         code.extend_from_slice(&key_str_id.to_le_bytes());
         if let Some(slot) = local {
@@ -655,7 +651,7 @@ fn emit_call(
         } else {
             let value_str_id = *string_map
                 .get(resolved.unwrap_or(value))
-                .ok_or(CompileError::internal("missing interned variable"))?;
+                .ok_or_else(|| CompileError::internal("missing interned variable"))?;
             if resolved.is_some() {
                 code.push(schema::Opcode::PushConst as u8);
                 code.extend_from_slice(&value_str_id.to_le_bytes());
@@ -665,7 +661,7 @@ fn emit_call(
                 let fallback = format!("{{${value}}}");
                 let fallback_id = *string_map
                     .get(&fallback)
-                    .ok_or(CompileError::internal("missing interned option fallback"))?;
+                    .ok_or_else(|| CompileError::internal("missing interned option fallback"))?;
                 code.extend_from_slice(&fallback_id.to_le_bytes());
             }
         }
@@ -678,7 +674,7 @@ fn emit_call(
         .unwrap_or_else(|| render_operand_fallback(&call.operand, &call.func));
     let fb_str_id = *string_map
         .get(&fb)
-        .ok_or(CompileError::internal("missing interned string"))?;
+        .ok_or_else(|| CompileError::internal("missing interned string"))?;
     code.push(schema::Opcode::ExprFallback as u8);
     code.extend_from_slice(&fb_str_id.to_le_bytes());
     code.push(schema::Opcode::CallFunc as u8);

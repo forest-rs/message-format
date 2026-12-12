@@ -866,7 +866,7 @@ fn encode_messages(
             .map_err(|_| CompileError::size_overflow("message entry program counter"))?;
         let name_str_id = *string_map
             .get(&message.id)
-            .ok_or(CompileError::internal("missing interned message id"))?;
+            .ok_or_else(|| CompileError::internal("missing interned message id"))?;
         entries.push(MessageEntry {
             name_str_id,
             entry_pc,
