@@ -72,10 +72,51 @@ pub fn parse_json_resource(
     profiling::function_scope!();
     let root: JsonValue = json_spanned_value::from_str(source)
         .map_err(|err| ResourceJsonError::from_json(source, err))?;
-    match profile {
-        JsonProfile::Flat => parse_flat_value(name, source, root),
-        JsonProfile::Chrome => parse_chrome_value(name, source, root),
+    let entries = root
+        .into_span_object()
+        .map_err(|root| ResourceJsonError::ExpectedObject {
+            detail: String::from("top-level JSON value must be an object"),
+            span: Some(span_from_json_value(source, &root)),
+        })?;
+    if entries.is_empty() {
+        return Err(ResourceJsonError::MissingMessages);
     }
+
+    let mut input = ResourceInput::new(name, profile.source_kind());
+    for (id, value) in entries {
+        let id = id.into_inner();
+        let value = match profile {
+            JsonProfile::Flat => value,
+            JsonProfile::Chrome => chrome_message_entry(source, &id, value)?,
+        };
+        let text = match value.into_span_string() {
+            Ok(text) => text,
+            Err(value) => {
+                let span = Some(span_from_json_value(source, &value));
+                return Err(match profile {
+                    JsonProfile::Flat => ResourceJsonError::ExpectedStringValue {
+                        message_id: id,
+                        span,
+                    },
+                    JsonProfile::Chrome => ResourceJsonError::ExpectedChromeMessageString {
+                        message_id: id,
+                        span,
+                    },
+                });
+            }
+        };
+        let origin = ResourceSpan {
+            byte_start: text.start(),
+            byte_end: text.end(),
+            line: None,
+            column: None,
+        };
+        input
+            .resources
+            .push(MessageResource::new(id, text.into_inner()).origin(origin));
+    }
+    locate_messages(source, &mut input.resources);
+    Ok(input)
 }
 
 /// Parse a flat JSON object like `{ "id": "message" }`.
@@ -100,76 +141,11 @@ pub fn parse_chrome_json_resource(
     parse_json_resource(name, source, JsonProfile::Chrome)
 }
 
-fn parse_flat_value(
-    name: impl Into<String>,
-    source: &str,
-    root: JsonValue,
-) -> Result<ResourceInput, ResourceJsonError> {
-    let entries = root
-        .into_span_object()
-        .map_err(|root| ResourceJsonError::ExpectedObject {
-            detail: String::from("top-level JSON value must be an object"),
-            span: Some(span_from_json_value(source, &root)),
-        })?;
-    if entries.is_empty() {
-        return Err(ResourceJsonError::MissingMessages);
-    }
-
-    let mut input = ResourceInput::new(name, JsonProfile::Flat.source_kind());
-    for (id, value) in entries {
-        let message_id = id.into_inner();
-        let (message, origin) = string_message_entry(source, &message_id, value)?;
-        input = input.resource(MessageResource::new(message_id, message).origin(origin));
-    }
-    Ok(input)
-}
-
-fn parse_chrome_value(
-    name: impl Into<String>,
-    source: &str,
-    root: JsonValue,
-) -> Result<ResourceInput, ResourceJsonError> {
-    let entries = root
-        .into_span_object()
-        .map_err(|root| ResourceJsonError::ExpectedObject {
-            detail: String::from("top-level JSON value must be an object"),
-            span: Some(span_from_json_value(source, &root)),
-        })?;
-    if entries.is_empty() {
-        return Err(ResourceJsonError::MissingMessages);
-    }
-
-    let mut input = ResourceInput::new(name, JsonProfile::Chrome.source_kind());
-    for (id, value) in entries {
-        let message_id = id.into_inner();
-        let (message, origin) = chrome_message_entry(source, &message_id, value)?;
-        input = input.resource(MessageResource::new(message_id, message).origin(origin));
-    }
-    Ok(input)
-}
-
-fn string_message_entry(
-    source: &str,
-    message_id: &str,
-    value: JsonValue,
-) -> Result<(String, ResourceSpan), ResourceJsonError> {
-    let string = value
-        .as_span_string()
-        .ok_or_else(|| ResourceJsonError::ExpectedStringValue {
-            message_id: message_id.to_string(),
-            span: Some(span_from_json_value(source, &value)),
-        })?;
-    Ok((
-        string.get_ref().to_string(),
-        span_to_resource_span(source, string.start(), string.end()),
-    ))
-}
-
 fn chrome_message_entry(
     source: &str,
     message_id: &str,
     value: JsonValue,
-) -> Result<(String, ResourceSpan), ResourceJsonError> {
+) -> Result<JsonValue, ResourceJsonError> {
     let mut object =
         value
             .into_span_object()
@@ -183,55 +159,56 @@ fn chrome_message_entry(
             span: Some(span_to_resource_span(source, object.start(), object.end())),
         });
     };
-    let string =
-        value
-            .as_span_string()
-            .ok_or_else(|| ResourceJsonError::ExpectedChromeMessageString {
-                message_id: message_id.to_string(),
-                span: Some(span_from_json_value(source, &value)),
-            })?;
-    Ok((
-        string.get_ref().to_string(),
-        span_to_resource_span(source, string.start(), string.end()),
-    ))
+    Ok(value)
+}
+
+// Object iteration can follow key order. Sort only the references when
+// necessary so diagnostics and the resource list keep their original order.
+fn locate_messages(source: &str, messages: &mut [MessageResource]) {
+    let count = messages.len();
+    let ordered = messages.is_sorted_by_key(|m| m.origin.as_ref().map(|span| span.byte_start));
+    let spans = messages.iter_mut().filter_map(|m| m.origin.as_mut());
+    if ordered {
+        locate_spans(source, spans);
+    } else {
+        let mut sorted = Vec::with_capacity(count);
+        sorted.extend(spans);
+        sorted.sort_unstable_by_key(|span| span.byte_start);
+        locate_spans(source, sorted);
+    }
+}
+
+// Visit each character at most once, even for a single-line JSON document.
+fn locate_spans<'a>(source: &str, spans: impl IntoIterator<Item = &'a mut ResourceSpan>) {
+    let (mut offset, mut line, mut column) = (0, 1, 1);
+    for span in spans {
+        for ch in source[offset..span.byte_start].chars() {
+            if ch == '\n' {
+                line += 1;
+                column = 1;
+            } else {
+                column += 1;
+            }
+        }
+        span.line = Some(line);
+        span.column = Some(column);
+        offset = span.byte_start;
+    }
 }
 
 fn span_to_resource_span(source: &str, byte_start: usize, byte_end: usize) -> ResourceSpan {
-    let (line, column) = line_and_column(source, byte_start);
-    ResourceSpan {
+    let mut span = ResourceSpan {
         byte_start,
         byte_end,
-        line: Some(line),
-        column: Some(column),
-    }
-}
-
-fn point_to_resource_span(source: &str, byte_offset: usize) -> ResourceSpan {
-    let (line, column) = line_and_column(source, byte_offset);
-    ResourceSpan {
-        byte_start: byte_offset,
-        byte_end: byte_offset,
-        line: Some(line),
-        column: Some(column),
-    }
+        line: None,
+        column: None,
+    };
+    locate_spans(source, [&mut span]);
+    span
 }
 
 fn span_from_json_value(source: &str, value: &JsonValue) -> ResourceSpan {
     span_to_resource_span(source, value.start(), value.end())
-}
-
-fn line_and_column(source: &str, byte_offset: usize) -> (usize, usize) {
-    let prefix = source
-        .get(..byte_offset)
-        .expect("json span start must lie within the source");
-    let line = prefix.bytes().filter(|byte| *byte == b'\n').count() + 1;
-    let column = prefix
-        .rsplit_once('\n')
-        .map_or(prefix, |(_, tail)| tail)
-        .chars()
-        .count()
-        + 1;
-    (line, column)
 }
 
 /// JSON resource parse failure.
@@ -282,7 +259,7 @@ impl ResourceJsonError {
             detail: error.to_string(),
             span: error
                 .offset_within(source)
-                .map(|offset| point_to_resource_span(source, offset)),
+                .map(|offset| span_to_resource_span(source, offset, offset)),
         }
     }
 
@@ -415,6 +392,39 @@ mod tests {
         );
         assert_eq!(origin.line, Some(4));
         assert_eq!(origin.column, Some(16));
+    }
+
+    #[test]
+    fn origins_follow_the_source_even_when_keys_are_out_of_order() {
+        for (profile, source) in [
+            (
+                JsonProfile::Flat,
+                "{\r\n\"z\":\"🙂\", \"a\":\"\\u00e9\",\n\"m\":\"last\"}",
+            ),
+            (
+                JsonProfile::Chrome,
+                "{\r\n\"z\":{\"message\":\"🙂\"}, \"a\":{\"message\":\"\\u00e9\"},\n\"m\":{\"message\":\"last\"}}",
+            ),
+        ] {
+            let input = parse_json_resource("messages.json", source, profile).expect("parse");
+            for entry in &input.resources {
+                let (raw, decoded) = match entry.id.as_str() {
+                    "z" => ("\"🙂\"", "🙂"),
+                    "a" => ("\"\\u00e9\"", "é"),
+                    "m" => ("\"last\"", "last"),
+                    _ => unreachable!(),
+                };
+                assert_eq!(entry.source, decoded);
+                let span = entry.origin.as_ref().expect("message span");
+                assert_eq!(&source[span.byte_start..span.byte_end], raw);
+                let before = &source[..span.byte_start];
+                assert_eq!(span.line, Some(before.split('\n').count()));
+                assert_eq!(
+                    span.column,
+                    Some(before.rsplit('\n').next().unwrap().chars().count() + 1)
+                );
+            }
+        }
     }
 
     #[test]
