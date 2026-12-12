@@ -1657,6 +1657,50 @@ fn compile_str_rejects_invalid_builtin_number_use_grouping_literal() {
 }
 
 #[test]
+fn date_fields_reject_unknown_literals() {
+    let err = compile_str("{|2024-05-01| :date fields=month}").expect_err("unsupported fields");
+    assert!(matches!(
+        err,
+        CompileError::InvalidBuiltinOptionValue { function, option, expected, found, .. }
+            if function == "date" && option == "fields"
+                && expected.contains("month-day") && found == "month"
+    ));
+}
+
+#[test]
+fn date_fields_and_length_must_be_literal() {
+    for (options, value, expected) in [
+        ("fields=$opt length=long", "weekday", "May 1, 2024"),
+        ("fields=weekday length=$opt", "long", "Wed"),
+        ("fields=month-day length=$opt", "bogus", "May 1"),
+    ] {
+        let expr = format!("{{|2024-05-01| :date {options}}}");
+        let local = format!(".local $d = {expr} ") + "{{{$d}}}";
+        for source in [expr, local] {
+            let catalog = Catalog::compile_str(&source).expect("catalog");
+            let locale = "en-US".parse().expect("locale");
+            let host = BuiltinHost::new(&locale).expect("host");
+            let mut formatter = Formatter::new(&catalog, host).expect("formatter");
+            let args = [arg(&catalog, "opt", Value::Str(value.to_string()))];
+            let message = formatter.resolve("main").expect("message");
+            let mut output = String::new();
+            let mut diagnostics = Vec::new();
+            formatter
+                .format_to(message, &args, &mut output, Some(&mut diagnostics))
+                .expect("formatted");
+            assert_eq!(output, expected, "{source}");
+            assert_eq!(
+                diagnostics,
+                vec![crate::runtime::FormatError::Function(
+                    MessageFunctionError::BadOption
+                )],
+                "{source}"
+            );
+        }
+    }
+}
+
+#[test]
 fn compile_str_rejects_invalid_builtin_date_length_literal() {
     let err = compile_str("{|2024-01-01| :date length=full}").expect_err("must fail");
 

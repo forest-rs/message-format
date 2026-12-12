@@ -1024,6 +1024,14 @@ fn builtin_option_literal_domain(
         }
         ("currency", "currencySign") => choices!["accounting", "standard"],
         ("date", "style" | "dateStyle") => choices!["short", "medium", "long", "full"],
+        ("date", "fields") => choices![
+            "weekday",
+            "day-weekday",
+            "month-day",
+            "month-day-weekday",
+            "year-month-day",
+            "year-month-day-weekday",
+        ],
         ("date", "length") => choices!["short", "medium", "long"],
         ("time", "style" | "timeStyle") => choices!["short", "medium", "long", "full"],
         ("time", "precision") => choices!["hour", "minute", "second"],

@@ -16,7 +16,7 @@ use fixed_decimal::{Decimal, Sign, SignedRoundingMode, UnsignedRoundingMode};
 use icu_calendar::{Date, Iso};
 use icu_datetime::fieldsets;
 use icu_datetime::fieldsets::builder::{DateFields, FieldSetBuilder, ZoneStyle};
-use icu_datetime::fieldsets::enums::CompositeFieldSet;
+use icu_datetime::fieldsets::enums::{CompositeFieldSet, DateFieldSet};
 use icu_datetime::input::{DateTime, Time, TimeZone, UtcOffset, ZonedDateTime};
 use icu_datetime::options::{Alignment, Length, SubsecondDigits, TimePrecision, YearStyle};
 use icu_datetime::preferences::HourCycle;
@@ -226,6 +226,7 @@ enum BuiltinOptionKey {
     Era,
     TimeZoneName,
     Length,
+    Fields,
     DateLength,
     Precision,
     TimePrecision,
@@ -481,6 +482,13 @@ impl BuiltinHostCatalogIndex {
 /// include `2024-05-01` and `2024-05-01T14:30:45.123+07:00`. Date-only
 /// input uses midnight. Fractional digits beyond nanoseconds are truncated.
 ///
+/// With `:date`, choose `fields=weekday`, `day-weekday`, `month-day`,
+/// `month-day-weekday`, `year-month-day` (default), or `year-month-day-weekday`.
+/// For example, `{|2024-05-01| :date fields=weekday length=long}` produces
+/// “Wednesday” in English. Length can be `short`, `medium` (default), or `long`.
+/// Both options require literals. A variable reports
+/// [`MessageFunctionError::BadOption`] and only that option is ignored.
+///
 /// An optional `Z` or `±HH:MM` suffix specifies the offset for zone display.
 /// The formatter preserves local clock fields and uses zero offset if omitted.
 /// All three functions validate the entire input, including fields they do
@@ -550,7 +558,7 @@ impl BuiltinHost {
         if matches!(raw_arg, Value::FunctionFallback(_)) {
             return Err(bad_operand());
         }
-        let options = EffectiveOptions::new(entry, opts, catalog, index);
+        let options = EffectiveOptions::new(entry, opts, catalog, index, on_error);
         options.validate_keys()?;
         validate_builtin_option_values(entry.func, &options)?;
 
@@ -610,19 +618,15 @@ impl BuiltinHost {
             )))),
             BuiltinFn::Date => {
                 let mut formatted = String::new();
-                let style = render_date(
+                let presentation = render_date(
                     raw_arg,
                     catalog,
                     &options,
                     locale,
-                    &mut icu_formatters.date,
+                    icu_formatters,
                     &mut formatted,
                 )?;
-                Ok(resolved_datetime(
-                    raw_arg,
-                    formatted,
-                    ResolvedDateTimeOptions::Date(style),
-                ))
+                Ok(resolved_datetime(raw_arg, formatted, presentation))
             }
             BuiltinFn::Time => {
                 let mut formatted = String::new();
@@ -807,7 +811,7 @@ impl Host for BuiltinHost {
         if matches!(raw_arg, Value::FunctionFallback(_)) {
             return Err(into_host_call_error(bad_operand()));
         }
-        let options = EffectiveOptions::new(entry, opts, catalog, index);
+        let options = EffectiveOptions::new(entry, opts, catalog, index, on_error);
         options.validate_keys().map_err(into_host_call_error)?;
         validate_builtin_option_values(entry.func, &options).map_err(into_host_call_error)?;
         match entry.func {
@@ -828,7 +832,7 @@ impl Host for BuiltinHost {
                     catalog,
                     &options,
                     &self.locale,
-                    &mut self.icu_formatters.date,
+                    &mut self.icu_formatters,
                     &mut DirectOutput(sink),
                 )
                 .map_err(into_host_call_error)?;
@@ -911,7 +915,7 @@ impl Host for BuiltinHost {
             let Some(raw_arg) = args.first() else {
                 return Err(into_host_call_error(bad_operand()));
             };
-            let options = EffectiveOptions::new(entry, opts, catalog, index);
+            let options = EffectiveOptions::new(entry, opts, catalog, index, on_error);
             options.validate_keys().map_err(into_host_call_error)?;
             validate_builtin_option_values(entry.func, &options).map_err(into_host_call_error)?;
             let (_, number) =
@@ -2138,6 +2142,7 @@ fn parse_builtin_option_key(value: &str) -> Option<BuiltinOptionKey> {
         "era" => BuiltinOptionKey::Era,
         "timeZoneName" => BuiltinOptionKey::TimeZoneName,
         "length" => BuiltinOptionKey::Length,
+        "fields" => BuiltinOptionKey::Fields,
         "dateLength" => BuiltinOptionKey::DateLength,
         "precision" => BuiltinOptionKey::Precision,
         "timePrecision" => BuiltinOptionKey::TimePrecision,
@@ -2937,6 +2942,7 @@ impl<'a> EffectiveOptions<'a> {
         runtime: FunctionOptions<'a>,
         catalog: &'a Catalog,
         index: &'a BuiltinHostCatalogIndex,
+        on_error: &mut dyn FnMut(MessageFunctionError),
     ) -> Self {
         let base = &index.static_options[entry.options.clone()];
         let option_keys_by_str_id = &index.option_keys_by_str_id;
@@ -2955,6 +2961,17 @@ impl<'a> EffectiveOptions<'a> {
             let Some(runtime_key) = option_keys_by_str_id.get(&key_id) else {
                 continue;
             };
+            // The VM already reports unresolved options. For resolved
+            // variables, ignore just the offending literal-only option.
+            if entry.func == BuiltinFn::Date
+                && matches!(
+                    runtime_key,
+                    BuiltinOptionKey::Fields | BuiltinOptionKey::Length
+                )
+            {
+                on_error(MessageFunctionError::BadOption);
+                continue;
+            }
             values[*runtime_key as usize] = Some(value);
         }
         Self {
@@ -3364,14 +3381,33 @@ fn render_date(
     catalog: &Catalog,
     options: &EffectiveOptions<'_>,
     locale: &Locale,
-    cache: &mut DateFormatterCache,
+    cache: &mut IcuFormatterCache,
     output: &mut impl PresentationOutput,
-) -> Result<Length, FormatError> {
-    let (datetime, _) = parse_datetime_operand(value, catalog)?;
-    let style = resolve_date_style(options, false);
-    let formatter = cached_date_formatter(locale, cache, style)?;
-    output.write(&formatter.format(&datetime.date));
-    Ok(style)
+) -> Result<ResolvedDateTimeOptions, FormatError> {
+    let (datetime, offset) = parse_datetime_operand(value, catalog)?;
+    let length = resolve_date_style(options, false);
+    let fields = match options.get(BuiltinOptionKey::Fields).as_deref() {
+        None | Some("year-month-day") => {
+            let formatter = cached_date_formatter(locale, &mut cache.date, length)?;
+            output.write(&formatter.format(&datetime.date));
+            return Ok(ResolvedDateTimeOptions::Date(length));
+        }
+        Some("weekday") => DateFieldSet::E(fieldsets::E::for_length(length)),
+        Some("day-weekday") => DateFieldSet::DE(fieldsets::DE::for_length(length)),
+        Some("month-day") => DateFieldSet::MD(fieldsets::MD::for_length(length)),
+        Some("month-day-weekday") => DateFieldSet::MDE(fieldsets::MDE::for_length(length)),
+        Some("year-month-day-weekday") => DateFieldSet::YMDE(fieldsets::YMDE::for_length(length)),
+        Some(_) => return Err(bad_option()),
+    };
+    render_datetime_fields(
+        datetime,
+        offset,
+        CompositeFieldSet::Date(fields),
+        None,
+        locale,
+        &mut cache.datetime,
+        output,
+    )
 }
 
 fn cached_date_formatter<'a>(
@@ -3436,20 +3472,9 @@ fn render_datetime(
     let (datetime, offset) = parse_datetime_operand(value, catalog)?;
     if has_datetime_field_options(options) {
         let (field_set, hour_cycle) = resolve_datetime_field_set(options)?;
-        let formatter = cached_datetime_fields_formatter(locale, cache, field_set, hour_cycle)?;
-        let zone = TimeZone::UNKNOWN
-            .with_offset(Some(offset))
-            .at_date_time(datetime);
-        let datetime = ZonedDateTime {
-            date: datetime.date,
-            time: datetime.time,
-            zone,
-        };
-        output.write(&formatter.format(&datetime));
-        Ok(ResolvedDateTimeOptions::Fields {
-            field_set,
-            hour_cycle,
-        })
+        render_datetime_fields(
+            datetime, offset, field_set, hour_cycle, locale, cache, output,
+        )
     } else {
         let date_style = resolve_date_style(options, true);
         let time_precision = resolve_time_precision(options, true);
@@ -3460,6 +3485,31 @@ fn render_datetime(
             time: time_precision.icu(),
         })
     }
+}
+
+fn render_datetime_fields(
+    datetime: DateTime<Iso>,
+    offset: UtcOffset,
+    field_set: CompositeFieldSet,
+    hour_cycle: Option<HourCycle>,
+    locale: &Locale,
+    cache: &mut DateTimeFormatterCache,
+    output: &mut impl PresentationOutput,
+) -> Result<ResolvedDateTimeOptions, FormatError> {
+    let formatter = cached_datetime_fields_formatter(locale, cache, field_set, hour_cycle)?;
+    let zone = TimeZone::UNKNOWN
+        .with_offset(Some(offset))
+        .at_date_time(datetime);
+    let datetime = ZonedDateTime {
+        date: datetime.date,
+        time: datetime.time,
+        zone,
+    };
+    output.write(&formatter.format(&datetime));
+    Ok(ResolvedDateTimeOptions::Fields {
+        field_set,
+        hour_cycle,
+    })
 }
 
 fn cached_datetime_formatter<'a>(
@@ -3987,10 +4037,47 @@ mod tests {
     }
 
     #[test]
+    fn date_fields_select_the_requested_calendar_components() {
+        let mut host = builtin_host(&[
+            "date fields=weekday length=long",
+            "date fields=day-weekday length=long",
+            "date fields=month-day length=long",
+            "date fields=month-day-weekday length=long",
+            "date fields=year-month-day length=long",
+            "date fields=year-month-day-weekday length=long",
+            "date length=long",
+        ]);
+        let input = [Value::Str("2024-05-01".to_string())];
+        let mut dates = Vec::new();
+        for (id, expected) in [
+            (0, "Wednesday"),
+            (1, "1 Wednesday"),
+            (2, "May 1"),
+            (3, "Wednesday, May 1"),
+            (4, "May 1, 2024"),
+            (5, "Wednesday, May 1, 2024"),
+            (6, "May 1, 2024"),
+        ] {
+            let value = host
+                .call(id, &input, FunctionOptions::new(&[]))
+                .expect("date");
+            assert_eq!(plain_text(host.catalog, &value), expected, "id={id}");
+            dates.push(value);
+        }
+        // Revisit the first date after the cache has seen other field sets.
+        let sink = host.structured(&dates[0]);
+        assert_eq!(
+            sink.fields,
+            [("weekday".to_string(), "Wednesday".to_string())]
+        );
+    }
+
+    #[test]
     fn direct_datetime_functions_match_resolved_output() {
         for (function, input) in [
             ("date", "2024-05-01T14:30:00"),
             ("date length=long", "2024-05-01T14:30:00"),
+            ("date fields=month-day-weekday length=short", "2024-05-01"),
             ("time", "2024-05-01T14:30:00"),
             ("time", "2024-05-01"),
             ("datetime", "2024-05-01T14:30:00"),
