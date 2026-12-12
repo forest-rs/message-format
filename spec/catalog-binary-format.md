@@ -4,9 +4,15 @@ Status: pre-release working contract. This layout is documented for precision an
 
 ## Compatibility intent
 
-- Runtime forward-compat: the loader requires `STRS`, `MSGS`, and `CODE`, and ignores unknown chunk tags.
-- Compiler forward-compat: the compiler may emit additional chunks in future versions.
-- Versioning: major-version mismatch is rejected; minor is currently accepted for the same major.
+The loader rejects a different major version. Within the same major version,
+it accepts newer minor versions when it can verify the entire program. It
+checks the bounds and layout of unknown chunks and skips their contents.
+Writers can use those chunks for optional metadata.
+
+Every instruction in `CODE` must be understood by the reader. An unsupported
+opcode causes `CatalogError::UnknownOpcode` at load time, even when the header
+version matches. When deploying catalogs separately, update readers before
+emitting new instructions. The header alone cannot establish compatibility.
 
 ## Header
 

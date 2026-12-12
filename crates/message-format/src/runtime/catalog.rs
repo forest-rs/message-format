@@ -41,6 +41,12 @@ pub struct Catalog {
 
 impl Catalog {
     /// Decode and verify a catalog payload.
+    ///
+    /// This reader accepts version 1 catalogs, including later minor versions
+    /// that use supported instructions. It skips unknown chunks after checking
+    /// their bounds and rejects unknown instructions with
+    /// [`CatalogError::UnknownOpcode`]. A different major version returns
+    /// [`CatalogError::UnsupportedVersion`].
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, CatalogError> {
         #[cfg(feature = "profiling")]
         profiling::function_scope!();
@@ -1117,6 +1123,48 @@ mod tests {
         assert_eq!(catalog.message_pc("hello"), Some(0));
         assert_eq!(catalog.string(0).expect("string 0"), "hello");
         assert_eq!(catalog.literal(0, 5).expect("lit"), "Hello");
+    }
+
+    #[test]
+    fn loads_catalog_written_before_the_shared_encoder() {
+        // Fixed output from 287686b. Do not regenerate with the reader under test.
+        // {"greeting":"Hello {$name}!","price":"Total {$n :number minimumFractionDigits=2}"}
+        let bytes = include_bytes!("testdata/catalog-v1.mfcat");
+        let catalog = Catalog::from_bytes(bytes).expect("version 1.0");
+        let mut formatter = catalog
+            .formatter_for_locale(&"en-US".parse().unwrap())
+            .unwrap();
+        let mut args = crate::MessageArgs::new();
+        args.insert("name", "Ada");
+        args.insert("n", 42_i64);
+        assert_eq!(
+            formatter.format_by_id("greeting", &args).unwrap(),
+            "Hello Ada!"
+        );
+        assert_eq!(
+            formatter.format_by_id("price", &args).unwrap(),
+            "Total 42.00"
+        );
+    }
+
+    #[test]
+    fn newer_minor_versions_still_require_known_instructions() {
+        let message = MessageEntry {
+            name_str_id: 0,
+            entry_pc: 0,
+        };
+        let mut bytes = build_catalog(&["main"], "", &[message], &[Opcode::Halt as u8]);
+        bytes[10..12].copy_from_slice(&1_u16.to_le_bytes());
+        Catalog::from_bytes(&bytes).expect("known instructions");
+        let mut unsupported = build_catalog(&["main"], "", &[message], &[0xff]);
+        unsupported[10..12].copy_from_slice(&1_u16.to_le_bytes());
+        assert_eq!(
+            Catalog::from_bytes(&unsupported).unwrap_err(),
+            CatalogError::UnknownOpcode {
+                pc: 0,
+                opcode: 0xff
+            }
+        );
     }
 
     #[test]
