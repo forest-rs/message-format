@@ -19,7 +19,7 @@ const VERSION_MINOR: u16 = 0;
 const HEADER_LEN: usize = 24;
 const CHUNK_ENTRY_LEN: usize = 16;
 
-const TAG_STRS: [u8; 4] = *b"STRS";
+const TAG_STRL: [u8; 4] = *b"STRL";
 const TAG_LITS: [u8; 4] = *b"LITS";
 const TAG_MSGS: [u8; 4] = *b"MSGS";
 const TAG_CODE: [u8; 4] = *b"CODE";
@@ -63,6 +63,12 @@ impl StringPool {
 }
 
 /// Runtime representation of a loaded and verified catalog.
+///
+/// The `STRL` chunk stores a little-endian `u32` count, a sequence of byte
+/// lengths, then the concatenated UTF-8 text. Lengths of 255 bytes or more
+/// use a `0xff` marker followed by the full little-endian `u32` length.
+/// Loading builds the offset table once. [`Self::string`] borrows a string
+/// by its zero-based ID in constant time.
 #[derive(Debug, Clone)]
 pub struct Catalog {
     bytes: Vec<u8>,
@@ -141,7 +147,7 @@ impl Catalog {
         };
 
         let mut chunks = Vec::with_capacity(chunk_count);
-        let mut strs_range = None;
+        let mut strings_range = None;
         let mut msgs_range = None;
         let mut code_range = None;
         let mut lits_range = None;
@@ -173,7 +179,7 @@ impl Catalog {
                 }
             }
             match tag {
-                TAG_STRS => set_range(&mut strs_range, &range)?,
+                TAG_STRL => set_range(&mut strings_range, &range)?,
                 TAG_MSGS => set_range(&mut msgs_range, &range)?,
                 TAG_CODE => set_range(&mut code_range, &range)?,
                 TAG_LITS => set_range(&mut lits_range, &range)?,
@@ -187,11 +193,11 @@ impl Catalog {
             return Err(CatalogError::ChunkOutOfBounds);
         }
 
-        let strs_range = strs_range.ok_or(CatalogError::MissingChunk("STRS"))?;
+        let strings_range = strings_range.ok_or(CatalogError::MissingChunk("STRL"))?;
         let msgs_range = msgs_range.ok_or(CatalogError::MissingChunk("MSGS"))?;
         let code_range = code_range.ok_or(CatalogError::MissingChunk("CODE"))?;
 
-        let strings = decode_strings(bytes, &strs_range)?;
+        let strings = decode_strings(bytes, &strings_range)?;
 
         let messages = decode_messages(bytes, &msgs_range)?;
         let funcs = if let Some(ref range) = func_range {
@@ -348,46 +354,52 @@ fn decode_strings(bytes: &[u8], range: &Range<usize>) -> Result<StringPool, Cata
     let body = bytes
         .get(range.clone())
         .ok_or(CatalogError::ChunkOutOfBounds)?;
-    if body.len() < 4 {
+    let count = read_u32(body, 0)? as usize;
+    let mut remaining = &body[4..];
+    // Each string needs at least its length byte, even when empty.
+    if count > remaining.len() {
         return Err(CatalogError::ChunkOutOfBounds);
     }
-    let count = read_u32(body, 0)? as usize;
-    let index_len = count.checked_mul(8).ok_or(CatalogError::ChunkOutOfBounds)?;
-    let bytes_start = 4_usize
-        .checked_add(index_len)
-        .ok_or(CatalogError::ChunkOutOfBounds)?;
-
-    let (index, []) = body
-        .get(4..bytes_start)
-        .ok_or(CatalogError::ChunkOutOfBounds)?
-        .as_chunks::<8>()
-    else {
-        return Err(CatalogError::ChunkOutOfBounds)?;
-    };
-    let mut entries = Vec::with_capacity(count);
-    let data = &body[bytes_start..];
+    let mut entries = Vec::new();
+    entries
+        .try_reserve_exact(count)
+        .map_err(|_| CatalogError::ChunkOutOfBounds)?;
+    let mut offset = 0_u32;
+    for _ in 0..count {
+        let &short = remaining
+            .split_off_first()
+            .ok_or(CatalogError::ChunkOutOfBounds)?;
+        let len = if short == u8::MAX {
+            let wide = read_u32(remaining, 0)?;
+            remaining = &remaining[4..];
+            wide
+        } else {
+            u32::from(short)
+        };
+        entries.push((offset, len));
+        offset = offset
+            .checked_add(len)
+            .ok_or(CatalogError::ChunkOutOfBounds)?;
+    }
+    if remaining.len() != offset as usize {
+        return Err(CatalogError::ChunkOutOfBounds);
+    }
+    // One UTF-8 check covers the pool. Every boundary still needs to fall
+    // between code points before a string can be borrowed by ID.
+    let data = str::from_utf8(remaining).map_err(|_| CatalogError::InvalidUtf8)?;
     let mut previous = None;
     let mut strictly_sorted = true;
-    for entry in index {
-        let off = u32::from_le_bytes(entry[0..4].try_into().unwrap());
-        let len = u32::from_le_bytes(entry[4..8].try_into().unwrap());
-        let end = (off as usize)
-            .checked_add(len as usize)
-            .ok_or(CatalogError::ChunkOutOfBounds)?;
+    for &(off, len) in &entries {
         let value = data
-            .get(off as usize..end)
-            .ok_or(CatalogError::ChunkOutOfBounds)?;
-        str::from_utf8(value).map_err(|_| CatalogError::InvalidUtf8)?;
-        // The compiler writes unique strings in order. Other producers can
-        // use arbitrary IDs, including multiple IDs for the same string.
+            .get(off as usize..(off + len) as usize)
+            .ok_or(CatalogError::InvalidUtf8)?;
+        // Other producers may assign arbitrary IDs or repeat a string.
         strictly_sorted = strictly_sorted && previous.is_none_or(|prev| prev < value);
         previous = Some(value);
-        entries.push((off, len));
     }
-
     Ok(StringPool {
         entries,
-        start: range.start + bytes_start,
+        start: range.end - data.len(),
         strictly_sorted,
     })
 }
@@ -1015,18 +1027,19 @@ pub(crate) fn encode_catalog(
             .ok_or("catalog section")
     }
 
-    let string_bytes = strings.iter().try_fold(0_usize, |n, value| {
-        n.checked_add(value.len()).ok_or("catalog section")
+    let strings_len = strings.iter().try_fold(4_u32, |n, value| {
+        let len = size(value.len())?;
+        let prefix = if len < u32::from(u8::MAX) { 1 } else { 5 };
+        n.checked_add(prefix)
+            .and_then(|n| n.checked_add(len))
+            .ok_or("catalog section")
     })?;
-    let strings_len = table_len(strings.len())?
-        .checked_add(size(string_bytes)?)
-        .ok_or("catalog section")?;
     let function_pairs = funcs.iter().try_fold(funcs.len(), |n, entry| {
         n.checked_add(entry.static_options.len())
             .ok_or("catalog section")
     })?;
     let chunks = [
-        (TAG_STRS, strings_len),
+        (TAG_STRL, strings_len),
         (TAG_LITS, size(literals.len())?),
         (TAG_MSGS, table_len(messages.len())?),
         (
@@ -1064,11 +1077,12 @@ pub(crate) fn encode_catalog(
     }
 
     out.extend_from_slice(&size(strings.len())?.to_le_bytes());
-    let mut string_offset = 0_u32;
     for value in strings {
-        let len = size(value.len())?;
-        write_pair(&mut out, string_offset, len);
-        string_offset += len;
+        let short = u8::try_from(value.len()).unwrap_or(u8::MAX);
+        out.push(short);
+        if short == u8::MAX {
+            out.extend_from_slice(&size(value.len())?.to_le_bytes());
+        }
     }
     for value in strings {
         out.extend_from_slice(value.as_bytes());
@@ -1200,8 +1214,8 @@ mod tests {
     }
 
     #[test]
-    fn loads_catalog_written_before_the_shared_encoder() {
-        // Fixed output from 287686b. Do not regenerate with the reader under test.
+    fn loads_fixed_catalog_with_compact_strings() {
+        // Independent wire fixture. Do not regenerate with the reader under test.
         // {"greeting":"Hello {$name}!","price":"Total {$n :number minimumFractionDigits=2}"}
         let bytes = include_bytes!("testdata/catalog-v1.mfcat");
         let catalog = Catalog::from_bytes(bytes).expect("version 1.0");
@@ -1271,7 +1285,7 @@ mod tests {
         );
         bytes[chunk_entry_offset(0)..chunk_entry_offset(0) + 4].copy_from_slice(b"JUNK");
         let err = Catalog::from_bytes(&bytes).expect_err("must fail");
-        assert_eq!(err, CatalogError::MissingChunk("STRS"));
+        assert_eq!(err, CatalogError::MissingChunk("STRL"));
     }
 
     #[test]
@@ -1423,9 +1437,9 @@ mod tests {
             }],
             &code,
         );
-        let strs_off = read_u32(&bytes, chunk_entry_offset(0) + 4).expect("strs offset");
+        let strings_off = read_u32(&bytes, chunk_entry_offset(0) + 4).expect("strings offset");
         bytes[chunk_entry_offset(1) + 4..chunk_entry_offset(1) + 8]
-            .copy_from_slice(&strs_off.to_le_bytes());
+            .copy_from_slice(&strings_off.to_le_bytes());
         let err = Catalog::from_bytes(&bytes).expect_err("must fail");
         assert!(matches!(err, CatalogError::ChunkOutOfBounds));
     }
@@ -1442,7 +1456,7 @@ mod tests {
             }],
             &code,
         );
-        bytes[chunk_entry_offset(1)..chunk_entry_offset(1) + 4].copy_from_slice(b"STRS");
+        bytes[chunk_entry_offset(1)..chunk_entry_offset(1) + 4].copy_from_slice(b"STRL");
         let err = Catalog::from_bytes(&bytes).expect_err("must fail");
         assert!(matches!(err, CatalogError::ChunkOutOfBounds));
     }
@@ -1776,6 +1790,43 @@ mod tests {
     }
 
     #[test]
+    fn string_lengths_count_bytes_and_escape_at_255() {
+        let short = "é".repeat(127);
+        let wide = "x".repeat(255);
+        let long = "y".repeat(65_536);
+        let strings = ["", short.as_str(), wide.as_str(), long.as_str(), "end"];
+        let bytes = build_catalog(&strings, "", &[], &[Opcode::Halt as u8]);
+        let start = read_u32(&bytes, chunk_entry_offset(0) + 4).unwrap() as usize;
+        assert_eq!(
+            &bytes[start..start + 17],
+            &[5, 0, 0, 0, 0, 254, 255, 255, 0, 0, 0, 255, 0, 0, 1, 0, 3]
+        );
+        let catalog = Catalog::from_vec(bytes).unwrap();
+        for (id, expected) in (0..).zip(strings) {
+            assert_eq!(catalog.string(id).unwrap(), expected);
+        }
+    }
+
+    #[test]
+    fn string_lengths_must_cover_the_exact_text_on_utf8_boundaries() {
+        let check = |bytes: &[u8]| decode_strings(bytes, &(0..bytes.len())).unwrap_err();
+        for malformed in [
+            &[2, 0, 0, 0, 0][..],                      // missing length
+            &[1, 0, 0, 0, 255, 0, 1],                  // truncated extended length
+            &[2, 0, 0, 0, 255, 255, 255, 255, 255, 1], // length sum overflows
+            &[1, 0, 0, 0, 2, b'a'],                    // truncated text
+            &[1, 0, 0, 0, 0, b'a'],                    // excess text
+        ] {
+            assert_eq!(check(malformed), CatalogError::ChunkOutOfBounds);
+        }
+        // The complete text is valid but neither half of é is a string.
+        assert_eq!(
+            check(&[2, 0, 0, 0, 1, 1, 0xc3, 0xa9]),
+            CatalogError::InvalidUtf8
+        );
+    }
+
+    #[test]
     fn invalid_utf8_string_table_is_rejected() {
         let code = [Opcode::Halt as u8];
         let mut bytes = build_catalog(
@@ -1787,8 +1838,9 @@ mod tests {
             }],
             &code,
         );
-        let strs_off = read_u32(&bytes, chunk_entry_offset(0) + 4).expect("strs off") as usize;
-        let data_off = strs_off + 4 + 8;
+        let strings_off =
+            read_u32(&bytes, chunk_entry_offset(0) + 4).expect("strings off") as usize;
+        let data_off = strings_off + 4 + 1;
         bytes[data_off] = 0xFF;
         let err = Catalog::from_bytes(&bytes).expect_err("must fail");
         assert!(matches!(err, CatalogError::InvalidUtf8));
