@@ -864,7 +864,8 @@ impl fmt::Display for FormatFieldKind<'_> {
 pub struct FormatField<'a> {
     /// Semantic role, such as [`FormatFieldKind::INTEGER`].
     pub kind: FormatFieldKind<'a>,
-    /// Rendered field value.
+    /// Rendered field text. This can borrow from the complete value during
+    /// the sink callback. Copy only the fields you need to retain.
     pub value: Cow<'a, str>,
 }
 
