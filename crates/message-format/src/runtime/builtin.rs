@@ -10,7 +10,7 @@ use alloc::{
     vec::Vec,
 };
 use core::str::FromStr;
-use core::{fmt, ops::Range};
+use core::{fmt, num::NonZeroU8, ops::Range};
 
 use fixed_decimal::{Decimal, Sign, SignedRoundingMode, UnsignedRoundingMode};
 use icu_calendar::{Date, Iso};
@@ -1490,10 +1490,7 @@ fn resolve_number_format_options(
     // `:integer` ignores fraction formatting, but it must still validate
     // explicitly supplied fraction options to preserve the function's error
     // contract before discarding their resolved values below.
-    validate_digit_range_relationship(
-        minimum_fraction_digits.map(usize::from),
-        maximum_fraction_digits.map(usize::from),
-    )?;
+    validate_digit_range(minimum_fraction_digits, maximum_fraction_digits)?;
     let minimum_integer_digits = parse_digit_option_or_inherited(
         options,
         BuiltinOptionKey::MinimumIntegerDigits,
@@ -1510,10 +1507,7 @@ fn resolve_number_format_options(
         BuiltinOptionKey::MaximumSignificantDigits,
         inherited.maximum_significant_digits,
     )?;
-    validate_digit_range_relationship(
-        minimum_significant_digits.map(usize::from),
-        maximum_significant_digits.map(usize::from),
-    )?;
+    validate_digit_range(minimum_significant_digits, maximum_significant_digits)?;
     let sign_display = match options.get(BuiltinOptionKey::SignDisplay).as_deref() {
         None => inherited.sign_display,
         Some("auto") => NumberSignDisplay::Auto,
@@ -1598,13 +1592,13 @@ fn parse_digit_option_or_inherited(
 fn parse_significant_digit_option_or_inherited(
     options: &EffectiveOptions<'_>,
     key: BuiltinOptionKey,
-    inherited: Option<u8>,
-) -> Result<Option<u8>, FormatError> {
+    inherited: Option<NonZeroU8>,
+) -> Result<Option<NonZeroU8>, FormatError> {
     let Some(value) = options.get(key) else {
         return Ok(inherited);
     };
-    let value = value.parse::<u8>().map_err(|_| bad_option())?;
-    if !(1..=21).contains(&value) {
+    let value = value.parse::<NonZeroU8>().map_err(|_| bad_option())?;
+    if value.get() > 21 {
         return Err(bad_option());
     }
     Ok(Some(value))
@@ -2016,10 +2010,7 @@ fn resolved_plural_category(
     }
     let minimum_fraction_digits = number.format.minimum_fraction_digits;
     let maximum_fraction_digits = number.format.maximum_fraction_digits;
-    validate_digit_range_relationship(
-        minimum_fraction_digits.map(usize::from),
-        maximum_fraction_digits.map(usize::from),
-    )?;
+    validate_digit_range(minimum_fraction_digits, maximum_fraction_digits)?;
     if minimum_fraction_digits.is_none() && maximum_fraction_digits.is_none() {
         return match &number.value {
             NumberValue::Integer(value) => Ok(rules.category_for(*value)),
@@ -2061,7 +2052,7 @@ fn apply_significant_digits(decimal: &mut Decimal, format: NumberFormatOptions) 
     if let Some(maximum) = format.maximum_significant_digits {
         let position = decimal
             .nonzero_magnitude_start()
-            .saturating_sub(i16::from(maximum) - 1);
+            .saturating_sub(i16::from(maximum.get()) - 1);
         decimal.round_with_mode(
             position,
             SignedRoundingMode::Unsigned(UnsignedRoundingMode::HalfExpand),
@@ -2070,7 +2061,7 @@ fn apply_significant_digits(decimal: &mut Decimal, format: NumberFormatOptions) 
     if let Some(minimum) = format.minimum_significant_digits {
         let position = decimal
             .nonzero_magnitude_start()
-            .saturating_sub(i16::from(minimum) - 1);
+            .saturating_sub(i16::from(minimum.get()) - 1);
         decimal.pad_end(position);
     }
 }
@@ -2325,10 +2316,7 @@ fn validate_datetime_field_option_values(
     )
 }
 
-fn validate_digit_range_relationship(
-    min: Option<usize>,
-    max: Option<usize>,
-) -> Result<(), FormatError> {
+fn validate_digit_range<T: Ord>(min: Option<T>, max: Option<T>) -> Result<(), FormatError> {
     if let (Some(min), Some(max)) = (min, max)
         && min > max
     {
@@ -5527,7 +5515,7 @@ mod tests {
     ) -> Result<PluralCategory, FormatError> {
         let minimum = number.format.minimum_fraction_digits;
         let maximum = number.format.maximum_fraction_digits;
-        validate_digit_range_relationship(minimum.map(usize::from), maximum.map(usize::from))?;
+        validate_digit_range(minimum, maximum)?;
         let text = minimum.map_or_else(
             || number.text(),
             |minimum| {
