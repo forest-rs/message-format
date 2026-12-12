@@ -380,7 +380,11 @@ fn lower_select(
     };
 
     // An inherited miss already jumps out of the current selector.
-    let mut needs_exit = !has_children && select.default.is_some();
+    let mut previous = if has_children {
+        None
+    } else {
+        select.default.as_ref().map(|parts| (parts, default_start))
+    };
     for arm in &select.arms {
         case_end += schema::Opcode::CaseStr.bytes();
         let case_offset = case_end - size_of::<i32>();
@@ -394,17 +398,23 @@ fn lower_select(
             }
             continue;
         }
-        if needs_exit {
+        if let Some((parts, start)) = previous {
+            // Siblings use the same selector and inherited fallback. Their
+            // cases can point to the same body without changing key order.
+            if parts == &arm.parts {
+                patch_rel32(code, case_offset, start)?;
+                continue;
+            }
             emit_exit(code, state);
         }
         let start = current_pc(code)?;
         patch_rel32(code, case_offset, start)?;
         lower_parts_inner(&arm.parts, string_map, func_map, literals, code, state)?;
-        needs_exit = true;
+        previous = Some((&arm.parts, start));
     }
 
     if let Some((offset, outer_default)) = deferred {
-        if needs_exit {
+        if previous.is_some() {
             emit_exit(code, state);
         }
         state.default_depth = outer_default;
