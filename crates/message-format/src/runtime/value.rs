@@ -197,7 +197,7 @@ impl Value {
 /// Formatting and [`Self::text`] preserve the original sequence of code points.
 #[derive(Debug, Clone)]
 pub struct ResolvedString {
-    /// Raw resolved text without bidi isolation controls.
+    /// Raw resolved text before applying direction metadata.
     text: ResolvedStringText,
     /// Direction requested by the string function.
     pub(crate) direction: StringDirection,
@@ -285,7 +285,11 @@ impl ResolvedString {
         }
     }
 
-    /// Return the raw resolved text without direction isolation controls.
+    /// Return the resolved text before applying direction metadata.
+    ///
+    /// Isolation controls supplied in the input remain part of the text.
+    /// Controls added by the formatter are emitted separately through
+    /// [`super::FormatSink::bidi_isolation`].
     #[must_use]
     pub fn text(&self) -> &str {
         match &self.text {
