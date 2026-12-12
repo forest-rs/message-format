@@ -630,6 +630,12 @@ fn validate_instruction_operands(
                 return Err(CatalogError::InvalidStringRef { pc: decoded.pc, id });
             }
         }
+        Opcode::JmpIfLocalMiss => {
+            let id = u32::from(read_u16(code, base + 3)?);
+            if id as usize >= string_count {
+                return Err(CatalogError::InvalidStringRef { pc: decoded.pc, id });
+            }
+        }
         Opcode::LoadOptionArg => {
             let arg_id = read_u32(code, base + 1)?;
             let fallback_id = read_u32(code, base + 5)?;
@@ -808,8 +814,15 @@ impl AbstractExecutionVerifier {
 
             let (pops, pushes) = stack_effect(code, decoded);
             match decoded.opcode {
-                Opcode::CheckSelector | Opcode::LoadLocal | Opcode::SelectLocal => {
-                    let slot = read_u32(code, pc as usize + 1)?;
+                Opcode::CheckSelector
+                | Opcode::LoadLocal
+                | Opcode::SelectLocal
+                | Opcode::JmpIfLocalMiss => {
+                    let slot = if decoded.opcode == Opcode::JmpIfLocalMiss {
+                        u32::from(read_u16(code, pc as usize + 1)?)
+                    } else {
+                        read_u32(code, pc as usize + 1)?
+                    };
                     if slot >= state.initialized_locals {
                         return Err(CatalogError::InvalidLocalSlot { pc, slot });
                     }
@@ -862,10 +875,16 @@ impl AbstractExecutionVerifier {
                     state.pc = target;
                     continue;
                 }
-                heap.push(Reverse(AbstractExecutionState {
+                let branch = Reverse(AbstractExecutionState {
                     pc: target,
                     ..state
-                }));
+                });
+                // Consecutive local tests can all miss to the same fallback.
+                // A forward edge often stays at the end of the heap. An
+                // exact match there is already pending regardless of order.
+                if heap.as_slice().last() != Some(&branch) {
+                    heap.push(branch);
+                }
             }
             if decoded.next_pc as usize >= code.len() {
                 return Err(CatalogError::UnterminatedEntry { entry_pc });
@@ -1264,6 +1283,91 @@ mod tests {
                 from_pc: 1,
                 to_pc: 5
             }),
+        );
+    }
+
+    #[test]
+    fn local_miss_checks_the_slot_key_and_target() {
+        let entry = [MessageEntry {
+            name_str_id: 0,
+            entry_pc: 0,
+        }];
+        let check = |code: &[u8]| verify_code(code, &entry, 1, None, 0);
+        let code = TestOps::new()
+            .jmp_if_local_miss_rel(256, 0, 0)
+            .halt()
+            .build();
+        assert_eq!(
+            check(&code[..8]),
+            Err(CatalogError::TruncatedInstruction { pc: 0 })
+        );
+        assert_eq!(
+            check(&code),
+            Err(CatalogError::InvalidLocalSlot { pc: 0, slot: 256 })
+        );
+        let code = TestOps::new()
+            .jmp_if_local_miss_rel(0, 512, 0)
+            .halt()
+            .build();
+        assert_eq!(
+            check(&code),
+            Err(CatalogError::InvalidStringRef { pc: 0, id: 512 })
+        );
+        let code = TestOps::new()
+            .jmp_if_local_miss_rel(0, 0, -1)
+            .halt()
+            .build();
+        assert_eq!(
+            check(&code),
+            Err(CatalogError::BadJump {
+                from_pc: 0,
+                to_pc: 8
+            })
+        );
+    }
+
+    #[test]
+    fn local_miss_verifies_both_successors() {
+        let entry = [MessageEntry {
+            name_str_id: 0,
+            entry_pc: 0,
+        }];
+        for (hit, miss, pc) in [
+            (Opcode::Halt, Opcode::OutVal, 20),
+            (Opcode::OutVal, Opcode::Halt, 19),
+        ] {
+            let mut code = TestOps::new()
+                .load_arg(0)
+                .store_local(0)
+                .jmp_if_local_miss_rel(0, 0, 1)
+                .build();
+            code.extend_from_slice(&[hit as u8, miss as u8]);
+            assert_eq!(
+                verify_code(&code, &entry, 1, None, 0),
+                Err(CatalogError::BadPc { pc })
+            );
+        }
+    }
+
+    #[test]
+    fn pending_paths_with_different_stack_depths_are_distinct() {
+        let code = TestOps::new()
+            .push_const(0)
+            .push_const(0)
+            .jmp_if_false("out")
+            .jmp_if_false("out")
+            .halt()
+            .label("out")
+            .out_val()
+            .halt()
+            .build();
+        let entry = [MessageEntry {
+            name_str_id: 0,
+            entry_pc: 0,
+        }];
+        assert_eq!(
+            verify_code(&code, &entry, 1, None, 0),
+            Err(CatalogError::BadPc { pc: 21 })
         );
     }
 

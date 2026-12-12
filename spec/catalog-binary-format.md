@@ -68,6 +68,27 @@ Current emitted tags:
 - `u32 code_len`
 - `code_len` bytes of VM instructions
 
+#### Branch on a local case miss
+
+`JmpIfLocalMiss` (opcode `0x34`) occupies nine bytes. All operands are little-endian.
+
+| Byte range | Operand |
+| --- | --- |
+| `1..3` | Initialized local slot, `u16` |
+| `3..5` | Case key in `STRS`, `u16` |
+| `5..9` | Signed displacement from the next instruction, `i32` |
+
+The VM compares the stored local using the same rules as `SelectLocal` and
+`CaseStr`. A match falls through. A miss takes the relative jump. Neither
+path changes the value stack or the enclosing selector. The verifier checks
+the string reference, the jump boundary and definite local initialization,
+then follows both paths.
+
+The compiler can use this instruction for a nested single-key match that
+inherits the enclosing fallback. Wider slots or string IDs use the general
+select sequence. Existing catalogs remain readable. Readers that predate
+`0x34` reject it as an unknown opcode.
+
 ### `FUNC` (optional)
 
 - `u32 func_count`

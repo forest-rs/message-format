@@ -1453,6 +1453,18 @@ where
                     )?;
                 }
             }
+            Opcode::JmpIfLocalMiss => {
+                let slot = usize::from(read_u16(code, base + 1)?);
+                let key = u32::from(read_u16(code, base + 3)?);
+                let local = SelectorValue::Local(slot);
+                if !local
+                    .resolve(values, args, locals, catalog)?
+                    .matches(catalog, key)?
+                {
+                    pc = apply_rel_jump(pc, next_pc, read_i32(code, base + 5)?)?;
+                    continue;
+                }
+            }
             Opcode::CaseStr => {
                 let Some(selector) = selector.as_ref() else {
                     return Err(FormatError::Trap(Trap::CaseStringWithoutSelector));
