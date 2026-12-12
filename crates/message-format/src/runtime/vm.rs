@@ -29,7 +29,47 @@ use crate::runtime::{
 #[derive(Debug)]
 pub(crate) struct StoredValue {
     value: StoredValueSource,
-    id: Option<Box<str>>,
+    id: Option<PartId>,
+}
+
+// Both the pool and the append-only value stack live for the whole
+// formatting call. An inherited u:id can point straight to its source.
+#[derive(Debug, Clone, Copy)]
+enum PartId {
+    Catalog(StrId),
+    Stored(usize),
+}
+
+// The only IDs that need scratch space are numeric. Reuse the buffer for
+// different IDs and the rendered text for repeated uses of the same value.
+#[derive(Default)]
+struct PartIdBuffer {
+    index: Option<usize>,
+    text: String,
+}
+
+impl PartIdBuffer {
+    fn resolve<'a>(
+        &'a mut self,
+        id: PartId,
+        catalog: &'a Catalog,
+        values: &'a [StoredValue],
+        args: &'a dyn Args,
+    ) -> Option<&'a str> {
+        let index = match id {
+            PartId::Catalog(key) => return catalog.pool_string_opt(key),
+            PartId::Stored(index) => index,
+        };
+        if self.index != Some(index) {
+            let value = values.get(index)?.value(args)?;
+            let view = ValueView::from_value(value, catalog)?;
+            if let Some(text) = view.display_into(&mut self.text) {
+                return Some(text);
+            }
+            self.index = Some(index);
+        }
+        Some(&self.text)
+    }
 }
 
 #[derive(Debug)]
@@ -51,7 +91,7 @@ fn store_value(values: &mut Vec<StoredValue>, value: Value) -> usize {
     store_value_with_id(values, value, None)
 }
 
-fn store_value_with_id(values: &mut Vec<StoredValue>, value: Value, id: Option<Box<str>>) -> usize {
+fn store_value_with_id(values: &mut Vec<StoredValue>, value: Value, id: Option<PartId>) -> usize {
     let index = values.len();
     values.push(StoredValue {
         value: StoredValueSource::Owned(value),
@@ -729,7 +769,9 @@ pub struct FormattedValue<'a> {
     pub value: Cow<'a, str>,
     /// Resolved locale, when the formatter supplies one.
     pub locale: Option<Cow<'a, str>>,
-    /// User-provided `u:id`, when present.
+    /// User-provided `u:id`, when present. Reannotating a value inherits
+    /// its ID unless the new annotation supplies one. Copy the borrowed ID
+    /// if the sink needs to retain it after the callback.
     pub id: Option<&'a str>,
     /// Resolved direction, when known from an explicit option or locale.
     pub direction: Option<FormatDirection>,
@@ -1202,6 +1244,7 @@ where
     let mut expr_state = ExprState::new(&diagnostics);
     let mut remaining_fuel = fuel;
     let mut direct_call_output = false;
+    let mut rendered_id = PartIdBuffer::default();
 
     loop {
         if let Some(ref mut f) = remaining_fuel {
@@ -1290,7 +1333,7 @@ where
                     &mut diagnostics,
                     &mut expr_state,
                 )?;
-                let id = stored(values, value)?.id.clone();
+                let id = stored(values, value)?.id;
                 stack.push(store_value_with_id(values, resolved, id));
             }
             Opcode::OutLit
@@ -1310,6 +1353,7 @@ where
                         index,
                         values,
                         stack,
+                        &mut rendered_id,
                         catalog,
                         args,
                         &mut diagnostics,
@@ -1433,6 +1477,7 @@ fn handle_output_instruction<H: Host, S>(
     index: &H::CatalogIndex,
     values: &[StoredValue],
     stack: &mut Vec<usize>,
+    rendered_id: &mut PartIdBuffer,
     catalog: &Catalog,
     args: &dyn Args,
     diagnostics: &mut Option<&mut dyn DiagnosticsSink>,
@@ -1470,7 +1515,9 @@ where
                 value
                     .value(args)
                     .ok_or(FormatError::Trap(Trap::InvalidValueIndex))?,
-                value.id.as_deref(),
+                value
+                    .id
+                    .and_then(|id| rendered_id.resolve(id, catalog, values, args)),
                 opcode == Opcode::OutValIsolated,
             );
         }
@@ -1800,49 +1847,41 @@ fn handle_call_opcode<H: Host>(
             .checked_sub(arg_count)
             .and_then(|index| stack.get(index))
             .ok_or(FormatError::StackUnderflow)?;
-        stored(values, *first_arg)?.id.clone()
+        stored(values, *first_arg)?.id
     } else {
         None
     };
-    let (result, id) = if arg_count == 1 {
+    let operands = if arg_count == 1 {
         let arg = stack.pop().ok_or(FormatError::StackUnderflow)?;
-        handle_call_instruction(
-            host,
-            index,
-            opcode,
-            fn_id,
-            core::slice::from_ref(stored_value(values, args, arg)?),
-            call_options,
-            values,
-            args,
-            catalog,
-            diagnostics,
-            expr_state,
-            structured_output,
-            inherited_id.as_deref(),
-            direct_sink,
-        )?
+        core::slice::from_ref(stored_value(values, args, arg)?)
     } else {
         decode_call_args(values, args, stack, arg_count, call_args)?;
-        handle_call_instruction(
-            host,
-            index,
-            opcode,
-            fn_id,
-            call_args,
-            call_options,
-            values,
-            args,
-            catalog,
-            diagnostics,
-            expr_state,
-            structured_output,
-            inherited_id.as_deref(),
-            direct_sink,
-        )?
+        call_args.as_slice()
     };
+    let result = handle_call_instruction(
+        host,
+        index,
+        opcode,
+        fn_id,
+        operands,
+        FunctionOptions::from_stored(call_options, values, args),
+        catalog,
+        diagnostics,
+        expr_state,
+        direct_sink,
+    )?;
     let Some(result) = result else {
         return Ok(true);
+    };
+    let id = if structured_output
+        && opcode == Opcode::CallFunc
+        && !matches!(
+            result,
+            Value::Null | Value::Fallback(_) | Value::FunctionFallback(_)
+        ) {
+        resolved_call_id(fn_id, call_options, catalog, values, args).or(inherited_id)
+    } else {
+        None
     };
     stack.push(store_value_with_id(values, result, id));
     Ok(false)
@@ -1941,17 +1980,12 @@ fn handle_call_instruction<H: Host>(
     opcode: Opcode,
     fn_id: u16,
     call_args: &[Value],
-    call_options: &[(u32, usize)],
-    values: &[StoredValue],
-    args: &dyn Args,
+    call_options: FunctionOptions<'_>,
     catalog: &Catalog,
     diagnostics: &mut Option<&mut dyn DiagnosticsSink>,
     expr_state: &mut ExprState,
-    structured_output: bool,
-    inherited_id: Option<&str>,
     direct_sink: Option<&mut dyn FormatSink>,
-) -> Result<(Option<Value>, Option<Box<str>>), FormatError> {
-    let call_options = FunctionOptions::from_stored(call_options, values, args);
+) -> Result<Option<Value>, FormatError> {
     // If a missing variable was loaded as an operand for this function call,
     // skip the call and use the expression fallback (e.g. `{$varname}`) per
     // TR35 §16.
@@ -1980,12 +2014,12 @@ fn handle_call_instruction<H: Host>(
         }
         if opcode == Opcode::CallSelect {
             expr_state.clear_fallback();
-            Ok((Some(Value::Null), None))
+            Ok(Some(Value::Null))
         } else {
-            Ok((Some(expr_state.take_fallback(catalog)?), None))
+            Ok(Some(expr_state.take_fallback(catalog)?))
         }
     } else {
-        let result = handle_resolved_call(
+        handle_resolved_call(
             host,
             index,
             opcode,
@@ -1996,44 +2030,34 @@ fn handle_call_instruction<H: Host>(
             diagnostics,
             expr_state,
             direct_sink,
-        )?;
-        let id = if opcode == Opcode::CallFunc
-            && structured_output
-            && !matches!(
-                result,
-                Some(Value::Null | Value::Fallback(_) | Value::FunctionFallback(_))
-            ) {
-            resolved_call_id(fn_id, call_options, catalog)
-                .map(String::into_boxed_str)
-                .or_else(|| inherited_id.map(Into::into))
-        } else {
-            None
-        };
-        Ok((result, id))
+        )
     }
 }
 
-fn resolved_call_id(fn_id: u16, options: FunctionOptions<'_>, catalog: &Catalog) -> Option<String> {
-    for index in (0..options.raw_len()).rev() {
-        let (key_id, value) = options.raw_at(index)?;
-        if catalog.pool_string_opt(key_id) == Some("u:id") {
+fn resolved_call_id(
+    fn_id: u16,
+    options: &[(StrId, usize)],
+    catalog: &Catalog,
+    values: &[StoredValue],
+    args: &dyn Args,
+) -> Option<PartId> {
+    for &(key, index) in options.iter().rev() {
+        if catalog.pool_string_opt(key) == Some("u:id") {
+            let value = values.get(index)?.value(args)?;
             if value.is_fallback() {
                 return None;
             }
-            return ValueView::from_value(value, catalog)
-                .map(|value| value.format_display().into_owned());
+            // An invalid external string reference must not replace an inherited ID.
+            ValueView::from_value(value, catalog)?;
+            return Some(PartId::Stored(index));
         }
     }
     catalog
         .func(fn_id)?
         .static_options
         .iter()
-        .find_map(|(key_id, value_id)| {
-            if catalog.pool_string_opt(*key_id) == Some("u:id") {
-                catalog.pool_string_opt(*value_id).map(ToString::to_string)
-            } else {
-                None
-            }
+        .find_map(|&(key, id)| {
+            (catalog.pool_string_opt(key) == Some("u:id")).then_some(PartId::Catalog(id))
         })
 }
 
@@ -2264,18 +2288,36 @@ impl<'a> ValueView<'a> {
         }
     }
 
+    // Return borrowed text when possible. For numbers, replace the contents
+    // of the caller's scratch string and leave its allocation available for reuse.
+    fn display_into(self, text: &mut String) -> Option<&'a str> {
+        use core::fmt::Write;
+        let number: &dyn fmt::Display = match self {
+            Self::Null => return Some(""),
+            Self::Bool(v) => return Some(if v { "true" } else { "false" }),
+            Self::Text(v)
+            | Self::ExactText(v)
+            | Self::Fallback(v)
+            | Self::ResolvedSelect(v)
+            | Self::Formatted(v) => return Some(v),
+            Self::Int(ref v) => v,
+            Self::Float(ref v) => v,
+            Self::Number(v) => match &v.value {
+                NumberValue::Integer(v) => v,
+                NumberValue::Decimal(v) => v,
+                NumberValue::NonFinite(v) => v,
+            },
+        };
+        text.clear();
+        write!(text, "{number}").expect("writing to a string is infallible");
+        None
+    }
+
     fn format_display(self) -> Cow<'a, str> {
-        match self {
-            Self::Null => Cow::Borrowed(""),
-            Self::Bool(v) => Cow::Borrowed(if v { "true" } else { "false" }),
-            Self::Int(v) => Cow::Owned(v.to_string()),
-            Self::Float(v) => Cow::Owned(v.to_string()),
-            Self::Text(v) => Cow::Borrowed(v),
-            Self::ExactText(v) => Cow::Borrowed(v),
-            Self::Fallback(v) => Cow::Borrowed(v),
-            Self::ResolvedSelect(v) => Cow::Borrowed(v),
-            Self::Formatted(v) => Cow::Borrowed(v),
-            Self::Number(v) => Cow::Owned(v.text()),
+        let mut text = String::new();
+        match self.display_into(&mut text) {
+            Some(borrowed) => Cow::Borrowed(borrowed),
+            None => Cow::Owned(text),
         }
     }
 
