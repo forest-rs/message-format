@@ -51,7 +51,7 @@ pub(super) fn lower_raw_match_ir(
             continue;
         };
         let slot = *slot;
-        let func = func.clone();
+        let func = func.take();
         if !func
             .as_ref()
             .is_some_and(|func| func.name == "string" && func.options.is_empty())
