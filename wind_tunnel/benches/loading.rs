@@ -116,5 +116,34 @@ fn bench_mixed_catalog_load(c: &mut Criterion) {
     group.finish();
 }
 
-criterion_group!(benches, bench_catalog_load, bench_mixed_catalog_load);
+fn bench_string_id(c: &mut Criterion) {
+    let mut group = c.benchmark_group("string_id");
+    for count in [10, 1_000, 10_000] {
+        let fixture = CatalogFixture::new(count, "Hello { $name }!");
+        let catalog = Catalog::from_vec(fixture.checked_bytes()).expect("load succeeds");
+        assert_eq!(catalog.string_id("msg_0"), Some(0), "first entry fixture");
+        for (case, key) in [
+            ("first", "msg_0"),
+            ("argument", "name"),
+            ("missing", "unused"),
+        ] {
+            assert_eq!(
+                catalog.string_id(key).is_some(),
+                case != "missing",
+                "expected {case} lookup for {key}"
+            );
+            group.bench_function(BenchmarkId::new(case, count), |b| {
+                b.iter(|| catalog.string_id(black_box(key)));
+            });
+        }
+    }
+    group.finish();
+}
+
+criterion_group!(
+    benches,
+    bench_catalog_load,
+    bench_mixed_catalog_load,
+    bench_string_id
+);
 criterion_main!(benches);
