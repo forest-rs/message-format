@@ -72,3 +72,27 @@ fn currency_requires_a_valid_currency_code() {
     assert_format_err("{42 :currency}", &[], is_bad_operand);
     assert_format_err("{42 :currency currency=EURO}", &[], is_bad_option);
 }
+
+#[test]
+fn currency_reannotation_cannot_change_the_unit() {
+    use message_format::runtime::Value;
+    for source in [
+        ".local $p = {42 :currency currency=USD} {{{$p :currency currency=EUR}}}",
+        ".local $p = {42 :currency currency=USD} {{{$p :currency currency=$code}}}",
+    ] {
+        let out = format_output(source, &[("code", Value::from("EUR"))]);
+        assert_eq!(out.value, "{$p}");
+        assert_eq!(out.errors.len(), 1);
+        assert!(is_bad_option(&out.errors[0]));
+    }
+}
+
+#[test]
+fn currency_reannotation_can_change_display_without_changing_unit() {
+    let out = format_output(
+        ".local $p = {42 :currency currency=USD} {{{$p :currency currency=usd currencyDisplay=never}}}",
+        &[],
+    );
+    assert!(out.errors.is_empty());
+    assert_eq!(out.value, "42.00");
+}
