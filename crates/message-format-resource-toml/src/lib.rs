@@ -6,19 +6,21 @@
 use std::fmt;
 
 use message_format::compiler::{MessageResource, ResourceInput, ResourceSpan, SourceKind};
-use toml::de::DeTable;
+use toml::de::{DeTable, DeValue};
 
 /// Parse one project-owned TOML resource container into a compiler [`ResourceInput`].
 ///
-/// This format is intentionally a resource/container adapter, not MF2 itself.
-/// It supports either inline values:
+/// Each message contains decoded MF2 text. Its origin covers the quoted TOML
+/// value in the original source, including delimiters and escape sequences.
+///
+/// Use inline values
 ///
 /// ```toml
 /// [messages]
 /// "app.title" = "Example App"
 /// ```
 ///
-/// or structured entries:
+/// or structured entries
 ///
 /// ```toml
 /// [messages."cart.items"]
@@ -32,85 +34,56 @@ pub fn parse_resource_toml(
     #[cfg(feature = "profiling")]
     profiling::function_scope!();
     let parsed = DeTable::parse(source).map_err(|err| ResourceTomlError::from_toml(source, err))?;
-    let root = parsed.into_inner();
-    let messages = root
-        .get("messages")
-        .and_then(|value| value.get_ref().as_table())
-        .ok_or(ResourceTomlError::MissingMessages)?;
+    let Some(DeValue::Table(messages)) = parsed
+        .into_inner()
+        .remove("messages")
+        .map(toml::Spanned::into_inner)
+    else {
+        return Err(ResourceTomlError::MissingMessages);
+    };
     if messages.is_empty() {
         return Err(ResourceTomlError::MissingMessages);
     }
 
     let mut input = ResourceInput::new(name, SourceKind::Other(String::from("resource-toml")));
+    input.resources.reserve_exact(messages.len());
     for (id, entry) in messages {
-        let message_id = id.get_ref().to_string();
-        let (value, origin) = message_value_from_entry(source, &message_id, entry)?;
-        input = input.resource(MessageResource::new(message_id, value).origin(origin));
+        let id = id.into_inner().into_owned();
+        let (text, origin) = message_value_from_entry(source, &id, entry)?;
+        input
+            .resources
+            .push(MessageResource::new(id, text).origin(origin));
     }
+    input.locate_origins(source);
     Ok(input)
 }
 
 fn message_value_from_entry(
     source: &str,
     message_id: &str,
-    entry: &toml::Spanned<toml::de::DeValue<'_>>,
+    entry: toml::Spanned<DeValue<'_>>,
 ) -> Result<(String, ResourceSpan), ResourceTomlError> {
-    if let Some(value) = entry.get_ref().as_str() {
-        return Ok((
-            value.to_string(),
-            span_to_resource_span(source, entry.span()),
-        ));
+    let invalid = |detail, range| {
+        ResourceTomlError::invalid_entry(
+            message_id,
+            detail,
+            Some(ResourceSpan::from_source(source, range)),
+        )
+    };
+    let span = entry.span();
+    let mut table = match entry.into_inner() {
+        DeValue::String(text) => return Ok((text.into_owned(), span.into())),
+        DeValue::Table(table) => table,
+        _ => return Err(invalid("entry must be a string or table", span)),
+    };
+    let value = table
+        .remove("value")
+        .ok_or_else(|| invalid("structured entry must define a string `value` field", span))?;
+    let span = value.span();
+    match value.into_inner() {
+        DeValue::String(text) => Ok((text.into_owned(), span.into())),
+        _ => Err(invalid("`value` must be a string", span)),
     }
-
-    let table = entry.get_ref().as_table().ok_or_else(|| {
-        ResourceTomlError::invalid_entry(
-            message_id,
-            "entry must be a string or table",
-            Some(span_to_resource_span(source, entry.span())),
-        )
-    })?;
-    let value = table.get("value").ok_or_else(|| {
-        ResourceTomlError::invalid_entry(
-            message_id,
-            "structured entry must define a string `value` field",
-            Some(span_to_resource_span(source, entry.span())),
-        )
-    })?;
-    let text = value.get_ref().as_str().ok_or_else(|| {
-        ResourceTomlError::invalid_entry(
-            message_id,
-            "`value` must be a string",
-            Some(span_to_resource_span(source, value.span())),
-        )
-    })?;
-    Ok((
-        text.to_string(),
-        span_to_resource_span(source, value.span()),
-    ))
-}
-
-fn span_to_resource_span(source: &str, span: core::ops::Range<usize>) -> ResourceSpan {
-    let (line, column) = line_and_column(source, span.start);
-    ResourceSpan {
-        byte_start: span.start,
-        byte_end: span.end,
-        line: Some(line),
-        column: Some(column),
-    }
-}
-
-fn line_and_column(source: &str, byte_offset: usize) -> (usize, usize) {
-    let prefix = source
-        .get(..byte_offset)
-        .expect("toml span start must lie within the source");
-    let line = prefix.bytes().filter(|byte| *byte == b'\n').count() + 1;
-    let column = prefix
-        .rsplit_once('\n')
-        .map_or(prefix, |(_, tail)| tail)
-        .chars()
-        .count()
-        + 1;
-    (line, column)
 }
 
 /// TOML resource parse failure.
@@ -131,7 +104,9 @@ impl ResourceTomlError {
     fn from_toml(source: &str, error: toml::de::Error) -> Self {
         Self::InvalidToml {
             detail: error.to_string(),
-            span: error.span().map(|span| span_to_resource_span(source, span)),
+            span: error
+                .span()
+                .map(|span| ResourceSpan::from_source(source, span)),
         }
     }
 
@@ -252,6 +227,47 @@ value = "{ $count :number } items"
             &source[structured.byte_start..structured.byte_end],
             "\"{ $count :number } items\""
         );
+    }
+
+    #[test]
+    fn origins_follow_the_encoded_values_in_mixed_tables() {
+        let source = concat!(
+            "[messages]\r\n",
+            "\"z🙂\" = \"\\u00e9\"\r\n",
+            "m = 'second'\r\n",
+            "b = \"third\"\r\n",
+            "d = \"fourth\"\r\n",
+            "[messages.a]\r\n",
+            "value = \"\"\"one\r\ntwo\"\"\"\r\n",
+        );
+        let input = parse_resource_toml("app.toml", source).expect("mixed entries");
+        assert_eq!(input.resources.len(), 5);
+        let find = |id: &str| input.resources.iter().find(|m| m.id == id).unwrap();
+        let inline = find("z🙂");
+        assert_eq!(inline.source, "é");
+        let span = inline.origin.as_ref().unwrap();
+        assert_eq!(&source[span.byte_start..span.byte_end], "\"\\u00e9\"");
+        assert_eq!((span.line, span.column), (Some(2), Some(8)));
+        let span = find("a").origin.as_ref().unwrap();
+        assert_eq!(
+            &source[span.byte_start..span.byte_end],
+            "\"\"\"one\r\ntwo\"\"\""
+        );
+        assert_eq!((span.line, span.column), (Some(7), Some(9)));
+    }
+
+    #[test]
+    fn invalid_structured_entry_points_to_the_field_or_table() {
+        for (entry, token) in [
+            ("{ value = 42 }", "42"),
+            ("{ description = 'missing' }", "{ description = 'missing' }"),
+        ] {
+            let source = format!("[messages]\nitem = {entry}");
+            let error = parse_resource_toml("app.toml", &source).unwrap_err();
+            let span = error.span().expect("error span");
+            assert_eq!(&source[span.byte_start..span.byte_end], token);
+            assert_eq!(span.line, Some(2));
+        }
     }
 
     #[test]
