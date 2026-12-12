@@ -14,7 +14,7 @@ use crate::compiler::semantic::{
 };
 
 use super::frontend::{BuiltinNumericSelectorMode, builtin_numeric_selector_mode};
-use super::interning::{FunctionCatalogKey, call_fallback, function_catalog_key};
+use super::interning::{FunctionCatalogKey, StringPool, call_fallback, function_catalog_key};
 use super::{CompileError, LiteralDeduplication, LiteralStats, function_dynamic_options};
 
 pub(super) struct LiteralPool {
@@ -130,7 +130,7 @@ fn hash_str(builder: &DefaultHashBuilder, value: &str) -> u64 {
 
 pub(super) fn lower_parts(
     parts: &[Part],
-    string_map: &BTreeMap<String, u32>,
+    string_map: &StringPool<'_>,
     func_map: &BTreeMap<FunctionCatalogKey, u16>,
     literals: &mut LiteralPool,
     code: &mut Vec<u8>,
@@ -154,7 +154,7 @@ struct LoweringState<'a> {
 
 fn lower_parts_inner<'a>(
     parts: &'a [Part],
-    string_map: &BTreeMap<String, u32>,
+    string_map: &StringPool<'_>,
     func_map: &BTreeMap<FunctionCatalogKey, u16>,
     literals: &mut LiteralPool,
     code: &mut Vec<u8>,
@@ -259,7 +259,7 @@ fn lower_parts_inner<'a>(
 
 fn emit_value_part(
     part: &Part,
-    string_map: &BTreeMap<String, u32>,
+    string_map: &StringPool<'_>,
     func_map: &BTreeMap<FunctionCatalogKey, u16>,
     literals: &mut LiteralPool,
     code: &mut Vec<u8>,
@@ -300,7 +300,7 @@ fn emit_value_part(
 
 fn emit_markup_options(
     options: &[FunctionOption],
-    string_map: &BTreeMap<String, u32>,
+    string_map: &StringPool<'_>,
     code: &mut Vec<u8>,
 ) -> Result<(), CompileError> {
     for option in options {
@@ -342,7 +342,7 @@ fn emit_markup_options(
 
 fn lower_select<'a>(
     select: &'a SelectExpr,
-    string_map: &BTreeMap<String, u32>,
+    string_map: &StringPool<'_>,
     func_map: &BTreeMap<FunctionCatalogKey, u16>,
     literals: &mut LiteralPool,
     code: &mut Vec<u8>,
@@ -412,7 +412,7 @@ fn lower_select<'a>(
 
 fn emit_selector_start(
     select: &SelectExpr,
-    string_map: &BTreeMap<String, u32>,
+    string_map: &StringPool<'_>,
     func_map: &BTreeMap<FunctionCatalogKey, u16>,
     code: &mut Vec<u8>,
 ) -> Result<(), CompileError> {
@@ -489,7 +489,7 @@ fn emit_local_projection(
 
 fn lower_selector(
     selector: &SelectorExpr,
-    string_map: &BTreeMap<String, u32>,
+    string_map: &StringPool<'_>,
     func_map: &BTreeMap<FunctionCatalogKey, u16>,
     code: &mut Vec<u8>,
 ) -> Result<(), CompileError> {
@@ -580,7 +580,7 @@ fn is_stored_numeric_keyword_projection(select: &SelectExpr) -> bool {
 
 fn emit_operand(
     operand: &Operand,
-    string_map: &BTreeMap<String, u32>,
+    string_map: &StringPool<'_>,
     func_map: &BTreeMap<FunctionCatalogKey, u16>,
     code: &mut Vec<u8>,
 ) -> Result<(), CompileError> {
@@ -610,7 +610,7 @@ fn emit_operand(
 
 fn emit_call(
     call: &CallExpr,
-    string_map: &BTreeMap<String, u32>,
+    string_map: &StringPool<'_>,
     func_map: &BTreeMap<FunctionCatalogKey, u16>,
     code: &mut Vec<u8>,
 ) -> Result<(), CompileError> {

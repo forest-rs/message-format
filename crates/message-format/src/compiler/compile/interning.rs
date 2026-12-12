@@ -1,13 +1,7 @@
 // Copyright 2026 the Message Format Authors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-use alloc::{
-    borrow::Cow,
-    collections::{BTreeMap, BTreeSet},
-    format,
-    string::String,
-    vec::Vec,
-};
+use alloc::{borrow::Cow, collections::BTreeMap, format, string::String, vec::Vec};
 
 use crate::compiler::semantic::{
     CallExpr, FunctionOptionValue, FunctionSpec, Message, Operand, Part, SelectExpr, SelectorExpr,
@@ -15,11 +9,30 @@ use crate::compiler::semantic::{
 
 use super::CompileError;
 
-/// A collected function entry for the FUNC chunk.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct CollectedFunc {
-    pub name: String,
-    pub static_options: Vec<(String, String)>,
+/// Strings borrow from the input messages unless the compiler synthesizes
+/// a fallback. Assign IDs in lexical order after collecting the whole catalog.
+#[derive(Default)]
+pub(super) struct StringPool<'a>(BTreeMap<Cow<'a, str>, u32>);
+
+impl<'a> StringPool<'a> {
+    fn insert(&mut self, text: impl Into<Cow<'a, str>>) {
+        self.0.insert(text.into(), 0);
+    }
+
+    fn assign_ids(&mut self) -> Result<(), CompileError> {
+        for (index, id) in self.0.values_mut().enumerate() {
+            *id = u32::try_from(index).map_err(|_| CompileError::TooManyStrings)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn get(&self, text: &str) -> Option<&u32> {
+        self.0.get(text)
+    }
+
+    pub(super) fn ordered(&self) -> Vec<&str> {
+        self.0.keys().map(AsRef::as_ref).collect()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -40,37 +53,40 @@ enum FunctionCatalogOptionValue {
     Var(String),
 }
 
-pub(super) struct CatalogItems {
-    pub(super) strings: BTreeSet<String>,
-    pub(super) functions: Vec<CollectedFunc>,
+pub(super) struct CatalogItems<'a> {
+    pub(super) strings: StringPool<'a>,
+    pub(super) functions: Vec<&'a FunctionSpec>,
     pub(super) function_ids: BTreeMap<FunctionCatalogKey, u16>,
 }
 
-pub(super) fn collect_catalog_items(messages: &[Message]) -> Result<CatalogItems, CompileError> {
+pub(super) fn collect_catalog_items(
+    messages: &[Message],
+) -> Result<CatalogItems<'_>, CompileError> {
     let mut items = CatalogItems {
-        strings: BTreeSet::new(),
+        strings: StringPool::default(),
         functions: Vec::new(),
         function_ids: BTreeMap::new(),
     };
     for message in messages {
-        items.strings.insert(message.id.clone());
+        items.strings.insert(&message.id);
         items.visit_parts(&message.parts)?;
     }
+    items.strings.assign_ids()?;
     Ok(items)
 }
 
-impl CatalogItems {
-    fn visit_parts(&mut self, parts: &[Part]) -> Result<(), CompileError> {
+impl<'a> CatalogItems<'a> {
+    fn visit_parts(&mut self, parts: &'a [Part]) -> Result<(), CompileError> {
         for part in parts {
             match part {
                 Part::Text(_) | Part::Local(_) | Part::CheckSelector(_) => {}
                 Part::Literal(value) | Part::Var(value) => {
-                    self.strings.insert(value.clone());
+                    self.strings.insert(value);
                 }
                 Part::Bind {
                     fallback, value, ..
                 } => {
-                    self.strings.insert(fallback.clone());
+                    self.strings.insert(fallback);
                     self.visit_parts(core::slice::from_ref(value))?;
                 }
                 Part::Call(call) => self.visit_call(call)?,
@@ -81,7 +97,7 @@ impl CatalogItems {
                 }) => {
                     self.visit_selector(selector)?;
                     for arm in arms {
-                        self.strings.insert(arm.key.clone());
+                        self.strings.insert(&arm.key);
                         self.visit_parts(&arm.parts)?;
                     }
                     self.visit_parts(default)?;
@@ -89,7 +105,7 @@ impl CatalogItems {
                 Part::MarkupOpen { name, options }
                 | Part::MarkupClose { name, options }
                 | Part::MarkupStandalone { name, options } => {
-                    self.strings.insert(name.clone());
+                    self.strings.insert(name);
                     self.visit_options(options);
                 }
             }
@@ -97,10 +113,10 @@ impl CatalogItems {
         Ok(())
     }
 
-    fn visit_selector(&mut self, selector: &SelectorExpr) -> Result<(), CompileError> {
+    fn visit_selector(&mut self, selector: &'a SelectorExpr) -> Result<(), CompileError> {
         match selector {
             SelectorExpr::Var(name) | SelectorExpr::Literal(name) => {
-                self.strings.insert(name.clone());
+                self.strings.insert(name);
             }
             SelectorExpr::Call { operand, func } => {
                 self.visit_operand(operand)?;
@@ -111,17 +127,17 @@ impl CatalogItems {
         Ok(())
     }
 
-    fn visit_call(&mut self, call: &CallExpr) -> Result<(), CompileError> {
+    fn visit_call(&mut self, call: &'a CallExpr) -> Result<(), CompileError> {
         self.visit_operand(&call.operand)?;
         self.visit_function(&call.func)?;
-        self.strings.insert(call_fallback(call).into_owned());
+        self.strings.insert(call_fallback(call));
         Ok(())
     }
 
-    fn visit_operand(&mut self, operand: &Operand) -> Result<(), CompileError> {
+    fn visit_operand(&mut self, operand: &'a Operand) -> Result<(), CompileError> {
         match operand {
             Operand::Var(value) | Operand::Literal { value, .. } => {
-                self.strings.insert(value.clone());
+                self.strings.insert(value);
             }
             Operand::Local(_) => {}
             Operand::Call(call) => self.visit_call(call)?,
@@ -129,8 +145,8 @@ impl CatalogItems {
         Ok(())
     }
 
-    fn visit_function(&mut self, func: &FunctionSpec) -> Result<(), CompileError> {
-        self.strings.insert(func.name.clone());
+    fn visit_function(&mut self, func: &'a FunctionSpec) -> Result<(), CompileError> {
+        self.strings.insert(&func.name);
         self.visit_options(&func.options);
         for option in &func.options {
             if let FunctionOptionValue::Var(var) = &option.value {
@@ -143,25 +159,25 @@ impl CatalogItems {
         Ok(())
     }
 
-    fn visit_options(&mut self, options: &[crate::compiler::semantic::FunctionOption]) {
+    fn visit_options(&mut self, options: &'a [crate::compiler::semantic::FunctionOption]) {
         for option in options {
-            self.strings.insert(option.key.clone());
+            self.strings.insert(&option.key);
             match &option.value {
                 FunctionOptionValue::Literal(value) | FunctionOptionValue::Var(value) => {
-                    self.strings.insert(value.clone());
+                    self.strings.insert(value);
                 }
                 FunctionOptionValue::ResolvedVar { name, value } => {
-                    self.strings.insert(name.clone());
-                    self.strings.insert(value.clone());
+                    self.strings.insert(name);
+                    self.strings.insert(value);
                 }
                 FunctionOptionValue::LocalVar { name, .. } => {
-                    self.strings.insert(name.clone());
+                    self.strings.insert(name);
                 }
             }
         }
     }
 
-    fn register_function(&mut self, func: &FunctionSpec) -> Result<(), CompileError> {
+    fn register_function(&mut self, func: &'a FunctionSpec) -> Result<(), CompileError> {
         let key = function_catalog_key(func);
         if self.function_ids.contains_key(&key) {
             return Ok(());
@@ -169,20 +185,7 @@ impl CatalogItems {
         let id =
             u16::try_from(self.functions.len()).map_err(|_| CompileError::FunctionIdOverflow)?;
         self.function_ids.insert(key, id);
-        let static_options = func
-            .options
-            .iter()
-            .filter_map(|option| match &option.value {
-                FunctionOptionValue::Literal(value) => Some((option.key.clone(), value.clone())),
-                FunctionOptionValue::Var(_)
-                | FunctionOptionValue::ResolvedVar { .. }
-                | FunctionOptionValue::LocalVar { .. } => None,
-            })
-            .collect();
-        self.functions.push(CollectedFunc {
-            name: func.name.clone(),
-            static_options,
-        });
+        self.functions.push(func);
         Ok(())
     }
 }
