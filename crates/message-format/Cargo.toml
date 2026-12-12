@@ -23,40 +23,40 @@ profiling = ["dep:profiling"]
 
 [dependencies]
 # always-on (runtime)
-bitvec = { default-features = false, features = ["alloc"], version = "1.0.1" }
-icu_locale_core = { default-features = false, version = "2.3.0" }
+bitvec = { default-features = false, features = ["alloc"], version = "1.1.1" }
+icu_locale_core = { default-features = false, version = "2.4.0" }
 profiling = { optional = true, workspace = true }
 
 # ICU4X runtime
-fixed_decimal = { default-features = false, version = "0.7.2" }
+fixed_decimal = { default-features = false, version = "0.7.3" }
 icu_calendar = { default-features = false, features = [
     "compiled_data",
-], version = "2.3.0" }
+], version = "2.4.0" }
 icu_datetime = { default-features = false, features = [
     "compiled_data",
-], version = "2.3.0" }
+], version = "2.4.0" }
 icu_decimal = { default-features = false, features = [
     "compiled_data",
-], version = "2.3.0" }
+], version = "2.4.0" }
 icu_experimental = { default-features = false, features = [
     "compiled_data",
-], version = "0.6.0" }
+], version = "0.7.0" }
 icu_locale = { default-features = false, features = [
     "compiled_data",
-], version = "2.3.1" }
+], version = "2.4.0" }
 icu_normalizer = { default-features = false, features = [
     "compiled_data",
-], version = "2.3.0" }
+], version = "2.4.0" }
 icu_plurals = { default-features = false, features = [
     "compiled_data",
-], version = "2.3.0" }
+], version = "2.4.0" }
 writeable = { default-features = false, version = "0.6.4" }
 
 # compile (optional)
 hashbrown = { default-features = false, features = [
     "default-hasher",
     "raw-entry",
-], optional = true, version = "0.17.0" }
+], optional = true, version = "0.17.2" }
 serde = { default-features = false, features = [
     "alloc",
     "derive",
@@ -64,7 +64,7 @@ serde = { default-features = false, features = [
 toml = { default-features = false, features = [
     "parse",
     "serde",
-], optional = true, version = "0.9" }
+], optional = true, version = "1" }
 
 [package.metadata.docs.rs]
 all-features = true
