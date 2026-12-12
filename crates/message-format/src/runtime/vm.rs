@@ -1144,6 +1144,7 @@ impl SelectorValue<'_> {
 }
 
 impl CaseSelector<'_> {
+    #[inline]
     fn matches(&self, catalog: &Catalog, id: StrId) -> Result<bool, FormatError> {
         if self.str_id == Some(id) {
             return Ok(true);
@@ -2798,6 +2799,7 @@ fn format_value_display<'a>(value: &'a Value, catalog: &'a Catalog) -> Cow<'a, s
 
 // MF2 keys are already NFC. Compare unchanged text first, then stream the
 // selector through NFC on a non-ASCII miss. Never rewrite the displayed value.
+#[inline]
 fn string_key_match(value: &str, key: &str) -> CaseMatch {
     if value == key
         || (!value.is_ascii()

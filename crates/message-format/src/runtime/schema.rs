@@ -18,10 +18,7 @@ use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 use core::fmt;
 
-use crate::runtime::{
-    catalog::{read_i32, read_i32_unchecked},
-    error::CatalogError,
-};
+use crate::runtime::{catalog::read_i32, error::CatalogError};
 
 /// Decoded message entry in the `MSGS` chunk.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -114,9 +111,11 @@ pub enum Opcode {
 }
 
 impl Opcode {
+    // Keep opcode conversion and width lookup visible to the checked
+    // decoder. The verifier and VM both use this path for every instruction.
     /// Instruction width in bytes (opcode byte + operands).
     #[must_use]
-    #[inline]
+    #[inline(always)]
     pub fn bytes(self) -> usize {
         match self {
             Self::Halt => 1,
@@ -150,7 +149,7 @@ impl Opcode {
 impl TryFrom<u8> for Opcode {
     type Error = u8;
 
-    #[inline]
+    #[inline(always)]
     fn try_from(value: u8) -> Result<Self, u8> {
         match value {
             0x00 => Ok(Self::Halt),
@@ -242,6 +241,7 @@ pub enum FlowKind {
 }
 
 /// Decode one instruction according to the shared executable schema.
+#[inline(always)]
 pub fn decode(code: &[u8], pc: u32) -> Result<Decoded, CatalogError> {
     let (pc_usize, opcode, next_pc) = decode_opcode_and_next_pc(code, pc)?;
 
@@ -261,7 +261,7 @@ pub fn decode(code: &[u8], pc: u32) -> Result<Decoded, CatalogError> {
     })
 }
 
-#[inline]
+#[inline(always)]
 pub(crate) fn decode_opcode_and_next_pc(
     code: &[u8],
     pc: u32,
@@ -277,62 +277,10 @@ pub(crate) fn decode_opcode_and_next_pc(
     let next_pc = pc
         .checked_add(len_u32)
         .ok_or(CatalogError::TruncatedInstruction { pc })?;
-    if next_pc as usize > code.len() {
+    if !usize::try_from(next_pc).is_ok_and(|next| next <= code.len()) {
         return Err(CatalogError::TruncatedInstruction { pc });
     }
     Ok((pc_usize, opcode, next_pc))
-}
-
-/// Decode one instruction according to the shared executable schema.
-///
-/// # Safety
-/// Assumptions shared with [`decode_opcode_and_next_pc`]:
-/// - `usize::try_from(pc).is_ok()`
-/// - `pc < code.len()`
-/// - valid opcode ([`Opcode::try_from`] returns `Ok`)
-/// - `pc + opcode.bytes()` does not overflow `u32`
-///
-/// Also assumes:
-/// - `pc + opcode.len() < code.len()`
-pub(crate) unsafe fn decode_unchecked(code: &[u8], pc: u32) -> Decoded {
-    let (pc_usize, opcode, next_pc) = unsafe { decode_opcode_and_next_pc_unchecked(code, pc) };
-
-    let rel32 = match opcode {
-        Opcode::Jmp | Opcode::JmpIfFalse | Opcode::CaseDefault => {
-            Some(unsafe { read_i32_unchecked(code, pc_usize + 1) })
-        }
-        Opcode::CaseStr => Some(unsafe { read_i32_unchecked(code, pc_usize + 5) }),
-        _ => None,
-    };
-
-    Decoded {
-        opcode,
-        pc,
-        next_pc,
-        rel32,
-    }
-}
-
-/// Unchecked version of [`decode_opcode_and_next_pc`].
-///
-/// # Safety
-/// Assumes:
-/// - `usize::try_from(pc).is_ok()`
-/// - `pc < code.len()`
-/// - valid opcode ([`Opcode::try_from`] returns `Ok`)
-/// - `pc + opcode.bytes()` does not overflow `u32`
-pub(crate) unsafe fn decode_opcode_and_next_pc_unchecked(
-    code: &[u8],
-    pc: u32,
-) -> (usize, Opcode, u32) {
-    let pc_usize = pc as usize;
-    let raw = *unsafe { code.get_unchecked(pc_usize) };
-    let opcode = unsafe { Opcode::try_from(raw).unwrap_unchecked() };
-    let len = opcode.bytes();
-    #[expect(clippy::cast_possible_truncation, reason = "unchecked")]
-    let len_u32 = len as u32;
-    let next_pc = pc + len_u32;
-    (pc_usize, opcode, next_pc)
 }
 
 /// Fluent bytecode builder for tests.
