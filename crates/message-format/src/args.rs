@@ -99,14 +99,26 @@ impl MessageArgs {
         self.values.as_slice()
     }
 
-    pub(crate) fn resolve<'a>(&self, catalog: &'a runtime::Catalog) -> runtime::MessageArgs<'a> {
-        let mut resolved = runtime::MessageArgs::with_capacity(catalog, self.values.len());
+    pub(crate) fn resolve<'a>(&'a self, catalog: &runtime::Catalog) -> impl runtime::Args + 'a {
+        let mut resolved = Vec::with_capacity(self.values.len());
         for (name, value) in &self.values {
             if let Some(id) = catalog.string_id(name) {
-                resolved.insert_id(id, value.clone());
+                resolved.push((id, value));
             }
         }
-        resolved
+        BoundArgs(resolved)
+    }
+}
+
+// Resolve names once per message. Repeated placeholders compare catalog IDs
+// and borrow the original values, including owned strings and decimals.
+struct BoundArgs<'a>(Vec<(runtime::StrId, &'a runtime::Value)>);
+
+impl runtime::Args for BoundArgs<'_> {
+    fn get_ref(&self, key: runtime::StrId) -> Option<&runtime::Value> {
+        self.0
+            .iter()
+            .find_map(|(id, value)| (*id == key).then_some(*value))
     }
 }
 
@@ -116,6 +128,23 @@ mod tests {
 
     use super::MessageArgs;
     use crate::runtime;
+
+    #[cfg(feature = "compile")]
+    #[test]
+    fn binding_borrows_the_current_value() {
+        use crate::runtime::Args;
+
+        let catalog = runtime::Catalog::compile_str("{$name} {$name}").unwrap();
+        let mut args = MessageArgs::new();
+        args.insert("name", "Ada");
+        args.insert("name", "Grace");
+        let bound = args.resolve(&catalog);
+        let name = catalog.string_id("name").unwrap();
+        assert!(core::ptr::eq(
+            bound.get_ref(name).unwrap(),
+            &args.as_slice()[0].1
+        ));
+    }
 
     #[test]
     fn insert_replaces_existing_named_value() {
