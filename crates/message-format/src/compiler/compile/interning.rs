@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 use alloc::{
+    borrow::Cow,
     collections::{BTreeMap, BTreeSet},
     format,
     string::String,
@@ -113,11 +114,7 @@ impl CatalogItems {
     fn visit_call(&mut self, call: &CallExpr) -> Result<(), CompileError> {
         self.visit_operand(&call.operand)?;
         self.visit_function(&call.func)?;
-        self.strings.insert(
-            call.fallback
-                .clone()
-                .unwrap_or_else(|| render_call_fallback(&call.operand, &call.func)),
-        );
+        self.strings.insert(call_fallback(call).into_owned());
         Ok(())
     }
 
@@ -194,17 +191,18 @@ fn is_optionless_string(func: &FunctionSpec) -> bool {
     func.name == "string" && func.options.is_empty()
 }
 
-fn render_call_fallback(operand: &Operand, func: &FunctionSpec) -> String {
-    match operand {
+/// Interning and emission must use exactly the same fallback spelling.
+pub(super) fn call_fallback(call: &CallExpr) -> Cow<'_, str> {
+    if let Some(text) = &call.fallback {
+        return Cow::Borrowed(text);
+    }
+    Cow::Owned(match &call.operand {
         Operand::Var(var) => format!("{{${var}}}"),
         Operand::Local(slot) => format!("{{<local:{slot}>}}"),
-        Operand::Literal { value, .. } if value.is_empty() => format!("{{:{}}}", func.name),
+        Operand::Literal { value, .. } if value.is_empty() => format!("{{:{}}}", call.func.name),
         Operand::Literal { value, .. } => format!("{{|{}|}}", escape_fallback_literal(value)),
-        Operand::Call(call) => call
-            .fallback
-            .clone()
-            .unwrap_or_else(|| render_call_fallback(&call.operand, &call.func)),
-    }
+        Operand::Call(inner) => return call_fallback(inner),
+    })
 }
 
 pub(crate) fn function_catalog_key(func: &FunctionSpec) -> FunctionCatalogKey {
@@ -232,7 +230,7 @@ pub(crate) fn function_catalog_key(func: &FunctionSpec) -> FunctionCatalogKey {
     }
 }
 
-pub(super) fn escape_fallback_literal(value: &str) -> String {
+fn escape_fallback_literal(value: &str) -> String {
     value.replace('\\', "\\\\").replace('|', "\\|")
 }
 
