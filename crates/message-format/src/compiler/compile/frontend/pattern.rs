@@ -43,7 +43,7 @@ pub(super) fn lower_pattern_node_to_parts(
     let (line, _) = ctx.location(source, 0);
     validate_balanced_braces(pattern_source, line)?;
 
-    let mut parts = Vec::new();
+    let mut parts = Vec::with_capacity(pattern.segments.len());
     for segment in &pattern.segments {
         match segment {
             crate::compiler::syntax::ast::PatternSegmentNode::Text { value, .. } => {
