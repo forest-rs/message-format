@@ -1075,12 +1075,6 @@ enum SelectorValue<'a> {
     Stored(usize),
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum CaseMatch {
-    No,
-    Exact,
-}
-
 enum ExprStatePendingErrors {
     /// Record the minimum amount of information required
     Minimal {
@@ -1156,12 +1150,11 @@ impl CaseSelector<'_> {
         let key = catalog
             .string(id)
             .map_err(|_| FormatError::Trap(Trap::InvalidCaseStringId))?;
-        let matched = match self.view {
-            Some(view) if self.match_as_string => view.string_case_match(key),
-            Some(view) => view.case_match(key),
-            None => CaseMatch::No,
-        };
-        Ok(matched == CaseMatch::Exact)
+        Ok(match self.view {
+            Some(view) if self.match_as_string => view.matches_string_case(key),
+            Some(view) => view.matches_case(key),
+            None => false,
+        })
     }
 }
 
@@ -2416,77 +2409,30 @@ impl<'a> ValueView<'a> {
         }
     }
 
-    #[cfg(test)]
     fn matches_case(self, case: &str) -> bool {
-        self.case_match(case) != CaseMatch::No
-    }
-
-    fn case_match(self, case: &str) -> CaseMatch {
         match self {
-            Self::Null => CaseMatch::No,
-            Self::Bool(v) => {
-                if (if v { "true" } else { "false" }) == case {
-                    CaseMatch::Exact
-                } else {
-                    CaseMatch::No
-                }
-            }
-            Self::Int(v) => {
-                if int_matches_case(v, case) {
-                    CaseMatch::Exact
-                } else {
-                    CaseMatch::No
-                }
-            }
-            Self::Float(v) => {
-                if string_value_matches_case(&v.to_string(), case) {
-                    CaseMatch::Exact
-                } else {
-                    CaseMatch::No
-                }
-            }
-            Self::Text(v) => {
-                if string_value_matches_case(v, case) {
-                    CaseMatch::Exact
-                } else {
-                    CaseMatch::No
-                }
-            }
-            Self::ExactText(v) => string_key_match(v, case),
-            Self::Fallback(_) => CaseMatch::No,
-            Self::ResolvedSelect(v) => {
-                if v == case {
-                    CaseMatch::Exact
-                } else {
-                    CaseMatch::No
-                }
-            }
-            Self::Formatted(_) => CaseMatch::No,
-            Self::Number(v) => match v.selection {
-                NumberSelection::Invalid => CaseMatch::No,
-                NumberSelection::Plural
-                | NumberSelection::Ordinal
-                | NumberSelection::Exact
-                | NumberSelection::None => resolved_number_matches_case(v, case),
+            Self::Null | Self::Fallback(_) | Self::Formatted(_) => false,
+            Self::Bool(value) => (if value { "true" } else { "false" }) == case,
+            Self::Int(value) => int_matches_case(value, case),
+            Self::Float(value) => string_value_matches_case(&value.to_string(), case),
+            Self::Text(value) => string_value_matches_case(value, case),
+            Self::ExactText(value) => string_key_match(value, case),
+            Self::ResolvedSelect(value) => value == case,
+            Self::Number(number) if number.selection == NumberSelection::Invalid => false,
+            Self::Number(number) => match &number.value {
+                NumberValue::Decimal(value) => decimal_matches_canonical_case(value.as_ref(), case),
+                _ => resolved_number_text_matches_case(number, case),
             },
         }
     }
 
-    fn string_case_match(self, case: &str) -> CaseMatch {
-        let matches = match self {
-            Self::Null | Self::Fallback(_) => false,
-            Self::Bool(value) => (if value { "true" } else { "false" }) == case,
-            Self::Int(value) => int_matches_case(value, case),
-            Self::Float(value) => value.to_string() == case,
-            Self::Text(value) | Self::ExactText(value) => return string_key_match(value, case),
-            Self::ResolvedSelect(value) => value == case,
+    fn matches_string_case(self, case: &str) -> bool {
+        match self {
+            Self::Float(value) => display_matches_case(&value, case),
+            Self::Text(value) => string_key_match(value, case),
             Self::Formatted(value) => value == case,
             Self::Number(value) => resolved_number_text_matches_case(value, case),
-        };
-        if matches {
-            CaseMatch::Exact
-        } else {
-            CaseMatch::No
+            _ => self.matches_case(case),
         }
     }
 
@@ -2531,19 +2477,6 @@ fn emit_fallback<S: FormatSink + ?Sized>(sink: &mut S, rendered: &str) {
         .and_then(|value| value.strip_suffix('}'))
         .unwrap_or(rendered);
     sink.fallback(source, rendered);
-}
-
-fn resolved_number_matches_case(number: &ResolvedNumber, case: &str) -> CaseMatch {
-    let matches = match &number.value {
-        NumberValue::Integer(value) => int_matches_case(*value, case),
-        NumberValue::Decimal(value) => decimal_matches_canonical_case(value.as_ref(), case),
-        NumberValue::NonFinite(value) => display_matches_case(value, case),
-    };
-    if matches {
-        CaseMatch::Exact
-    } else {
-        CaseMatch::No
-    }
 }
 
 fn resolved_number_text_matches_case(number: &ResolvedNumber, case: &str) -> bool {
@@ -2816,17 +2749,12 @@ fn format_value_display<'a>(value: &'a Value, catalog: &'a Catalog) -> Cow<'a, s
 // MF2 keys are already NFC. Compare unchanged text first, then stream the
 // selector through NFC on a non-ASCII miss. Never rewrite the displayed value.
 #[inline]
-fn string_key_match(value: &str, key: &str) -> CaseMatch {
-    if value == key
+fn string_key_match(value: &str, key: &str) -> bool {
+    value == key
         || (!value.is_ascii()
             && ComposingNormalizer::new_nfc()
                 .normalize_iter(value.chars())
                 .eq(key.chars()))
-    {
-        CaseMatch::Exact
-    } else {
-        CaseMatch::No
-    }
 }
 
 fn string_value_matches_case(value: &str, case: &str) -> bool {
