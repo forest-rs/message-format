@@ -51,7 +51,7 @@ pub(super) fn lower_raw_match_ir(
         }
         *selector = SelectorExpr::CheckedLocal { slot, func };
     }
-    let mut dispatch = build_nested_match_ir(&selectors, &mut arms, 0, None, &mut match_source)?;
+    let mut dispatch = build_nested_match_ir(&selectors, &mut arms, 0, &mut match_source)?;
     if checks.is_empty() {
         return Ok(dispatch);
     }

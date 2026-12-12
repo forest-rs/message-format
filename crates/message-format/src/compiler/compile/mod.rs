@@ -941,7 +941,9 @@ fn collect_builtin_part_errors(parts: &[Part], message: &Message, errors: &mut V
                 for arm in arms {
                     collect_builtin_part_errors(&arm.parts, message, errors);
                 }
-                collect_builtin_part_errors(default, message, errors);
+                if let Some(default) = default {
+                    collect_builtin_part_errors(default, message, errors);
+                }
             }
             Part::MarkupOpen { .. }
             | Part::MarkupClose { .. }
@@ -1141,7 +1143,9 @@ fn collect_manifest_part_errors(
                 for arm in arms {
                     collect_manifest_part_errors(&arm.parts, uses, manifest, message, errors);
                 }
-                collect_manifest_part_errors(default, uses, manifest, message, errors);
+                if let Some(default) = default {
+                    collect_manifest_part_errors(default, uses, manifest, message, errors);
+                }
             }
             Part::Text(_)
             | Part::Literal(_)

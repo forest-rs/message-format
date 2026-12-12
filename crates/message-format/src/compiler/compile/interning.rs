@@ -137,7 +137,9 @@ impl<'a> CatalogItems<'a> {
                         self.strings.insert(&arm.key);
                         self.visit_parts(&arm.parts)?;
                     }
-                    self.visit_parts(default)?;
+                    if let Some(default) = default {
+                        self.visit_parts(default)?;
+                    }
                 }
                 Part::MarkupOpen { name, options }
                 | Part::MarkupClose { name, options }
