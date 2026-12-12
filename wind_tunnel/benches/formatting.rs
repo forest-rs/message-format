@@ -1628,13 +1628,15 @@ fn bench_runtime_compiled_declarations(c: &mut Criterion) {
         });
     }
 
-    for (label, operand, rendered) in [
-        ("number", "21", "21"),
-        ("grouped_integer", "12345", "12,345"),
-        ("grouped_decimal", "12345.67", "12,345.67"),
+    for (label, expression, rendered) in [
+        ("number", "21 :number", "21"),
+        ("grouped_integer", "12345 :number", "12,345"),
+        ("grouped_decimal", "12345.67 :number", "12,345.67"),
+        ("percent", "0.5 :percent", "50%"),
+        ("currency", "12345 :currency currency=USD", "$12,345.00"),
     ] {
-        let source = ".local $n = {VALUE :number u:id=item} {{a={$n} b={$n} c={$n}}}"
-            .replace("VALUE", operand);
+        let source =
+            ".local $n = {EXPR u:id=item} {{a={$n} b={$n} c={$n}}}".replace("EXPR", expression);
         let catalog = compile_catalog(&source);
         let host = BuiltinHost::new(&locale("en-US")).expect("host");
         let mut formatter = Formatter::new(&catalog, host).expect("formatter");
