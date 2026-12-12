@@ -545,6 +545,17 @@ impl BuiltinHost {
         })
     }
 
+    fn write_integer(&mut self, value: i64, sink: &mut dyn FormatSink) -> Result<(), FormatError> {
+        let formatter = cached_decimal_formatter(
+            &self.locale,
+            &mut self.icu_formatters,
+            NumberGrouping::Auto,
+            None,
+        )?;
+        DirectOutput(sink).write(&formatter.format(&Decimal::from(value)));
+        Ok(())
+    }
+
     fn apply(
         catalog: &Catalog,
         index: &BuiltinHostCatalogIndex,
@@ -782,15 +793,8 @@ impl Host for BuiltinHost {
             && entry.options.iter().all(Option::is_none)
             && let Some(Value::Int(amount)) = args.first()
         {
-            let decimal = Decimal::from(*amount);
-            let formatter = cached_decimal_formatter(
-                &self.locale,
-                &mut self.icu_formatters,
-                NumberGrouping::Auto,
-                None,
-            )
-            .map_err(into_host_call_error)?;
-            DirectOutput(sink).write(&formatter.format(&decimal));
+            self.write_integer(*amount, sink)
+                .map_err(into_host_call_error)?;
             return Ok(None);
         }
         if entry.func == BuiltinFn::Percent
@@ -1154,13 +1158,14 @@ impl Host for BuiltinHost {
             sink.expression(value.text());
             return true;
         }
+        if let Value::Int(value) = value {
+            return self.write_integer(*value, sink).is_ok();
+        }
         if let Value::Number(number) = value
             && number.format == NumberFormatOptions::DEFAULT
-            && let NumberValue::Integer(value) = &number.value
+            && let NumberValue::Integer(value) = number.value
         {
-            let rendered = format_i64(*value);
-            sink.expression(rendered.as_str());
-            return true;
+            return self.write_integer(value, sink).is_ok();
         }
         let Some(formatted) = self.format_default(catalog, index, value) else {
             return false;

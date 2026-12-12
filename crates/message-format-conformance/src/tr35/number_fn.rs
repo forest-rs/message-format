@@ -14,6 +14,20 @@ fn number_formats_integer() {
     assert_format("{ $x :number }", &[("x", Value::Int(42))], "42");
 }
 
+#[test]
+fn stored_integer_uses_the_same_locale_as_direct_output() {
+    for source in [
+        "{$x}",
+        "{$x :number}",
+        ".input {$x :number} {{{$x}}}",
+        ".input {$x :integer} {{{$x}}}",
+    ] {
+        let args = [("x", Value::Int(12345))];
+        assert_format_locale(source, &args, "en-US", "12,345");
+        assert_format_locale(source, &args, "fr-FR", "12\u{202f}345");
+    }
+}
+
 /// TR35 §14 — :number formats float operands.
 #[test]
 fn number_formats_float() {
