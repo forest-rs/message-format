@@ -11,25 +11,8 @@ use core::hint::black_box;
 use criterion::{BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
 use message_format::compiler::compile_str;
 
-fn build_simple_catalog(message_count: usize) -> String {
-    let mut source = String::new();
-    for index in 0..message_count {
-        source.push_str("msg_");
-        source.push_str(&index.to_string());
-        source.push_str(" = Hello { $name }!\n");
-    }
-    source
-}
-
-fn build_function_catalog(message_count: usize) -> String {
-    let mut source = String::new();
-    for index in 0..message_count {
-        source.push_str("price_");
-        source.push_str(&index.to_string());
-        source.push_str(" = Total: { $amount :number minimumFractionDigits=2 }\n");
-    }
-    source
-}
+mod catalog_fixture;
+use catalog_fixture::{CASES, CatalogFixture};
 
 fn build_raw_match_source(variant_count: usize) -> String {
     let mut source = String::from(".input {$count :number}\n.match $count\n");
@@ -60,39 +43,20 @@ fn build_raw_message_declarations_source(local_count: usize) -> String {
 }
 
 fn bench_catalog_compile(c: &mut Criterion) {
-    let mut group = c.benchmark_group("compile/catalog_simple");
-    for message_count in [10_usize, 100, 1_000, 10_000] {
-        let source = build_simple_catalog(message_count);
-        group.throughput(Throughput::Elements(
-            u64::try_from(message_count).expect("message count fits in u64"),
-        ));
-        group.bench_with_input(
-            BenchmarkId::from_parameter(message_count),
-            &source,
-            |b, source| {
-                b.iter(|| compile_str(black_box(source)).expect("compile succeeds"));
-            },
-        );
+    for (name, source) in CASES {
+        let mut group = c.benchmark_group(format!("compile/{name}"));
+        for message_count in [10_usize, 100, 1_000, 10_000] {
+            let fixture = CatalogFixture::new(message_count, source);
+            fixture.checked_bytes();
+            group.throughput(Throughput::Elements(
+                u64::try_from(message_count).expect("message count fits in u64"),
+            ));
+            group.bench_function(BenchmarkId::from_parameter(message_count), |b| {
+                b.iter(|| black_box(&fixture).compile());
+            });
+        }
+        group.finish();
     }
-    group.finish();
-}
-
-fn bench_function_catalog_compile(c: &mut Criterion) {
-    let mut group = c.benchmark_group("compile/catalog_functions");
-    for message_count in [10_usize, 100, 1_000, 10_000] {
-        let source = build_function_catalog(message_count);
-        group.throughput(Throughput::Elements(
-            u64::try_from(message_count).expect("message count fits in u64"),
-        ));
-        group.bench_with_input(
-            BenchmarkId::from_parameter(message_count),
-            &source,
-            |b, source| {
-                b.iter(|| compile_str(black_box(source)).expect("compile succeeds"));
-            },
-        );
-    }
-    group.finish();
 }
 
 fn bench_raw_match_compile(c: &mut Criterion) {
@@ -134,7 +98,6 @@ fn bench_raw_message_declarations_compile(c: &mut Criterion) {
 criterion_group!(
     benches,
     bench_catalog_compile,
-    bench_function_catalog_compile,
     bench_raw_match_compile,
     bench_raw_message_declarations_compile
 );
