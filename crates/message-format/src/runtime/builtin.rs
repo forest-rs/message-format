@@ -13,7 +13,7 @@ use core::str::FromStr;
 use core::{array, fmt};
 
 use fixed_decimal::{Decimal, Sign, SignedRoundingMode, UnsignedRoundingMode};
-use icu_calendar::Date;
+use icu_calendar::{Date, Iso};
 use icu_datetime::fieldsets;
 use icu_datetime::fieldsets::builder::{DateFields, FieldSetBuilder, ZoneStyle};
 use icu_datetime::fieldsets::enums::CompositeFieldSet;
@@ -496,6 +496,19 @@ impl BuiltinHostCatalogIndex {
 /// code produces [`MessageFunctionError::BadOption`] and expression fallback.
 /// Codes are case-insensitive. Convert the amount before passing it to
 /// the formatter if a different currency is required.
+///
+/// # Date and time operands
+///
+/// `:date`, `:time` and `:datetime` accept `YYYY-MM-DD` or a date followed by
+/// `T` and `HH:MM`, with optional seconds and a fractional second. Examples
+/// include `2024-05-01` and `2024-05-01T14:30:45.123+07:00`. Date-only
+/// input uses midnight. Fractional digits beyond nanoseconds are truncated.
+///
+/// An optional `Z` or `±HH:MM` suffix specifies the offset for zone display.
+/// The formatter preserves local clock fields and uses zero offset if omitted.
+/// All three functions validate the entire input, including fields they do
+/// not display. Malformed operands produce [`MessageFunctionError::BadOperand`]
+/// and expression fallback.
 #[derive(Debug)]
 pub struct BuiltinHost {
     locale: Locale,
@@ -3181,149 +3194,81 @@ fn resolve_datetime_field_set(
     Ok((field_set, hour_cycle))
 }
 
-fn validate_date_operand<'a>(
-    value: &'a Value,
-    catalog: &'a Catalog,
-) -> Result<&'a str, FormatError> {
-    let text = value_text(catalog, value).ok_or_else(bad_operand)?;
-    if text.len() >= 10 && text.chars().nth(4) == Some('-') && text.chars().nth(7) == Some('-') {
-        Ok(text)
-    } else {
-        Err(bad_operand())
-    }
+fn parse_datetime_operand(
+    value: &Value,
+    catalog: &Catalog,
+) -> Result<(DateTime<Iso>, UtcOffset), FormatError> {
+    parse_iso_datetime(value_text(catalog, value).ok_or_else(bad_operand)?)
 }
 
-fn validate_time_operand<'a>(
-    value: &'a Value,
-    catalog: &'a Catalog,
-) -> Result<Cow<'a, str>, FormatError> {
-    let text = value_text(catalog, value).ok_or_else(bad_operand)?;
-    if text.contains('T') && text.matches(':').count() >= 1 {
-        Ok(Cow::Borrowed(text))
-    } else if text.len() >= 10
-        && text.chars().nth(4) == Some('-')
-        && text.chars().nth(7) == Some('-')
-    {
-        // Date-only input: default time component to 00:00:00
-        Ok(Cow::Owned(format!("{text}T00:00:00")))
-    } else {
-        Err(bad_operand())
-    }
-}
+/// Parses a complete date or local timestamp with an optional UTC offset.
+fn parse_iso_datetime(text: &str) -> Result<(DateTime<Iso>, UtcOffset), FormatError> {
+    let (date, time) = text
+        .split_once('T')
+        .map_or((text, None), |(date, time)| (date, Some(time)));
+    let (year, month_day) = date.split_once('-').ok_or_else(bad_operand)?;
+    let (month, day) = month_day.split_once('-').ok_or_else(bad_operand)?;
+    let date = Date::try_new_iso(
+        parse_iso_component(year, 4)?,
+        parse_iso_component(month, 2)?,
+        parse_iso_component(day, 2)?,
+    )
+    .map_err(|_| bad_operand())?;
 
-fn validate_datetime_operand<'a>(
-    value: &'a Value,
-    catalog: &'a Catalog,
-) -> Result<Cow<'a, str>, FormatError> {
-    let text = value_text(catalog, value).ok_or_else(bad_operand)?;
-    if text.contains('T') && text.chars().nth(4) == Some('-') {
-        Ok(Cow::Borrowed(text))
-    } else if text.len() >= 10
-        && text.chars().nth(4) == Some('-')
-        && text.chars().nth(7) == Some('-')
-    {
-        Ok(Cow::Owned(format!("{text}T00:00:00")))
-    } else {
-        Err(bad_operand())
-    }
-}
-
-/// Parse an ISO 8601 date/datetime string into `(Date<Iso>, Time)`.
-/// Accepts "YYYY-MM-DD", "YYYY-MM-DDThh:mm:ss", and with timezone offsets.
-fn parse_iso_datetime(text: &str) -> Result<(Date<icu_calendar::Iso>, Time), FormatError> {
-    let bad = bad_operand;
-
-    // Split into date and optional time parts at 'T'.
-    let (date_str, time_str) = if let Some(pos) = text.find('T') {
-        (&text[..pos], Some(&text[pos + 1..]))
-    } else {
-        // Strip trailing 'Z' from date-only strings (shouldn't normally occur).
-        (text.trim_end_matches('Z'), None)
+    let Some(time) = time else {
+        return Ok((
+            DateTime {
+                date,
+                time: Time::start_of_day(),
+            },
+            UtcOffset::zero(),
+        ));
     };
-
-    // Parse date: YYYY-MM-DD
-    let mut date_parts = date_str.split('-');
-    let year: i32 = date_parts
-        .next()
-        .ok_or_else(bad)?
-        .parse()
-        .map_err(|_| bad())?;
-    let month: u8 = date_parts
-        .next()
-        .ok_or_else(bad)?
-        .parse()
-        .map_err(|_| bad())?;
-    let day: u8 = date_parts
-        .next()
-        .ok_or_else(bad)?
-        .parse()
-        .map_err(|_| bad())?;
-
-    let date = Date::try_new_iso(year, month, day).map_err(|_| bad())?;
-
-    // Parse time: hh:mm:ss (default to midnight if absent).
-    let time = if let Some(ts) = time_str {
-        // Strip timezone offset: 'Z', '+HH:MM', or '-HH:MM' at end.
-        let ts = ts.trim_end_matches('Z');
-        // Find last '+' or '-' that looks like a timezone offset (not at position 0).
-        let ts = if let Some(offset_pos) = ts.rfind(['+', '-']) {
-            if offset_pos > 0 {
-                &ts[..offset_pos]
-            } else {
-                ts
+    let (time, offset) = match time.find(['+', '-', 'Z']) {
+        Some(position) => {
+            let (time, offset) = time.split_at(position);
+            if !matches!(offset.as_bytes(), [b'Z'] | [b'+' | b'-', _, _, b':', _, _]) {
+                return Err(bad_operand());
             }
-        } else {
-            ts
-        };
-        let mut time_parts = ts.split(':');
-        let hour: u8 = time_parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
-        let minute: u8 = time_parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
-        let (second, nanosecond) = time_parts
-            .next()
-            .map_or(Ok((0, 0)), parse_seconds_component)?;
-        Time::try_new(hour, minute, second, nanosecond).map_err(|_| bad())?
-    } else {
-        Time::try_new(0, 0, 0, 0).map_err(|_| bad())?
+            let offset = UtcOffset::try_from_str(offset).map_err(|_| bad_operand())?;
+            (time, offset)
+        }
+        None => (time, UtcOffset::zero()),
     };
 
-    Ok((date, time))
+    let (hour, minute_second) = time.split_once(':').ok_or_else(bad_operand)?;
+    let (minute, second) = minute_second
+        .split_once(':')
+        .map_or((minute_second, None), |(minute, second)| {
+            (minute, Some(second))
+        });
+    let (second, nanosecond) = second.map_or(Ok((0, 0)), parse_seconds_component)?;
+    let time = Time::try_new(
+        parse_iso_component(hour, 2)?,
+        parse_iso_component(minute, 2)?,
+        second,
+        nanosecond,
+    )
+    .map_err(|_| bad_operand())?;
+    Ok((DateTime { date, time }, offset))
 }
 
-fn parse_iso_utc_offset(text: &str) -> Result<UtcOffset, FormatError> {
-    let Some((_, time)) = text.split_once('T') else {
-        return Ok(UtcOffset::zero());
-    };
-    if time.ends_with('Z') {
-        return Ok(UtcOffset::zero());
+fn parse_iso_component<T: FromStr>(value: &str, width: usize) -> Result<T, FormatError> {
+    if value.len() != width || !value.bytes().all(|digit| digit.is_ascii_digit()) {
+        return Err(bad_operand());
     }
-    let Some(position) = time.rfind(['+', '-']) else {
-        return Ok(UtcOffset::zero());
-    };
-    let sign = if time.as_bytes()[position] == b'-' {
-        -1
-    } else {
-        1
-    };
-    let (hours, minutes) = time[position + 1..]
-        .split_once(':')
-        .ok_or_else(bad_operand)?;
-    let hours = hours.parse::<i32>().map_err(|_| bad_operand())?;
-    let minutes = minutes.parse::<i32>().map_err(|_| bad_operand())?;
-    let seconds = sign * (hours * 60 + minutes) * 60;
-    UtcOffset::try_from_seconds(seconds).map_err(|_| bad_operand())
+    value.parse().map_err(|_| bad_operand())
 }
 
 fn parse_seconds_component(value: &str) -> Result<(u8, u32), FormatError> {
-    let bad = bad_operand;
-    let (seconds, fraction) = value
-        .split_once('.')
-        .map_or((value, ""), |(sec, frac)| (sec, frac));
-    let second = seconds.parse::<u8>().map_err(|_| bad())?;
-    if fraction.is_empty() {
-        return Ok((second, 0));
-    }
+    let (seconds, fraction) = match value.split_once('.') {
+        Some((_, "")) => return Err(bad_operand()),
+        Some(parts) => parts,
+        None => (value, ""),
+    };
+    let second = parse_iso_component(seconds, 2)?;
     if !fraction.bytes().all(|digit| digit.is_ascii_digit()) {
-        return Err(bad());
+        return Err(bad_operand());
     }
     let mut nanosecond = 0;
     let mut digits = 0;
@@ -3456,11 +3401,10 @@ fn render_date(
     cache: &mut DateFormatterCache,
     output: &mut impl PresentationOutput,
 ) -> Result<Length, FormatError> {
-    let text = validate_date_operand(value, catalog)?;
-    let (date, _) = parse_iso_datetime(text)?;
+    let (datetime, _) = parse_datetime_operand(value, catalog)?;
     let style = resolve_date_style(options, false);
     let formatter = cached_date_formatter(locale, cache, style)?;
-    output.write(&formatter.format(&date));
+    output.write(&formatter.format(&datetime.date));
     Ok(style)
 }
 
@@ -3489,11 +3433,10 @@ fn render_time(
     cache: &mut TimeFormatterCache,
     output: &mut impl PresentationOutput,
 ) -> Result<TimePrecisionBucket, FormatError> {
-    let text = validate_time_operand(value, catalog)?;
-    let (_, time) = parse_iso_datetime(&text)?;
+    let (datetime, _) = parse_datetime_operand(value, catalog)?;
     let precision = resolve_time_precision(options, false);
     let formatter = cached_time_formatter(locale, cache, precision)?;
-    output.write(&formatter.format(&time));
+    output.write(&formatter.format(&datetime.time));
     Ok(precision)
 }
 
@@ -3524,17 +3467,18 @@ fn render_datetime(
     output: &mut impl PresentationOutput,
 ) -> Result<ResolvedDateTimeOptions, FormatError> {
     validate_datetime_style_field_exclusivity(options)?;
-    let text = validate_datetime_operand(value, catalog)?;
-    let (date, time) = parse_iso_datetime(&text)?;
+    let (datetime, offset) = parse_datetime_operand(value, catalog)?;
     if has_datetime_field_options(options) {
-        let offset = parse_iso_utc_offset(&text)?;
         let (field_set, hour_cycle) = resolve_datetime_field_set(options)?;
         let formatter = cached_datetime_fields_formatter(locale, cache, field_set, hour_cycle)?;
-        let datetime = DateTime { date, time };
         let zone = TimeZone::UNKNOWN
             .with_offset(Some(offset))
             .at_date_time(datetime);
-        let datetime = ZonedDateTime { date, time, zone };
+        let datetime = ZonedDateTime {
+            date: datetime.date,
+            time: datetime.time,
+            zone,
+        };
         output.write(&formatter.format(&datetime));
         Ok(ResolvedDateTimeOptions::Fields {
             field_set,
@@ -3544,7 +3488,6 @@ fn render_datetime(
         let date_style = resolve_date_style(options, true);
         let time_precision = resolve_time_precision(options, true);
         let formatter = cached_datetime_formatter(locale, cache, date_style, time_precision)?;
-        let datetime = DateTime { date, time };
         output.write(&formatter.format(&datetime));
         Ok(ResolvedDateTimeOptions::DateTime {
             date: date_style,
@@ -3610,17 +3553,17 @@ fn format_resolved_datetime_parts(
     value: &ResolvedFormatted,
     options: ResolvedDateTimeOptions,
 ) -> Result<Vec<FormatField<'static>>, FormatError> {
-    let text = value_text(catalog, &value.source).ok_or_else(bad_operand)?;
-    let (date, time) = parse_iso_datetime(text)?;
+    let (datetime, offset) = parse_datetime_operand(&value.source, catalog)?;
     match options {
         ResolvedDateTimeOptions::Date(style) => collect_icu_parts(
-            &cached_date_formatter(locale, &mut formatters.date, style)?.format(&date),
+            &cached_date_formatter(locale, &mut formatters.date, style)?.format(&datetime.date),
             "datetime",
         ),
         ResolvedDateTimeOptions::Time(precision) => {
             let precision = TimePrecisionBucket::from_icu(precision)?;
             collect_icu_parts(
-                &cached_time_formatter(locale, &mut formatters.time, precision)?.format(&time),
+                &cached_time_formatter(locale, &mut formatters.time, precision)?
+                    .format(&datetime.time),
                 "datetime",
             )
         }
@@ -3629,7 +3572,6 @@ fn format_resolved_datetime_parts(
             time: precision,
         } => {
             let precision = TimePrecisionBucket::from_icu(precision)?;
-            let datetime = DateTime { date, time };
             collect_icu_parts(
                 &cached_datetime_formatter(locale, &mut formatters.datetime, style, precision)?
                     .format(&datetime),
@@ -3640,11 +3582,14 @@ fn format_resolved_datetime_parts(
             field_set,
             hour_cycle,
         } => {
-            let datetime = DateTime { date, time };
             let zone = TimeZone::UNKNOWN
-                .with_offset(Some(parse_iso_utc_offset(text)?))
+                .with_offset(Some(offset))
                 .at_date_time(datetime);
-            let datetime = ZonedDateTime { date, time, zone };
+            let datetime = ZonedDateTime {
+                date: datetime.date,
+                time: datetime.time,
+                zone,
+            };
             collect_icu_parts(
                 &cached_datetime_fields_formatter(
                     locale,
@@ -3751,7 +3696,7 @@ fn truncate_decimal_text(value: &str) -> Option<String> {
 mod tests {
     use super::*;
     use crate::runtime::{
-        catalog::{FuncEntry, MessageEntry, build_catalog, build_catalog_with_funcs},
+        catalog::{FuncEntry, MessageEntry, build_catalog_with_funcs},
         vm,
     };
     use alloc::{boxed::Box, collections::BTreeSet};
@@ -5308,18 +5253,94 @@ mod tests {
                 FunctionOptions::new(&[]),
             )
             .expect("formatted");
-        let Value::Formatted(value) = value else {
+        let Value::Formatted(formatted) = &value else {
             panic!("datetime must produce a resolved formatted value");
         };
-        assert!(value.text().contains("14:30"));
-        assert!(value.text().contains("GMT+07:00"), "{}", value.text());
+        assert!(formatted.text().contains("14:30"));
+        assert!(
+            formatted.text().contains("GMT+07:00"),
+            "{}",
+            formatted.text()
+        );
+
+        let sink = host.structured(&value);
+        let reconstructed: String = sink.fields.iter().map(|(_, text)| text.as_str()).collect();
+        assert_eq!(reconstructed, formatted.text());
+    }
+
+    #[test]
+    fn datetime_functions_reject_malformed_operands() {
+        for function in [
+            "date",
+            "time",
+            "datetime",
+            "datetime hour=2-digit minute=2-digit timeZoneName=longOffset",
+        ] {
+            let mut host = builtin_host(&[function]);
+            for input in [
+                "2024-05-01T14:bad",
+                "2024-05-01T256:30",
+                "2024-05-01T1:30",
+                "2024-05-01T14:3",
+                "2024-05-01T14:30:5",
+                "2024-05-01T",
+                "2024-05-01T14",
+                "2024-05-01T14:30:45:59",
+                "2024-05-01T14:30:45.",
+                "2024-05-01-02",
+                "2024-05-01Z",
+                "2024-02-30",
+                "2024-05-01T24:30",
+                "2024-05-01T14:60",
+                "2024-05-01T14:30:61",
+                "2024-05-01T14:30Zjunk",
+                "2024-05-01T14:30ZZ",
+                "2024-05-01T14:30+garbage",
+                "2024-05-01T14:30+04:60",
+                "2024-05-01T14:30+18:01",
+                "2024-05-01T14:30+04:30Z",
+                "2024-05-01T14:30+2147483647:00",
+            ] {
+                let args = [Value::Str(input.to_string())];
+                let result = host.call(0, &args, FunctionOptions::new(&[]));
+                assert!(
+                    matches!(
+                        result,
+                        Err(HostCallError::Function(MessageFunctionError::BadOperand))
+                    ),
+                    "{function} {input} resolved: {result:?}"
+                );
+                let mut output = String::new();
+                let result = Host::call_to(
+                    &mut host.host,
+                    host.catalog,
+                    &host.index,
+                    0,
+                    &args,
+                    FunctionOptions::new(&[]),
+                    &mut |_| {},
+                    &mut output,
+                );
+                assert!(
+                    matches!(
+                        result,
+                        Err(HostCallError::Function(MessageFunctionError::BadOperand))
+                    ),
+                    "{function} {input} direct: {result:?}"
+                );
+                assert!(output.is_empty(), "{function} {input}: {output:?}");
+            }
+        }
     }
 
     #[test]
     fn parse_iso_datetime_preserves_fractional_seconds() {
-        let (date, time) = parse_iso_datetime("2024-05-01T14:30:45.123").expect("parsed");
-        assert_eq!(date, Date::try_new_iso(2024, 5, 1).expect("date"));
-        assert_eq!(time, Time::try_new(14, 30, 45, 123_000_000).expect("time"));
+        let (datetime, _) = parse_iso_datetime("2024-05-01T14:30:45.123").expect("parsed");
+        assert_eq!(datetime.date, Date::try_new_iso(2024, 5, 1).expect("date"));
+        assert_eq!(
+            datetime.time,
+            Time::try_new(14, 30, 45, 123_000_000).expect("time")
+        );
         assert_eq!(parse_seconds_component("45.1"), Ok((45, 100_000_000)));
         assert_eq!(
             parse_seconds_component("45.1234567899"),
@@ -5329,24 +5350,26 @@ mod tests {
     }
 
     #[test]
-    fn validate_time_operand_preserves_datetime_without_seconds() {
-        let bytes = build_catalog(
-            &["main"],
-            "",
-            &[MessageEntry {
-                name_str_id: 0,
-                entry_pc: 0,
-            }],
-            &[vm::Opcode::Halt as u8],
-        );
-        let catalog = Catalog::from_bytes(&bytes).expect("catalog");
-        let input = Value::Str("2024-05-01T14:30".to_string());
-        let validated = validate_time_operand(&input, &catalog).expect("validated");
-        assert!(matches!(validated, Cow::Borrowed(_)));
-        assert_eq!(validated, "2024-05-01T14:30");
-
-        let (_, time) = parse_iso_datetime(&validated).expect("parsed");
-        assert_eq!(time, Time::try_new(14, 30, 0, 0).expect("time"));
+    fn parse_iso_datetime_supports_omitted_components_and_offsets() {
+        for (input, time, offset_seconds) in [
+            ("2024-02-29", Time::start_of_day(), 0),
+            ("2024-02-29T14:30Z", Time::try_new(14, 30, 0, 0).unwrap(), 0),
+            (
+                "2024-02-29T14:30+05:30",
+                Time::try_new(14, 30, 0, 0).unwrap(),
+                19_800,
+            ),
+            (
+                "2024-02-29T14:30:00.1-03:30",
+                Time::try_new(14, 30, 0, 100_000_000).unwrap(),
+                -12_600,
+            ),
+        ] {
+            let (datetime, offset) = parse_iso_datetime(input).expect("parsed");
+            assert_eq!(datetime.date, Date::try_new_iso(2024, 2, 29).unwrap());
+            assert_eq!(datetime.time, time, "{input}");
+            assert_eq!(offset.to_seconds(), offset_seconds, "{input}");
+        }
     }
 
     #[test]
