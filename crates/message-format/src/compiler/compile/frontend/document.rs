@@ -7,11 +7,7 @@ use alloc::{
 };
 
 use super::*;
-use crate::compiler::syntax::{
-    ast::SyntaxDocument,
-    parser, semantic,
-    span::{SourceContext, byte_to_line_col},
-};
+use crate::compiler::syntax::{ast::SyntaxDocument, parser, semantic, span::SourceContext};
 
 use super::bindings::{DeclarationPlan, build_declaration_plan};
 use super::pattern::{
@@ -29,7 +25,7 @@ pub(in crate::compiler::compile) fn parse_single_message(
     source: &str,
     source_id: Option<SourceId>,
 ) -> Result<Message, CompileError> {
-    let ctx = SourceContext::Document;
+    let ctx = SourceContext::START;
     let analyzed = analyze_single_message(source, ctx, source_id)?;
     let mut body = if let Some(match_prelude) =
         semantic::parse_match_declaration_prelude_from_document(source, &analyzed.doc, ctx)?
@@ -103,14 +99,14 @@ fn lower_pattern_body(
     source_id: Option<SourceId>,
 ) -> Result<Vec<Part>, CompileError> {
     let (_, body) = split_declarations_and_body_from_doc(source, &analyzed.doc);
-    let (line, _) = ctx.location(source, 0);
+    let (line, _) = ctx.position();
     ensure_well_formed_quoted_pattern_body(body, line)?;
 
     let quoted_pattern = extract_quoted_pattern(body);
     let has_declarations =
         !analyzed.declarations.inputs.is_empty() || !analyzed.declarations.locals.is_empty();
     if has_declarations && quoted_pattern.is_none() {
-        let (line, col) = ctx.location(source, 0);
+        let (line, col) = ctx.position();
         return Err(CompileError::invalid_expr_detail(
             line,
             col,
@@ -120,32 +116,22 @@ fn lower_pattern_body(
     }
 
     let pattern = quoted_pattern.unwrap_or(body);
-    let pattern_ctx = pattern_context_for_subslice(source, pattern, ctx);
+    let base_byte = pattern.as_ptr() as usize - source.as_ptr() as usize;
+    let mut pattern_ctx = ctx;
+    pattern_ctx
+        .advance_to(source, base_byte)
+        .expect("pattern start");
     let pattern_node = parser::parse_pattern(pattern);
     lower_pattern_node_to_parts(
         pattern,
         &pattern_node,
-        pattern_ctx,
+        pattern_ctx.for_subslice(),
         source_id.map(|source_id| FunctionOriginContext {
             source_id,
-            base_byte: pattern.as_ptr() as usize - source.as_ptr() as usize,
+            base_byte,
         }),
         has_declarations.then_some(&analyzed.plan),
     )
-}
-
-fn pattern_context_for_subslice(source: &str, pattern: &str, ctx: SourceContext) -> SourceContext {
-    match ctx {
-        SourceContext::Document => {
-            let pattern_byte_start = pattern.as_ptr() as usize - source.as_ptr() as usize;
-            let (line, col) = byte_to_line_col(source, pattern_byte_start);
-            SourceContext::Line {
-                line,
-                column_offset: col.saturating_sub(1),
-            }
-        }
-        other => other,
-    }
 }
 
 fn split_declarations_and_body_from_doc<'a>(

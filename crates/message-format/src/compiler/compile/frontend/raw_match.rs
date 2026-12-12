@@ -7,7 +7,7 @@ use super::*;
 use crate::compiler::semantic::SelectorExpr;
 use crate::compiler::syntax::{
     semantic::{MatchDeclarationPrelude, first_duplicate_by},
-    span::{byte_to_line_col, quoted_snippet},
+    span::quoted_snippet,
 };
 
 use super::bindings::DeclarationPlan;
@@ -27,11 +27,11 @@ pub(super) fn lower_raw_match_ir(
     let mut arms = lower_match_arm_patterns(source, &match_prelude, plan, ctx, function_origin)?;
     let mut selectors = Vec::with_capacity(match_prelude.selectors.len());
     for selector in &match_prelude.selectors {
-        selectors.push(analyze_selector(source, ctx, &selector.canonical, plan)?);
+        selectors.push(analyze_selector(ctx, &selector.canonical, plan)?);
     }
     validate_match_arms(source, ctx, &selectors, &arms)?;
 
-    let match_source = MatchSource {
+    let mut match_source = MatchSource {
         text: source,
         ctx,
         id: function_origin.map(|origin| origin.source_id),
@@ -51,7 +51,7 @@ pub(super) fn lower_raw_match_ir(
         }
         *selector = SelectorExpr::CheckedLocal { slot, func };
     }
-    let mut dispatch = build_nested_match_ir(&selectors, &mut arms, 0, None, &match_source)?;
+    let mut dispatch = build_nested_match_ir(&selectors, &mut arms, 0, None, &mut match_source)?;
     if checks.is_empty() {
         return Ok(dispatch);
     }
@@ -60,14 +60,13 @@ pub(super) fn lower_raw_match_ir(
 }
 
 fn analyze_selector(
-    source: &str,
     ctx: SourceContext,
     selector: &str,
     plan: &DeclarationPlan,
 ) -> Result<SelectorExpr, CompileError> {
     let name = plan.resolved_name(selector);
     let Some(function) = plan.function(selector) else {
-        let (line, col) = ctx.location(source, 0);
+        let (line, col) = ctx.position();
         return Err(CompileError::missing_selector_annotation_detail(
             line,
             col,
@@ -91,7 +90,7 @@ fn validate_match_arms(
     arms: &[LoweredMatchArm<'_>],
 ) -> Result<(), CompileError> {
     if arms.is_empty() {
-        let (line, col) = ctx.location(source, 0);
+        let (line, col) = ctx.position();
         return Err(CompileError::invalid_expr_detail(
             line,
             col,
@@ -102,7 +101,7 @@ fn validate_match_arms(
 
     let default_count = arms.iter().filter(|arm| arm.is_default()).count();
     if default_count == 0 {
-        let (line, col) = ctx.location(source, 0);
+        let (line, col) = ctx.position();
         return Err(CompileError::missing_default_arm_detail(
             line,
             col,
@@ -111,7 +110,7 @@ fn validate_match_arms(
         ));
     }
     if default_count > 1 {
-        let (line, _) = ctx.location(source, 0);
+        let (line, _) = ctx.position();
         return Err(CompileError::duplicate_variant(line));
     }
     if selectors.len() == 1
@@ -167,29 +166,15 @@ fn lower_match_arm_patterns<'a>(
     source: &str,
     prelude: &'a MatchDeclarationPrelude<'_>,
     plan: &DeclarationPlan,
-    ctx: SourceContext,
+    mut ctx: SourceContext,
     function_origin: Option<FunctionOriginContext>,
 ) -> Result<Vec<LoweredMatchArm<'a>>, CompileError> {
     let mut out = Vec::with_capacity(prelude.variants.len());
     for arm in prelude.variants {
-        let arm_ctx = match ctx {
-            SourceContext::Document => {
-                let pattern_byte_start = arm.pattern.span.start;
-                let (line, col) = byte_to_line_col(source, pattern_byte_start);
-                SourceContext::Line {
-                    line,
-                    column_offset: col.saturating_sub(1),
-                }
-            }
-            other => other,
-        };
-        let parts = lower_pattern_node_to_parts(
-            source,
-            &arm.pattern,
-            arm_ctx,
-            function_origin,
-            Some(plan),
-        )?;
+        ctx.advance_to(source, arm.pattern.span.start)
+            .expect("pattern start");
+        let parts =
+            lower_pattern_node_to_parts(source, &arm.pattern, ctx, function_origin, Some(plan))?;
         out.push(LoweredMatchArm {
             keys: &prelude.keys[arm.keys.clone()],
             parts,

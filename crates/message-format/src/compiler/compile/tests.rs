@@ -266,6 +266,34 @@ fn structured_optionless_string_selector_resolves_literal_exactly() {
 }
 
 #[test]
+fn manifest_errors_use_document_coordinates_in_patterns() {
+    let manifest = custom_select_manifest(custom_select_schema());
+    for (source, expected) in [
+        (
+            ".input {$x :custom:select}\n.match $x\na {{🙂 {$n :bad}}}\n* {{fallback}}",
+            (3, 11),
+        ),
+        (
+            ".input {$x :custom:select}\n.match $x\n* {{first line\n  {$n :bad}}}",
+            (4, 7),
+        ),
+        (".input {$n}\n{{first line\n  {$n :bad}}}", (3, 7)),
+    ] {
+        let error = compile_with_manifest(source, CompileOptions::default(), &manifest)
+            .expect_err("unknown function");
+        let CompileError::UnknownFunction {
+            origin: Some(origin),
+            ..
+        } = error
+        else {
+            panic!("expected a function origin, got {error:?}");
+        };
+        assert_eq!(&source[origin.byte_start..origin.byte_end], ":bad");
+        assert_eq!(origin.line.zip(origin.column), Some(expected));
+    }
+}
+
+#[test]
 fn repeated_match_prefix_keeps_the_first_key_origin() {
     let source = ".input {$x :string}\n.input {$y :string}\n.match $x $y\n\
                   |e\u{301}| one {{first}}\né two {{second}}\n* * {{fallback}}";
@@ -3376,10 +3404,7 @@ fn lower_expression_node_requires_typed_non_select_payload() {
     let err = lower_expression_node_to_part(
         "{ $x }",
         &expr,
-        crate::compiler::syntax::span::SourceContext::Line {
-            line: 1,
-            column_offset: 0,
-        },
+        crate::compiler::syntax::span::SourceContext::START,
         None,
     )
     .expect_err("must fail");

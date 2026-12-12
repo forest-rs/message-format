@@ -456,7 +456,7 @@ pub(crate) fn parse_match_declaration_prelude_from_document<'a>(
                 column,
                 "variable selector after '.match'",
                 quoted_snippet(source.get(selector.span.clone()).ok_or_else(|| {
-                    let (l, _) = ctx.location(source, 0);
+                    let (l, _) = ctx.position();
                     CompileError::invalid_expr(l)
                 })?),
             ));
@@ -918,17 +918,10 @@ mod tests {
     use crate::compiler::syntax::ast::ExpressionPayloadNode;
     use crate::compiler::syntax::span::SourceContext;
 
-    fn line_ctx(line: usize) -> SourceContext {
-        SourceContext::Line {
-            line,
-            column_offset: 0,
-        }
-    }
-
     #[test]
     fn parses_input_declarations() {
         let src = ".input {$x :number} .input {$y}";
-        let inputs = parse_declaration_prelude(src, line_ctx(1))
+        let inputs = parse_declaration_prelude(src, SourceContext::START)
             .expect("parsed")
             .inputs;
         assert_eq!(inputs.len(), 2);
@@ -947,7 +940,7 @@ mod tests {
     #[test]
     fn parses_local_declarations() {
         let src = ".local $x = {1} .local $y = {$x :number}";
-        let locals = parse_declaration_prelude(src, line_ctx(1))
+        let locals = parse_declaration_prelude(src, SourceContext::START)
             .expect("parsed")
             .locals;
         assert_eq!(locals.len(), 2);
@@ -960,7 +953,7 @@ mod tests {
     #[test]
     fn parses_declaration_prelude_once() {
         let src = ".input {$x :number} .local $y = {$x}";
-        let prelude = parse_declaration_prelude(src, line_ctx(1)).expect("parsed");
+        let prelude = parse_declaration_prelude(src, SourceContext::START).expect("parsed");
         assert_eq!(prelude.inputs.len(), 1);
         assert_eq!(&src[prelude.inputs[0].expr.node.span.clone()], "$x :number");
         assert_eq!(prelude.locals.len(), 1);
@@ -971,7 +964,7 @@ mod tests {
     #[test]
     fn rejects_local_missing_name() {
         let src = ".local $ = {1}";
-        let err = parse_declaration_prelude(src, line_ctx(1)).expect_err("must fail");
+        let err = parse_declaration_prelude(src, SourceContext::START).expect_err("must fail");
         assert!(matches!(
             err,
             crate::compiler::compile::CompileError::InvalidExpr { .. }
@@ -981,7 +974,7 @@ mod tests {
     #[test]
     fn malformed_input_declaration_reports_expected_and_found() {
         let src = ".input oops";
-        let err = parse_declaration_prelude(src, line_ctx(1)).expect_err("must fail");
+        let err = parse_declaration_prelude(src, SourceContext::START).expect_err("must fail");
         match err {
             crate::compiler::compile::CompileError::InvalidExpr {
                 expected,
@@ -1001,7 +994,7 @@ mod tests {
     #[test]
     fn malformed_local_declaration_reports_expected_and_found() {
         let src = ".local $name = nope";
-        let err = parse_declaration_prelude(src, line_ctx(1)).expect_err("must fail");
+        let err = parse_declaration_prelude(src, SourceContext::START).expect_err("must fail");
         match err {
             crate::compiler::compile::CompileError::InvalidExpr {
                 expected,
@@ -1019,17 +1012,22 @@ mod tests {
     }
 
     fn match_error(src: &str) -> crate::compiler::compile::CompileError {
-        parse_match_declaration_prelude_from_document(src, &parse_document(src), line_ctx(1))
-            .expect_err("must fail")
+        parse_match_declaration_prelude_from_document(
+            src,
+            &parse_document(src),
+            SourceContext::START,
+        )
+        .expect_err("must fail")
     }
 
     #[test]
     fn parses_match_declaration_prelude() {
         let src = ".match $n one {{One}} * {{Other}}";
         let doc = parse_document(src);
-        let payload = parse_match_declaration_prelude_from_document(src, &doc, line_ctx(1))
-            .expect("parsed")
-            .expect("present");
+        let payload =
+            parse_match_declaration_prelude_from_document(src, &doc, SourceContext::START)
+                .expect("parsed")
+                .expect("present");
         assert_eq!(payload.selectors.len(), 1);
         assert_eq!(&src[payload.selectors[0].span.clone()], "n");
         assert_eq!(payload.selectors[0].canonical, "n");
@@ -1042,7 +1040,7 @@ mod tests {
     fn variant_rows_keep_their_own_keys_and_patterns() {
         let src = ".match $a $b |*| * {{one}} * e\u{301} {{two}} * * {{three}}";
         let doc = parse_document(src);
-        let parsed = parse_match_declaration_prelude_from_document(src, &doc, line_ctx(1))
+        let parsed = parse_match_declaration_prelude_from_document(src, &doc, SourceContext::START)
             .unwrap()
             .unwrap();
         let rows = parsed
@@ -1071,9 +1069,10 @@ mod tests {
     fn normalized_keys_borrow_unchanged_source_text() {
         let src = ".match $x plain {{a}} |café| {{b}} e\u{301} {{c}} |a\\|b| {{d}} * {{e}}";
         let doc = parse_document(src);
-        let payload = parse_match_declaration_prelude_from_document(src, &doc, line_ctx(1))
-            .expect("parsed")
-            .expect("present");
+        let payload =
+            parse_match_declaration_prelude_from_document(src, &doc, SourceContext::START)
+                .expect("parsed")
+                .expect("present");
         let keys = &payload.keys;
         assert!(matches!(
             keys[0].literal,
@@ -1299,7 +1298,8 @@ mod tests {
             structured_options: Vec::new(),
             attributes: Vec::new(),
         };
-        let err = parse_function_spec_node(source, &function, line_ctx(1)).expect_err("must fail");
+        let err = parse_function_spec_node(source, &function, SourceContext::START)
+            .expect_err("must fail");
         match err {
             crate::compiler::compile::CompileError::InvalidExpr {
                 expected, found, ..

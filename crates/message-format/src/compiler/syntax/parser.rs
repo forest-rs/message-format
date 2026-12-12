@@ -1747,10 +1747,7 @@ mod tests {
     fn validate_known_declaration_heads_rejects_unknown_head() {
         let err = validate_known_declaration_heads(
             ".bogus {$x}",
-            crate::compiler::syntax::span::SourceContext::Line {
-                line: 1,
-                column_offset: 0,
-            },
+            crate::compiler::syntax::span::SourceContext::START,
         )
         .expect_err("must fail");
         match err {
@@ -1779,10 +1776,7 @@ mod tests {
     fn validate_known_declaration_heads_accepts_ideographic_space_before_head() {
         validate_known_declaration_heads(
             "\u{3000}.match $n one {{One}} * {{Other}}",
-            crate::compiler::syntax::span::SourceContext::Line {
-                line: 1,
-                column_offset: 0,
-            },
+            crate::compiler::syntax::span::SourceContext::START,
         )
         .expect("valid declaration head");
     }
@@ -1791,10 +1785,7 @@ mod tests {
     fn validate_known_declaration_heads_accepts_dot_in_simple_message_text() {
         validate_known_declaration_heads(
             "Hello .world",
-            crate::compiler::syntax::span::SourceContext::Line {
-                line: 1,
-                column_offset: 0,
-            },
+            crate::compiler::syntax::span::SourceContext::START,
         )
         .expect("dot-prefixed word is valid text in a simple message");
     }
@@ -1803,10 +1794,7 @@ mod tests {
     fn validate_known_declaration_heads_accepts_dot_after_newline() {
         validate_known_declaration_heads(
             "Hello\n.foo",
-            crate::compiler::syntax::span::SourceContext::Line {
-                line: 1,
-                column_offset: 0,
-            },
+            crate::compiler::syntax::span::SourceContext::START,
         )
         .expect("dot after a newline is still text inside a simple message");
     }
@@ -1815,10 +1803,7 @@ mod tests {
     fn validate_known_declaration_heads_accepts_dot_in_quoted_pattern_body() {
         validate_known_declaration_heads(
             ".input {$x :string}\n{{Greetings .foo}}",
-            crate::compiler::syntax::span::SourceContext::Line {
-                line: 1,
-                column_offset: 0,
-            },
+            crate::compiler::syntax::span::SourceContext::START,
         )
         .expect("dot-prefixed word inside a quoted pattern is valid text");
     }
@@ -1827,10 +1812,7 @@ mod tests {
     fn validate_known_declaration_heads_rejects_mid_prelude_typo() {
         let err = validate_known_declaration_heads(
             ".input {$x} .inupt {$y}",
-            crate::compiler::syntax::span::SourceContext::Line {
-                line: 1,
-                column_offset: 0,
-            },
+            crate::compiler::syntax::span::SourceContext::START,
         )
         .expect_err("typo'd mid-prelude declaration must still be rejected");
         match err {
@@ -1848,10 +1830,7 @@ mod tests {
     fn validate_known_declaration_heads_rejects_leading_dot_without_alpha() {
         validate_known_declaration_heads(
             ". foo",
-            crate::compiler::syntax::span::SourceContext::Line {
-                line: 1,
-                column_offset: 0,
-            },
+            crate::compiler::syntax::span::SourceContext::START,
         )
         .expect_err("leading `.` not followed by an alpha keyword is invalid");
     }
@@ -1860,10 +1839,7 @@ mod tests {
     fn validate_known_declaration_heads_still_rejects_leading_typo_with_whitespace() {
         validate_known_declaration_heads(
             "  .inupt {$x}",
-            crate::compiler::syntax::span::SourceContext::Line {
-                line: 1,
-                column_offset: 0,
-            },
+            crate::compiler::syntax::span::SourceContext::START,
         )
         .expect_err("leading typo after whitespace must still be rejected");
     }
