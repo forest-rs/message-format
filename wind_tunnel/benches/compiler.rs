@@ -28,6 +28,16 @@ fn build_raw_match_source(variant_count: usize) -> String {
     source
 }
 
+fn build_two_selector_source(row_count: usize) -> String {
+    let mut source = String::from(".input {$x :string}\n.input {$y :string}\n.match $x $y\n");
+    // Distinct prefixes force a separate second-level dispatch for each row.
+    for index in 0..row_count - 1 {
+        source.push_str(&format!("k{index} v{index} {{{{hello}}}}\n"));
+    }
+    source.push_str("* * {{fallback}}");
+    source
+}
+
 fn build_raw_message_declarations_source(local_count: usize) -> String {
     let mut source = String::new();
     source.push_str(".input {$name}\n");
@@ -59,46 +69,35 @@ fn bench_catalog_compile(c: &mut Criterion) {
     }
 }
 
-fn bench_raw_match_compile(c: &mut Criterion) {
-    let mut group = c.benchmark_group("compile/raw_match");
-    for variant_count in [8_usize, 64, 256] {
-        let source = build_raw_match_source(variant_count);
+fn bench_single_message(
+    c: &mut Criterion,
+    name: &str,
+    sizes: &[usize],
+    build: fn(usize) -> String,
+) {
+    let mut group = c.benchmark_group(format!("compile/{name}"));
+    for &size in sizes {
+        let source = build(size);
         group.throughput(Throughput::Elements(
-            u64::try_from(variant_count).expect("variant count fits in u64"),
+            u64::try_from(size).expect("size fits in u64"),
         ));
-        group.bench_with_input(
-            BenchmarkId::from_parameter(variant_count),
-            &source,
-            |b, source| {
-                b.iter(|| compile_str(black_box(source)).expect("compile succeeds"));
-            },
-        );
+        group.bench_with_input(BenchmarkId::from_parameter(size), &source, |b, source| {
+            b.iter(|| compile_str(black_box(source)).expect("compile succeeds"));
+        });
     }
     group.finish();
 }
 
-fn bench_raw_message_declarations_compile(c: &mut Criterion) {
-    let mut group = c.benchmark_group("compile/raw_message_declarations");
-    for local_count in [4_usize, 32, 128] {
-        let source = build_raw_message_declarations_source(local_count);
-        group.throughput(Throughput::Elements(
-            u64::try_from(local_count).expect("local count fits in u64"),
-        ));
-        group.bench_with_input(
-            BenchmarkId::from_parameter(local_count),
-            &source,
-            |b, source| {
-                b.iter(|| compile_str(black_box(source)).expect("compile succeeds"));
-            },
-        );
-    }
-    group.finish();
+fn bench_message_compile(c: &mut Criterion) {
+    bench_single_message(c, "raw_match", &[8, 64, 256], build_raw_match_source);
+    bench_single_message(c, "two_selectors", &[8, 64, 256], build_two_selector_source);
+    bench_single_message(
+        c,
+        "raw_message_declarations",
+        &[4, 32, 128],
+        build_raw_message_declarations_source,
+    );
 }
 
-criterion_group!(
-    benches,
-    bench_catalog_compile,
-    bench_raw_match_compile,
-    bench_raw_message_declarations_compile
-);
+criterion_group!(benches, bench_catalog_compile, bench_message_compile);
 criterion_main!(benches);
