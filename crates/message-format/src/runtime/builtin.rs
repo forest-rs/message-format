@@ -1037,13 +1037,14 @@ impl Host for BuiltinHost {
             }
             Value::Formatted(value) => Some(value.text().to_string()),
             Value::String(value) => {
-                let direction = match value.direction {
-                    StringDirection::Unspecified => None,
-                    StringDirection::Auto => Some("auto"),
-                    StringDirection::Ltr => Some("ltr"),
-                    StringDirection::Rtl => Some("rtl"),
+                let controls = if value.direction == StringDirection::Unspecified {
+                    0
+                } else {
+                    "\u{2068}\u{2069}".len()
                 };
-                Some(apply_bidi_dir(Cow::Borrowed(value.text()), direction))
+                let mut text = String::with_capacity(value.text().len() + controls);
+                emit_resolved_string(&mut text, value, None);
+                Some(text)
             }
             _ => None,
         }
@@ -1056,7 +1057,17 @@ impl Host for BuiltinHost {
         value: &Value,
         sink: &mut dyn FormatSink,
     ) -> bool {
-        if sink.wants_structured_output() {
+        let structured = sink.wants_structured_output();
+        if let Value::String(value) = value {
+            if !structured && value.direction == StringDirection::Unspecified {
+                sink.expression(value.text());
+                return true;
+            }
+            let locale = structured.then(|| Cow::Owned(self.locale.to_string()));
+            emit_resolved_string(sink, value, locale);
+            return true;
+        }
+        if structured {
             if let Value::Formatted(value) = value {
                 let fields = if let Some(options) = value.datetime {
                     format_resolved_datetime_parts(
@@ -1102,10 +1113,6 @@ impl Host for BuiltinHost {
                 });
                 return true;
             }
-            if let Value::String(value) = value {
-                emit_resolved_string(sink, value, Some(Cow::Owned(self.locale.to_string())));
-                return true;
-            }
             if let Value::Number(number) = value {
                 let Ok(rendered) = render_resolved_number_inner(
                     &self.locale,
@@ -1127,12 +1134,6 @@ impl Host for BuiltinHost {
             }
         }
         if let Value::Formatted(value) = value {
-            sink.expression(value.text());
-            return true;
-        }
-        if let Value::String(value) = value
-            && value.direction == StringDirection::Unspecified
-        {
             sink.expression(value.text());
             return true;
         }
@@ -3669,29 +3670,6 @@ fn exact_i64_to_f64(value: i64) -> Result<f64, FormatError> {
     }
 }
 
-fn apply_bidi_dir(value: Cow<'_, str>, dir: Option<&str>) -> String {
-    let Some(dir) = dir else {
-        return value.into_owned();
-    };
-    if is_bidi_isolated(value.as_ref()) {
-        return value.into_owned();
-    }
-    let isolate_open = match dir {
-        "ltr" => '\u{2066}',
-        "rtl" => '\u{2067}',
-        _ => '\u{2068}',
-    };
-    format!("{isolate_open}{value}\u{2069}")
-}
-
-fn is_bidi_isolated(value: &str) -> bool {
-    value.ends_with('\u{2069}')
-        && value
-            .chars()
-            .next()
-            .is_some_and(|it| matches!(it, '\u{2066}' | '\u{2067}' | '\u{2068}'))
-}
-
 fn truncate_decimal_text(value: &str) -> Option<String> {
     if value.contains('e') || value.contains('E') {
         return None;
@@ -4722,13 +4700,32 @@ mod tests {
     }
 
     #[test]
-    fn string_u_dir_does_not_double_wrap_existing_isolates() {
-        let mut host = builtin_host(&["string u:dir=auto"]);
-        let input = Value::Str("\u{2066}world\u{2069}".to_string());
-        let out = host
-            .call(0, &[input], FunctionOptions::new(&[]))
-            .expect("formatted");
-        assert_string_resolved(out, "\u{2066}world\u{2069}");
+    fn string_direction_preserves_input_controls_in_every_output_mode() {
+        let mut host = builtin_host(&["string u:dir=rtl"]);
+        for text in [
+            "world",
+            "\u{2066}world\u{2069}",
+            "\u{2066}a\u{2069} + \u{2066}b\u{2069}",
+        ] {
+            let value = host
+                .call(0, &[Value::Str(text.into())], FunctionOptions::new(&[]))
+                .expect("resolved");
+            let expected = format!("\u{2067}{text}\u{2069}");
+            let mut plain = String::new();
+            assert!(
+                host.host
+                    .format_default_to(host.catalog, &host.index, &value, &mut plain)
+            );
+            assert_eq!(plain, expected);
+            assert_eq!(host.structured(&value).value, expected);
+            assert_eq!(
+                host.host
+                    .format_default(host.catalog, &host.index, &value)
+                    .as_deref(),
+                Some(expected.as_str())
+            );
+            assert_string_resolved(value, text);
+        }
     }
 
     #[test]
