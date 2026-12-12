@@ -17,6 +17,7 @@ use crate::common::text::{is_bidi_control, strip_bidi_controls};
 use crate::compiler::compile::CompileError;
 use crate::compiler::semantic::{FunctionOption, FunctionOptionValue, FunctionSpec};
 use crate::compiler::syntax::literal::parse_literal_text;
+#[cfg(test)]
 use crate::compiler::syntax::parser::parse_document;
 use crate::compiler::syntax::span::{SourceContext, byte_to_line_col, quoted_snippet};
 use crate::compiler::syntax::{
@@ -243,6 +244,7 @@ fn validate_no_duplicate_variant_tuples(
 }
 
 /// Parse all declaration payloads from the declaration prelude.
+#[cfg(test)]
 pub(crate) fn parse_declaration_prelude(
     source: &str,
     ctx: SourceContext,
@@ -360,9 +362,9 @@ pub(crate) fn validate_declaration_scope(
 /// the same variable, that is a data-model error.
 pub(crate) fn validate_no_implicit_redeclaration(
     source: &str,
+    doc: &crate::compiler::syntax::ast::SyntaxDocument<'_>,
     ctx: SourceContext,
 ) -> Result<(), CompileError> {
-    let doc = parse_document(source);
     let mut explicitly_declared = BTreeSet::new();
     let mut implicitly_referenced = BTreeSet::new();
 

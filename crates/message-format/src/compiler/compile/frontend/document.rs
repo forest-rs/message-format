@@ -7,7 +7,11 @@ use alloc::{
 };
 
 use super::*;
-use crate::compiler::syntax::span::{SourceContext, byte_to_line_col};
+use crate::compiler::syntax::{
+    ast::SyntaxDocument,
+    parser, semantic,
+    span::{SourceContext, byte_to_line_col},
+};
 
 use super::bindings::{DeclarationPlan, build_declaration_plan};
 use super::pattern::{
@@ -16,9 +20,9 @@ use super::pattern::{
 use super::raw_match::lower_raw_match_ir;
 
 struct AnalyzedSingleMessage<'a> {
-    declarations: crate::compiler::syntax::semantic::CanonicalDeclarationPrelude<'a>,
+    declarations: semantic::CanonicalDeclarationPrelude<'a>,
     plan: DeclarationPlan,
-    doc: crate::compiler::syntax::ast::SyntaxDocument<'a>,
+    doc: SyntaxDocument<'a>,
 }
 
 pub(super) fn parse_single_message(
@@ -28,14 +32,10 @@ pub(super) fn parse_single_message(
 ) -> Result<Message, CompileError> {
     let ctx = SourceContext::Document;
     let analyzed = analyze_single_message(source, ctx, source_id)?;
-    if let Some(match_prelude) =
-        crate::compiler::syntax::semantic::parse_match_declaration_prelude_from_document(
-            source,
-            &analyzed.doc,
-            ctx,
-        )?
+    let mut body = if let Some(match_prelude) =
+        semantic::parse_match_declaration_prelude_from_document(source, &analyzed.doc, ctx)?
     {
-        let mut parts = lower_raw_match_ir(
+        lower_raw_match_ir(
             source,
             ctx,
             &analyzed.plan,
@@ -45,25 +45,12 @@ pub(super) fn parse_single_message(
                 source_id,
                 base_byte: 0,
             }),
-        )?;
-        let mut declarations = lower_declaration_prelude(&analyzed.declarations, &analyzed.plan)?;
-        declarations.append(&mut parts);
-        return Ok(Message {
-            id: String::from("main"),
-            parts: declarations,
-            origin: source_id.map(|source_id| SourceSpan {
-                source_id,
-                byte_start: 0,
-                byte_end: source.len(),
-                line: Some(1),
-                column: Some(1),
-            }),
-            message_source: Some(source.to_string()),
-            upstream_origin: None,
-        });
-    }
-
-    let parts = preprocess_single_message_parts(source, ctx, &analyzed, options, source_id)?;
+        )?
+    } else {
+        lower_pattern_body(source, ctx, &analyzed, options, source_id)?
+    };
+    let mut parts = lower_declaration_prelude(&analyzed.declarations, &analyzed.plan)?;
+    parts.append(&mut body);
     Ok(Message {
         id: String::from("main"),
         parts,
@@ -79,24 +66,17 @@ pub(super) fn parse_single_message(
     })
 }
 
-pub(super) fn validate_and_parse_declarations(
-    source: &str,
-    ctx: SourceContext,
-) -> Result<crate::compiler::syntax::semantic::CanonicalDeclarationPrelude<'_>, CompileError> {
-    crate::compiler::syntax::parser::validate_known_declaration_heads(source, ctx)?;
-    let declarations = crate::compiler::syntax::semantic::parse_declaration_prelude(source, ctx)?;
-    crate::compiler::syntax::semantic::validate_declaration_scope(source, &declarations, ctx)?;
-    crate::compiler::syntax::semantic::validate_no_implicit_redeclaration(source, ctx)?;
-    crate::compiler::syntax::semantic::canonicalize_declaration_prelude(source, declarations, ctx)
-}
-
 fn analyze_single_message(
     source: &str,
     ctx: SourceContext,
     source_id: Option<SourceId>,
 ) -> Result<AnalyzedSingleMessage<'_>, CompileError> {
-    let declarations = validate_and_parse_declarations(source, ctx)?;
-    let doc = crate::compiler::syntax::parser::parse_document(source);
+    let doc = parser::parse_document(source);
+    parser::validate_known_declaration_heads(source, &doc, ctx)?;
+    let declarations = semantic::parse_declaration_prelude_from_document(source, &doc, ctx)?;
+    semantic::validate_declaration_scope(source, &declarations, ctx)?;
+    semantic::validate_no_implicit_redeclaration(source, &doc, ctx)?;
+    let declarations = semantic::canonicalize_declaration_prelude(source, declarations, ctx)?;
     let plan = build_declaration_plan(
         source,
         &declarations,
@@ -114,7 +94,7 @@ fn analyze_single_message(
     })
 }
 
-fn preprocess_single_message_parts(
+fn lower_pattern_body(
     source: &str,
     ctx: SourceContext,
     analyzed: &AnalyzedSingleMessage<'_>,
@@ -140,8 +120,8 @@ fn preprocess_single_message_parts(
 
     let pattern = quoted_pattern.unwrap_or(body);
     let pattern_ctx = pattern_context_for_subslice(source, pattern, ctx);
-    let pattern_node = crate::compiler::syntax::parser::parse_pattern(pattern);
-    let mut parts = lower_pattern_node_to_parts(
+    let pattern_node = parser::parse_pattern(pattern);
+    lower_pattern_node_to_parts(
         pattern,
         &pattern_node,
         pattern_ctx,
@@ -151,10 +131,7 @@ fn preprocess_single_message_parts(
             base_byte: pattern.as_ptr() as usize - source.as_ptr() as usize,
         }),
         has_declarations.then_some(&analyzed.plan),
-    )?;
-    let mut declarations = lower_declaration_prelude(&analyzed.declarations, &analyzed.plan)?;
-    declarations.append(&mut parts);
-    Ok(declarations)
+    )
 }
 
 fn pattern_context_for_subslice(source: &str, pattern: &str, ctx: SourceContext) -> SourceContext {
@@ -173,7 +150,7 @@ fn pattern_context_for_subslice(source: &str, pattern: &str, ctx: SourceContext)
 
 fn split_declarations_and_body_from_doc<'a>(
     source: &'a str,
-    doc: &crate::compiler::syntax::ast::SyntaxDocument<'_>,
+    doc: &SyntaxDocument<'_>,
 ) -> (&'a str, &'a str) {
     if let (Some(first_decl), Some(last_decl)) = (doc.declarations.first(), doc.declarations.last())
     {
