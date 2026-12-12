@@ -1475,16 +1475,16 @@ pub(crate) fn parse_pattern(source: &str) -> PatternNode<'_> {
 /// isolates) is what disambiguates a complex-message declaration prelude
 /// from a simple-message. Anywhere else, `.` is just text.
 ///
-/// This validator delegates to `parse_document`: if the residual body starts
+/// If the residual body after parsing starts
 /// with `.`, we require the following ASCII-alphabetic run to name a known
 /// declaration keyword (`input` / `local` / `match`). Empty alpha run
 /// (`.`, `. foo`, `.1`, `.{`, …) and unknown alpha run (`.bogus`, `.inupt`,
 /// …) both fail here.
 pub(crate) fn validate_known_declaration_heads(
     source: &str,
+    doc: &SyntaxDocument<'_>,
     ctx: crate::compiler::syntax::span::SourceContext,
 ) -> Result<(), CompileError> {
-    let doc = parse_document(source);
     let Some(body) = &doc.body else {
         return Ok(());
     };
@@ -1584,7 +1584,14 @@ fn trim_ignorable_span(source: &str, mut start: usize, mut end: usize) -> Range<
 mod tests {
     use alloc::vec::Vec;
 
-    use super::{find_matching_brace, parse_document, validate_known_declaration_heads};
+    use super::{find_matching_brace, parse_document};
+
+    fn validate_known_declaration_heads(
+        source: &str,
+        ctx: crate::compiler::syntax::span::SourceContext,
+    ) -> Result<(), crate::compiler::CompileError> {
+        super::validate_known_declaration_heads(source, &parse_document(source), ctx)
+    }
     use crate::compiler::syntax::ast::{
         DeclarationKind, DeclarationPayloadNode, ExpressionKindNode, ExpressionNode,
         ExpressionPayloadNode, PatternNode, PatternSegmentNode,
