@@ -626,8 +626,7 @@ impl BuiltinHost {
                 let rendered = render_resolved_number_inner(
                     locale,
                     icu_formatters,
-                    &source,
-                    NumberStyle::Percent,
+                    NumberInput::ScaledPercent(&selection),
                     false,
                 )?;
                 Ok(Value::Formatted(Box::new(ResolvedFormatted::from_parts(
@@ -1148,8 +1147,7 @@ impl Host for BuiltinHost {
                     let Ok(rendered) = render_resolved_number_inner(
                         &self.locale,
                         &mut self.icu_formatters,
-                        number,
-                        number.format.style,
+                        NumberInput::Operand(number),
                         true,
                     ) else {
                         return false;
@@ -1660,7 +1658,7 @@ fn render_resolved_number(
     cache: &mut IcuFormatterCache,
     number: &ResolvedNumber,
 ) -> Result<String, FormatError> {
-    render_resolved_number_inner(locale, cache, number, number.format.style, false)
+    render_resolved_number_inner(locale, cache, NumberInput::Operand(number), false)
         .map(|rendered| rendered.text)
 }
 
@@ -1685,101 +1683,72 @@ impl RenderedNumber {
     }
 }
 
+enum NumberInput<'a> {
+    /// A numeric operand, including `:number style=percent`.
+    Operand(&'a ResolvedNumber),
+    /// The exact scaled amount already computed for `:percent` selection.
+    ScaledPercent(&'a ResolvedNumber),
+}
+
 fn render_resolved_number_inner(
     locale: &Locale,
     cache: &mut IcuFormatterCache,
-    number: &ResolvedNumber,
-    style: NumberStyle,
+    input: NumberInput<'_>,
     structured: bool,
 ) -> Result<RenderedNumber, FormatError> {
+    let (number, style) = match input {
+        NumberInput::Operand(number) => (number, number.format.style),
+        NumberInput::ScaledPercent(number) => (number, NumberStyle::Percent),
+    };
     let format = number.format;
-    if let NumberValue::NonFinite(value) = number.value {
-        let mut rendered = format_signed_string(
-            match format.sign_display {
-                NumberSignDisplay::Auto => SignDisplay::Auto,
-                NumberSignDisplay::Always => SignDisplay::Always,
-                NumberSignDisplay::ExceptZero => SignDisplay::ExceptZero,
-                NumberSignDisplay::Negative => SignDisplay::Negative,
-                NumberSignDisplay::Never => SignDisplay::Never,
-            },
-            value.to_string(),
-        );
+    let sign = match format.sign_display {
+        NumberSignDisplay::Auto => SignDisplay::Auto,
+        NumberSignDisplay::Always => SignDisplay::Always,
+        NumberSignDisplay::ExceptZero => SignDisplay::ExceptZero,
+        NumberSignDisplay::Negative => SignDisplay::Negative,
+        NumberSignDisplay::Never => SignDisplay::Never,
+    };
+    let ascii = |text| {
+        let mut rendered = format_signed_string(sign, text);
         if style == NumberStyle::Percent {
             rendered.push('%');
         }
-        return Ok(RenderedNumber::from_text(
-            rendered,
-            NumberLayout::Ascii,
-            structured,
-        ));
-    }
-    let number_text = number.text();
-    let number_text = if style == NumberStyle::Percent {
-        multiply_decimal_by_100(&number_text)?
-    } else {
-        number_text
+        RenderedNumber::from_text(rendered, NumberLayout::Ascii, structured)
     };
+    if let NumberValue::NonFinite(value) = number.value {
+        return Ok(ascii(value.to_string()));
+    }
+
+    let mut text = number.text();
+    if style == NumberStyle::Percent && matches!(input, NumberInput::Operand(_)) {
+        text = multiply_decimal_by_100(&text)?;
+    }
+    let significant =
+        format.minimum_significant_digits.is_some() || format.maximum_significant_digits.is_some();
+    if significant {
+        let mut decimal = Decimal::from_str(&text)
+            .map_err(|_| implementation_failure(ImplementationFailure::Host))?;
+        apply_significant_digits(&mut decimal, format);
+        text = decimal.to_string();
+    }
     if matches!(
         format.notation,
         NumberNotation::Scientific | NumberNotation::Engineering
     ) {
-        let text = if format.minimum_significant_digits.is_some()
-            || format.maximum_significant_digits.is_some()
-        {
-            let mut decimal = Decimal::from_str(&number_text)
-                .map_err(|_| implementation_failure(ImplementationFailure::Host))?;
-            apply_significant_digits(&mut decimal, format);
-            decimal.to_string()
-        } else {
-            number_text
-        };
-        let mut rendered = format_signed_string(
-            match format.sign_display {
-                NumberSignDisplay::Auto => SignDisplay::Auto,
-                NumberSignDisplay::Always => SignDisplay::Always,
-                NumberSignDisplay::ExceptZero => SignDisplay::ExceptZero,
-                NumberSignDisplay::Negative => SignDisplay::Negative,
-                NumberSignDisplay::Never => SignDisplay::Never,
-            },
-            format_scientific_text(
-                &text,
-                format.minimum_significant_digits.is_some(),
-                format.notation == NumberNotation::Engineering,
-            ),
-        );
-        if style == NumberStyle::Percent {
-            rendered.push('%');
-        }
-        return Ok(RenderedNumber::from_text(
-            rendered,
-            NumberLayout::Ascii,
-            structured,
-        ));
+        return Ok(ascii(format_scientific_text(
+            &text,
+            format.minimum_significant_digits.is_some(),
+            format.notation == NumberNotation::Engineering,
+        )));
     }
-    let text = if format.minimum_significant_digits.is_some()
-        || format.maximum_significant_digits.is_some()
-    {
-        let mut decimal = Decimal::from_str(&number_text)
-            .map_err(|_| implementation_failure(ImplementationFailure::Host))?;
-        apply_significant_digits(&mut decimal, format);
-        decimal.to_string()
-    } else {
-        let text = format_int_or_decimal_with_min_fraction_digits(
-            number_text,
+    if !significant {
+        text = format_int_or_decimal_with_min_fraction_digits(
+            text,
             format.minimum_fraction_digits.map_or(0, usize::from),
         );
-        apply_maximum_fraction_digits(text, format.maximum_fraction_digits.map(usize::from))
-    };
-    let text = format_signed_string(
-        match format.sign_display {
-            NumberSignDisplay::Auto => SignDisplay::Auto,
-            NumberSignDisplay::Always => SignDisplay::Always,
-            NumberSignDisplay::ExceptZero => SignDisplay::ExceptZero,
-            NumberSignDisplay::Negative => SignDisplay::Negative,
-            NumberSignDisplay::Never => SignDisplay::Never,
-        },
-        text,
-    );
+        text = apply_maximum_fraction_digits(text, format.maximum_fraction_digits.map(usize::from));
+    }
+    let text = format_signed_string(sign, text);
     let text = apply_minimum_integer_digits(text, format.minimum_integer_digits.map(usize::from));
     let mut decimal = Decimal::from_str(&text)
         .map_err(|_| implementation_failure(ImplementationFailure::Host))?;
@@ -5546,8 +5515,7 @@ mod tests {
         let rendered = render_resolved_number_inner(
             &locale,
             &mut IcuFormatterCache::default(),
-            &number,
-            number.format.style,
+            NumberInput::Operand(&number),
             true,
         )
         .expect("formatted");
