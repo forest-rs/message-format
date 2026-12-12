@@ -228,7 +228,9 @@ impl Catalog {
         Ok(catalog)
     }
 
-    /// Get an entrypoint pc by message id.
+    /// Get the entry point in [`Self::code`] for a message ID.
+    ///
+    /// Multiple message IDs can share the same program counter.
     #[must_use]
     pub fn message_pc(&self, message_id: &str) -> Option<u32> {
         self.messages
@@ -593,15 +595,21 @@ fn verify_code(
         }
     }
 
-    // Each message starts with an empty stack and no initialized locals.
-    let mut aev = AbstractExecutionVerifier::default();
     for message in messages {
         if !is_boundary(i64::from(message.entry_pc)) {
             return Err(CatalogError::BadPc {
                 pc: message.entry_pc,
             });
         }
-        aev.verify(code, message.entry_pc)?;
+    }
+
+    // All entry points start with the same empty state. Once every target
+    // has passed the boundary check, reuse those bits to visit each PC once.
+    let mut aev = AbstractExecutionVerifier::default();
+    for message in messages {
+        if valid_pcs.replace(message.entry_pc as usize, false) {
+            aev.verify(code, message.entry_pc)?;
+        }
     }
 
     Ok(())
@@ -1245,6 +1253,22 @@ mod tests {
         bytes[chunk_entry_offset(0)..chunk_entry_offset(0) + 4].copy_from_slice(b"JUNK");
         let err = Catalog::from_bytes(&bytes).expect_err("must fail");
         assert_eq!(err, CatalogError::MissingChunk("STRS"));
+    }
+
+    #[test]
+    fn shared_entries_still_check_each_distinct_start_from_an_empty_stack() {
+        let code = TestOps::new().load_arg(0).out_val().halt().build();
+        let check = |third| {
+            let entries = [0, 0, third].map(|entry_pc| MessageEntry {
+                name_str_id: 0,
+                entry_pc,
+            });
+            verify_code(&code, &entries, 1, None, 0)
+        };
+        assert_eq!(check(0), Ok(()));
+        assert_eq!(check(1), Err(CatalogError::BadPc { pc: 1 }));
+        // OutVal succeeds from pc 0 but needs a value when entered directly.
+        assert_eq!(check(5), Err(CatalogError::BadPc { pc: 5 }));
     }
 
     #[test]
