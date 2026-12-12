@@ -62,9 +62,11 @@ Failure state is attached to the value rather than to the following instruction.
 failure from a missing or propagated operand, preventing duplicate selector
 diagnostics while retaining the current expression's fallback text.
 Resolved strings retain raw text and any requested direction metadata
-separately; bidi isolation is applied at output, so later annotations consume
-the raw text. An optionless `:string` leaves direction unspecified, while the
-compiler represents requested default isolation explicitly as `u:dir=auto`.
+separately. Later annotations consume the raw text. When default isolation
+is enabled, the compiler emits `OutArgIsolated`, `OutExprIsolated` or
+`OutValIsolated` at the output site. The VM wraps the same sink events in
+first-strong and pop-directional isolates. A resolved string with explicit
+direction supplies its own controls, so it receives only one pair.
 
 Optionless built-in `:string` resolution uses `ResolveString`, so its semantic
 text and fallback behavior do not depend on a host implementation. A single

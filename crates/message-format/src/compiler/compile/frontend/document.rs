@@ -25,9 +25,8 @@ struct AnalyzedSingleMessage<'a> {
     doc: SyntaxDocument<'a>,
 }
 
-pub(super) fn parse_single_message(
+pub(in crate::compiler::compile) fn parse_single_message(
     source: &str,
-    options: CompileOptions,
     source_id: Option<SourceId>,
 ) -> Result<Message, CompileError> {
     let ctx = SourceContext::Document;
@@ -40,14 +39,13 @@ pub(super) fn parse_single_message(
             ctx,
             &analyzed.plan,
             match_prelude,
-            options,
             source_id.map(|source_id| FunctionOriginContext {
                 source_id,
                 base_byte: 0,
             }),
         )?
     } else {
-        lower_pattern_body(source, ctx, &analyzed, options, source_id)?
+        lower_pattern_body(source, ctx, &analyzed, source_id)?
     };
     let mut parts = lower_declaration_prelude(&analyzed.declarations, &analyzed.plan)?;
     if parts.is_empty() {
@@ -102,7 +100,6 @@ fn lower_pattern_body(
     source: &str,
     ctx: SourceContext,
     analyzed: &AnalyzedSingleMessage<'_>,
-    options: CompileOptions,
     source_id: Option<SourceId>,
 ) -> Result<Vec<Part>, CompileError> {
     let (_, body) = split_declarations_and_body_from_doc(source, &analyzed.doc);
@@ -129,7 +126,6 @@ fn lower_pattern_body(
         pattern,
         &pattern_node,
         pattern_ctx,
-        options,
         source_id.map(|source_id| FunctionOriginContext {
             source_id,
             base_byte: pattern.as_ptr() as usize - source.as_ptr() as usize,

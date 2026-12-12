@@ -134,8 +134,12 @@ pub(super) fn lower_parts(
     func_map: &BTreeMap<FunctionCatalogKey<'_>, u16>,
     literals: &mut LiteralPool,
     code: &mut Vec<u8>,
+    isolate: bool,
 ) -> Result<(), CompileError> {
-    let mut state = LoweringState::default();
+    let mut state = LoweringState {
+        isolate,
+        ..LoweringState::default()
+    };
     lower_parts_inner(parts, string_map, func_map, literals, code, &mut state).map(|_| ())
 }
 
@@ -150,6 +154,7 @@ struct LoweringState<'a> {
     defaults: Vec<DefaultContinuation<'a>>,
     end_jumps: Vec<usize>,
     depth: usize,
+    isolate: bool,
 }
 
 fn lower_parts_inner<'a>(
@@ -194,7 +199,11 @@ fn lower_parts_inner<'a>(
             }
             Part::Literal(value) => {
                 let (off, len) = literals.intern(value)?;
-                code.push(schema::Opcode::OutExpr as u8);
+                code.push(if state.isolate {
+                    schema::Opcode::OutExprIsolated
+                } else {
+                    schema::Opcode::OutExpr
+                } as u8);
                 code.extend_from_slice(&off.to_le_bytes());
                 code.extend_from_slice(&len.to_le_bytes());
             }
@@ -202,17 +211,32 @@ fn lower_parts_inner<'a>(
                 let str_id = *string_map
                     .get(name)
                     .ok_or_else(|| CompileError::internal("missing interned variable"))?;
-                code.push(schema::Opcode::OutArg as u8);
+                code.push(if state.isolate {
+                    schema::Opcode::OutArgIsolated
+                } else {
+                    schema::Opcode::OutArg
+                } as u8);
                 code.extend_from_slice(&str_id.to_le_bytes());
             }
             Part::Local(slot) => {
                 code.push(schema::Opcode::LoadLocal as u8);
                 code.extend_from_slice(&slot.to_le_bytes());
-                code.push(schema::Opcode::OutVal as u8);
+                code.push(if state.isolate {
+                    schema::Opcode::OutValIsolated
+                } else {
+                    schema::Opcode::OutVal
+                } as u8);
             }
             Part::Call(call) => {
                 emit_call(call, string_map, func_map, code)?;
-                code.push(schema::Opcode::OutVal as u8);
+                let isolate = state.isolate
+                    && call.func.name == "string"
+                    && !call.func.options.iter().any(|option| option.key == "u:dir");
+                code.push(if isolate {
+                    schema::Opcode::OutValIsolated
+                } else {
+                    schema::Opcode::OutVal
+                } as u8);
             }
             Part::MarkupOpen { name, options }
             | Part::MarkupClose { name, options }

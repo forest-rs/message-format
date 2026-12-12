@@ -1297,7 +1297,10 @@ where
             | Opcode::OutSlice
             | Opcode::OutExpr
             | Opcode::OutVal
-            | Opcode::OutArg => {
+            | Opcode::OutArg
+            | Opcode::OutArgIsolated
+            | Opcode::OutValIsolated
+            | Opcode::OutExprIsolated => {
                 if opcode == Opcode::OutVal && direct_call_output {
                     direct_call_output = false;
                 } else {
@@ -1449,12 +1452,14 @@ where
             let len = read_u32(catalog.code(), base + 5)?;
             emit_literal_slice(sink, catalog, off, len);
         }
-        Opcode::OutExpr => {
+        Opcode::OutExpr | Opcode::OutExprIsolated => {
             let off = read_u32(catalog.code(), base + 1)?;
             let len = read_u32(catalog.code(), base + 5)?;
-            emit_expr_literal_slice(sink, catalog, off, len);
+            with_isolation(sink, opcode == Opcode::OutExprIsolated, |sink| {
+                emit_expr_literal_slice(sink, catalog, off, len);
+            });
         }
-        Opcode::OutVal => {
+        Opcode::OutVal | Opcode::OutValIsolated => {
             let value = stack.pop().ok_or(FormatError::StackUnderflow)?;
             let value = stored(values, value)?;
             emit_output_value(
@@ -1466,11 +1471,20 @@ where
                     .value(args)
                     .ok_or(FormatError::Trap(Trap::InvalidValueIndex))?,
                 value.id.as_deref(),
+                opcode == Opcode::OutValIsolated,
             );
         }
-        Opcode::OutArg => {
+        Opcode::OutArg | Opcode::OutArgIsolated => {
             let key_id = read_u32(catalog.code(), base + 1)?;
-            emit_arg_direct_or_fallback(sink, catalog, host, index, args, key_id, diagnostics);
+            let isolate = opcode == Opcode::OutArgIsolated;
+            if let Some(value) = args.get_ref(key_id) {
+                emit_output_value(sink, host, index, catalog, value, None, isolate);
+            } else {
+                record_missing_arg(diagnostics, catalog, key_id);
+                with_isolation(sink, isolate, |sink| {
+                    emit_missing_arg(sink, catalog, key_id);
+                });
+            }
         }
         _ => return Err(FormatError::Trap(Trap::InvalidOutputOpcode)),
     }
@@ -2609,6 +2623,18 @@ pub(crate) fn emit_resolved_string<'a, S: FormatSink + ?Sized>(
     }
 }
 
+// Keep formatting and all of its sink events intact. In particular, an
+// isolated number must still use the host's locale and number formatting.
+fn with_isolation<S: FormatSink + ?Sized>(sink: &mut S, isolate: bool, emit: impl FnOnce(&mut S)) {
+    if isolate {
+        sink.bidi_isolation("\u{2068}");
+    }
+    emit(sink);
+    if isolate {
+        sink.bidi_isolation("\u{2069}");
+    }
+}
+
 fn emit_output_value<H: Host, S: FormatSink + ?Sized>(
     sink: &mut S,
     host: &mut H,
@@ -2616,33 +2642,23 @@ fn emit_output_value<H: Host, S: FormatSink + ?Sized>(
     catalog: &Catalog,
     value: &Value,
     id: Option<&str>,
+    isolate: bool,
 ) {
-    let mut forwarded = match id {
-        Some(id) => SinkForward::identified(sink, id),
-        None => SinkForward::new(sink),
-    };
-    if !host.format_default_to(catalog, index, value, &mut forwarded) {
-        emit_value_ref(&mut forwarded, catalog, value);
-    }
+    // A resolved string with direction metadata already emits its own controls.
+    let isolate = isolate
+        && !matches!(value, Value::String(s) if s.direction != StringDirection::Unspecified);
+    with_isolation(sink, isolate, |sink| {
+        let mut forwarded = match id {
+            Some(id) => SinkForward::identified(sink, id),
+            None => SinkForward::new(sink),
+        };
+        if !host.format_default_to(catalog, index, value, &mut forwarded) {
+            emit_value_ref(&mut forwarded, catalog, value);
+        }
+    });
 }
 
-fn emit_arg_direct_or_fallback<H: Host, S: FormatSink + ?Sized>(
-    sink: &mut S,
-    catalog: &Catalog,
-    host: &mut H,
-    index: &H::CatalogIndex,
-    args: &dyn Args,
-    key_id: StrId,
-    diagnostics: &mut Option<&mut dyn DiagnosticsSink>,
-) {
-    if let Some(value) = args.get_ref(key_id) {
-        emit_output_value(sink, host, index, catalog, value, None);
-        return;
-    }
-
-    // Fallback: render {$varname} per TR35 §16.
-    // Record an unresolved-variable error for format_with_diagnostics callers.
-    record_missing_arg(diagnostics, catalog, key_id);
+fn emit_missing_arg<S: FormatSink + ?Sized>(sink: &mut S, catalog: &Catalog, key_id: StrId) {
     let key = format_id(catalog, key_id);
     let mut fallback = String::with_capacity(key.len() + 3);
     fallback.push('{');

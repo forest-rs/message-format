@@ -83,6 +83,12 @@ pub enum Opcode {
     SelectLocal = 0x26,
     /// Select an optionless built-in string argument directly.
     SelectStringArg = 0x27,
+    /// Pop and output a value with default bidi isolation.
+    OutValIsolated = 0x28,
+    /// Output a literal expression slice with default bidi isolation.
+    OutExprIsolated = 0x29,
+    /// Output an argument directly with default bidi isolation.
+    OutArgIsolated = 0x2A,
     /// Begin select dispatch.
     SelectBegin = 0x30,
     /// Case compare against string-pool id.
@@ -122,9 +128,9 @@ impl Opcode {
             Self::ResolveString => 1,
             Self::OutLit => 5,
             Self::OutSlice => 9,
-            Self::OutVal => 1,
-            Self::OutExpr => 9,
-            Self::OutArg => 5,
+            Self::OutVal | Self::OutValIsolated => 1,
+            Self::OutExpr | Self::OutExprIsolated => 9,
+            Self::OutArg | Self::OutArgIsolated => 5,
             Self::SelectArg | Self::SelectStringArg => 5,
             Self::SelectBegin => 1,
             Self::CaseStr => 9,
@@ -163,6 +169,9 @@ impl TryFrom<u8> for Opcode {
             0x25 => Ok(Self::SelectArg),
             0x26 => Ok(Self::SelectLocal),
             0x27 => Ok(Self::SelectStringArg),
+            0x28 => Ok(Self::OutValIsolated),
+            0x29 => Ok(Self::OutExprIsolated),
+            0x2A => Ok(Self::OutArgIsolated),
             0x30 => Ok(Self::SelectBegin),
             0x31 => Ok(Self::CaseStr),
             0x32 => Ok(Self::CaseDefault),

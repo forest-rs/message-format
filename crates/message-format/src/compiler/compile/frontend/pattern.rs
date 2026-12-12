@@ -22,7 +22,6 @@ pub(super) fn lower_pattern_node_to_parts(
     source: &str,
     pattern: &crate::compiler::syntax::ast::PatternNode<'_>,
     ctx: SourceContext,
-    options: CompileOptions,
     function_origin: Option<FunctionOriginContext>,
     plan: Option<&DeclarationPlan>,
 ) -> Result<Vec<Part>, CompileError> {
@@ -57,7 +56,6 @@ pub(super) fn lower_pattern_node_to_parts(
                     source,
                     expr.as_ref(),
                     ExpressionLoweringContext {
-                        default_bidi_isolation: options.default_bidi_isolation,
                         ctx,
                         function_origin,
                     },
@@ -72,7 +70,7 @@ pub(super) fn lower_pattern_node_to_parts(
     Ok(parts)
 }
 
-pub(super) fn lower_expression_node_to_part(
+pub(in crate::compiler::compile) fn lower_expression_node_to_part(
     source: &str,
     expr: &crate::compiler::syntax::ast::ExpressionNode<'_>,
     ctx: SourceContext,
@@ -81,7 +79,10 @@ pub(super) fn lower_expression_node_to_part(
     lower_expression_node_to_part_with_context(
         source,
         expr,
-        ExpressionLoweringContext::without_default_bidi(ctx, function_origin),
+        ExpressionLoweringContext {
+            ctx,
+            function_origin,
+        },
         None,
         None,
     )
@@ -110,22 +111,8 @@ pub(super) fn lower_declaration_prelude(
 
 #[derive(Clone, Copy)]
 struct ExpressionLoweringContext {
-    default_bidi_isolation: bool,
     ctx: SourceContext,
     function_origin: Option<FunctionOriginContext>,
-}
-
-impl ExpressionLoweringContext {
-    const fn without_default_bidi(
-        ctx: SourceContext,
-        function_origin: Option<FunctionOriginContext>,
-    ) -> Self {
-        Self {
-            default_bidi_isolation: false,
-            ctx,
-            function_origin,
-        }
-    }
 }
 
 fn lower_expression_node_to_part_with_context(
@@ -191,15 +178,6 @@ fn lower_expression_payload_node_to_part(
             let var = crate::compiler::syntax::semantic::parse_prefixed_variable_token(
                 &full, line, column,
             )?;
-            if context.default_bidi_isolation {
-                let mut call = CallExpr {
-                    operand: Operand::Var(var),
-                    func: FunctionSpec::new("string").option_literal("u:dir", "\0inherit"),
-                    fallback: None,
-                };
-                resolve_call(&mut call, plan, excluded);
-                return Ok(Part::Call(call));
-            }
             if let Some(plan) = plan {
                 return Ok(part_from_reference(
                     plan.resolve_reference(&var, excluded),
@@ -216,7 +194,6 @@ fn lower_expression_payload_node_to_part(
                 ctx,
             )?;
             func_spec.origin = function_spec_origin(&call.function, source, context);
-            apply_default_bidi_direction(&mut func_spec, context);
             match &call.operand {
                 crate::compiler::syntax::ast::CallOperandNode::Var(var) => {
                     let mut full = String::from("$");
@@ -272,7 +249,6 @@ fn lower_expression_payload_node_to_part(
                 let mut func_spec =
                     crate::compiler::syntax::semantic::parse_function_spec_node(source, func, ctx)?;
                 func_spec.origin = function_spec_origin(func, source, context);
-                apply_default_bidi_direction(&mut func_spec, context);
                 let value = if literal.value.trim().is_empty() {
                     String::new()
                 } else {
@@ -289,13 +265,6 @@ fn lower_expression_payload_node_to_part(
                 return Ok(Part::Call(call));
             }
             let value = parse_literal_text(literal.value.trim(), line)?;
-            if context.default_bidi_isolation {
-                return Ok(Part::Call(CallExpr {
-                    operand: lower_literal_expression_operand(&literal.value_span, value, source),
-                    func: FunctionSpec::new("string").option_literal("u:dir", "\0inherit"),
-                    fallback: None,
-                }));
-            }
             Ok(Part::Literal(value))
         }
     }
@@ -403,16 +372,6 @@ pub(super) fn resolve_call_options(call: &mut CallExpr, plan: &DeclarationPlan) 
     }
     if let Operand::Call(nested) = &mut call.operand {
         resolve_call_options(nested, plan);
-    }
-}
-
-fn apply_default_bidi_direction(func: &mut FunctionSpec, context: ExpressionLoweringContext) {
-    if context.default_bidi_isolation
-        && func.name == "string"
-        && !func.options.iter().any(|option| option.key == "u:dir")
-    {
-        func.options
-            .push(FunctionOption::literal("u:dir", "\0inherit"));
     }
 }
 

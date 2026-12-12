@@ -22,17 +22,10 @@ pub(super) fn lower_raw_match_ir(
     ctx: SourceContext,
     plan: &DeclarationPlan,
     match_prelude: MatchDeclarationPrelude<'_>,
-    options: CompileOptions,
     function_origin: Option<FunctionOriginContext>,
 ) -> Result<Vec<Part>, CompileError> {
-    let mut arms = lower_match_arm_patterns(
-        source,
-        match_prelude.variants,
-        plan,
-        ctx,
-        options,
-        function_origin,
-    )?;
+    let mut arms =
+        lower_match_arm_patterns(source, match_prelude.variants, plan, ctx, function_origin)?;
     let mut selectors = Vec::with_capacity(match_prelude.selectors.len());
     for selector in match_prelude.selectors {
         selectors.push(analyze_selector(source, ctx, &selector.canonical, plan)?);
@@ -178,7 +171,6 @@ fn lower_match_arm_patterns<'a>(
     arms: Vec<MatchVariantPrelude<'a>>,
     plan: &DeclarationPlan,
     ctx: SourceContext,
-    options: CompileOptions,
     function_origin: Option<FunctionOriginContext>,
 ) -> Result<Vec<LoweredMatchArm<'a>>, CompileError> {
     let mut out = Vec::with_capacity(arms.len());
@@ -194,14 +186,8 @@ fn lower_match_arm_patterns<'a>(
             }
             other => other,
         };
-        let parts = lower_pattern_node_to_parts(
-            source,
-            arm.pattern,
-            arm_ctx,
-            options,
-            function_origin,
-            Some(plan),
-        )?;
+        let parts =
+            lower_pattern_node_to_parts(source, arm.pattern, arm_ctx, function_origin, Some(plan))?;
         out.push(LoweredMatchArm {
             keys: arm.keys,
             parts,
