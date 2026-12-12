@@ -297,8 +297,8 @@ fn manifest_errors_use_document_coordinates_in_patterns() {
 fn repeated_match_prefix_keeps_the_first_key_origin() {
     let source = ".input {$x :string}\n.input {$y :string}\n.match $x $y\n\
                   |e\u{301}| one {{first}}\né two {{second}}\n* * {{fallback}}";
-    let message = parse_single_message(source, Some(SourceId(7))).expect("valid match");
-    let Some(Part::Select(select)) = message.parts.last() else {
+    let parts = parse_message_parts(source, SourceId(7)).expect("valid match");
+    let Some(Part::Select(select)) = parts.last() else {
         panic!("expected a match");
     };
     assert_eq!(select.arms.len(), 1);
@@ -403,8 +403,8 @@ fn interleaved_prefixes_preserve_source_order_at_each_level() {
         "z b {{first}}\na y {{second}}\n* z {{wildcard}}\n",
         "z a {{third}}\n* * {{fallback}}\na x {{last}}",
     );
-    let message = parse_single_message(source, Some(SourceId(0))).expect("valid match");
-    let Some(Part::Select(select)) = message.parts.last() else {
+    let parts = parse_message_parts(source, SourceId(0)).expect("valid match");
+    let Some(Part::Select(select)) = parts.last() else {
         panic!("expected a match");
     };
     assert_eq!(select.arms.len(), 2);

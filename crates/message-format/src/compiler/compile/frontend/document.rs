@@ -1,10 +1,7 @@
 // Copyright 2026 the Message Format Authors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-use alloc::{
-    string::{String, ToString},
-    vec::Vec,
-};
+use alloc::vec::Vec;
 
 use super::*;
 use crate::compiler::syntax::{ast::SyntaxDocument, parser, semantic, span::SourceContext};
@@ -21,10 +18,10 @@ struct AnalyzedSingleMessage<'a> {
     doc: SyntaxDocument<'a>,
 }
 
-pub(in crate::compiler::compile) fn parse_single_message(
+pub(in crate::compiler::compile) fn parse_message_parts(
     source: &str,
-    source_id: Option<SourceId>,
-) -> Result<Message, CompileError> {
+    source_id: SourceId,
+) -> Result<Vec<Part>, CompileError> {
     let ctx = SourceContext::START;
     let analyzed = analyze_single_message(source, ctx, source_id)?;
     let mut body = if let Some(match_prelude) =
@@ -35,7 +32,7 @@ pub(in crate::compiler::compile) fn parse_single_message(
             ctx,
             &analyzed.plan,
             match_prelude,
-            source_id.map(|source_id| FunctionOriginContext {
+            Some(FunctionOriginContext {
                 source_id,
                 base_byte: 0,
             }),
@@ -49,25 +46,13 @@ pub(in crate::compiler::compile) fn parse_single_message(
     } else {
         parts.append(&mut body);
     }
-    Ok(Message {
-        id: String::from("main"),
-        parts,
-        origin: source_id.map(|source_id| SourceSpan {
-            source_id,
-            byte_start: 0,
-            byte_end: source.len(),
-            line: Some(1),
-            column: Some(1),
-        }),
-        message_source: Some(source.to_string()),
-        upstream_origin: None,
-    })
+    Ok(parts)
 }
 
 fn analyze_single_message(
     source: &str,
     ctx: SourceContext,
-    source_id: Option<SourceId>,
+    source_id: SourceId,
 ) -> Result<AnalyzedSingleMessage<'_>, CompileError> {
     let doc = parser::parse_document(source);
     parser::validate_known_declaration_heads(source, &doc, ctx)?;
@@ -80,7 +65,7 @@ fn analyze_single_message(
         &declarations,
         &doc,
         ctx,
-        source_id.map(|source_id| FunctionOriginContext {
+        Some(FunctionOriginContext {
             source_id,
             base_byte: 0,
         }),
@@ -96,9 +81,19 @@ fn lower_pattern_body(
     source: &str,
     ctx: SourceContext,
     analyzed: &AnalyzedSingleMessage<'_>,
-    source_id: Option<SourceId>,
+    source_id: SourceId,
 ) -> Result<Vec<Part>, CompileError> {
-    let (_, body) = split_declarations_and_body_from_doc(source, &analyzed.doc);
+    let doc = &analyzed.doc;
+    let body = match doc.declarations.last() {
+        Some(last) => {
+            let start = doc
+                .body
+                .as_ref()
+                .map_or(last.span.end, |body| body.span.start);
+            &source[start..]
+        }
+        None => source,
+    };
     let (line, _) = ctx.position();
     ensure_well_formed_quoted_pattern_body(body, line)?;
 
@@ -126,28 +121,10 @@ fn lower_pattern_body(
         pattern,
         &pattern_node,
         pattern_ctx.for_subslice(),
-        source_id.map(|source_id| FunctionOriginContext {
+        Some(FunctionOriginContext {
             source_id,
             base_byte,
         }),
         has_declarations.then_some(&analyzed.plan),
     )
-}
-
-fn split_declarations_and_body_from_doc<'a>(
-    source: &'a str,
-    doc: &SyntaxDocument<'_>,
-) -> (&'a str, &'a str) {
-    if let (Some(first_decl), Some(last_decl)) = (doc.declarations.first(), doc.declarations.last())
-    {
-        let body_start = doc
-            .body
-            .as_ref()
-            .map_or(last_decl.span.end, |body| body.span.start);
-        return (
-            &source[first_decl.span.start..last_decl.span.end],
-            &source[body_start..],
-        );
-    }
-    ("", source)
 }

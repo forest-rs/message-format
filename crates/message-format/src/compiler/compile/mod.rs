@@ -40,7 +40,7 @@ mod translation;
 pub use translation::UnexpectedArgument;
 
 pub use error::{CompileError, DiagnosticContext};
-use frontend::parse_single_message;
+use frontend::parse_message_parts;
 use interning::{collect_catalog_items, function_dynamic_options};
 use lowering::{LiteralPool, lower_parts};
 
@@ -436,25 +436,11 @@ impl CatalogBuilder {
         let source_id = self
             .register_source(input.name, input.kind)
             .map_err(|error| BuildError::error(None, error))?;
-        let mut message = parse_single_message(input.source, Some(source_id)).map_err(|error| {
-            BuildError::error(
-                Some(Box::new(BuildErrorContext {
-                    source: self.sources[source_id.0 as usize].clone(),
-                    message_id: input.message_id.to_string(),
-                    message_source: Some(input.source.to_string()),
-                    message_origin: Some(SourceSpan {
-                        source_id,
-                        byte_start: 0,
-                        byte_end: input.source.len(),
-                        line: Some(1),
-                        column: Some(1),
-                    }),
-                })),
-                error,
-            )
-        })?;
-        message.id = input.message_id.to_string();
-        self.messages.push(message);
+        let resource = MessageResource::new(input.message_id, input.source)
+            .origin(whole_message_span(input.source));
+        let source = &self.sources[source_id.0 as usize];
+        self.messages
+            .push(parse_message_resource(resource, source)?);
         Ok(source_id)
     }
 
@@ -541,8 +527,7 @@ pub fn compile_str(source: &str) -> Result<Vec<u8>, CompileError> {
 pub fn compile(source: &str, options: CompileOptions) -> Result<Vec<u8>, CompileError> {
     #[cfg(feature = "profiling")]
     profiling::function_scope!();
-    let message = parse_single_message(source, Some(SourceId(0)))?;
-    compile_bytes(core::slice::from_ref(&message), options, None)
+    compile_source(source, options, None)
 }
 
 /// Compile source text using a function manifest for custom compile-time validation.
@@ -556,8 +541,7 @@ pub fn compile_with_manifest(
 ) -> Result<Vec<u8>, CompileError> {
     #[cfg(feature = "profiling")]
     profiling::function_scope!();
-    let message = parse_single_message(source, Some(SourceId(0)))?;
-    compile_bytes(core::slice::from_ref(&message), options, Some(manifest))
+    compile_source(source, options, Some(manifest))
 }
 
 /// Compile multiple explicitly keyed MF2 message inputs into one catalog with provenance.
@@ -600,6 +584,35 @@ pub fn compile_resources_with_manifest(
     #[cfg(feature = "profiling")]
     profiling::function_scope!();
     compile_resources_batch(inputs, options, Some(manifest))
+}
+
+fn compile_source(
+    source: &str,
+    options: CompileOptions,
+    manifest: Option<&FunctionManifest>,
+) -> Result<Vec<u8>, CompileError> {
+    let id = SourceId(0);
+    let parts = parse_message_parts(source, id)?;
+    let message = Message {
+        id: String::from("main"),
+        parts,
+        origin: Some(resource_span_to_source_span(
+            &whole_message_span(source),
+            id,
+        )),
+        message_source: None,
+        upstream_origin: None,
+    };
+    compile_bytes(&[message], options, manifest)
+}
+
+fn whole_message_span(source: &str) -> ResourceSpan {
+    ResourceSpan {
+        byte_start: 0,
+        byte_end: source.len(),
+        line: Some(1),
+        column: Some(1),
+    }
 }
 
 fn compile_inputs_batch<'a>(
@@ -871,13 +884,14 @@ fn parse_message_resource(
         .origin
         .as_ref()
         .map(|span| resource_span_to_source_span(span, source.id));
-    match parse_single_message(&resource.source, Some(source.id)) {
-        Ok(mut message) => {
-            message.id = resource.id;
-            message.origin = origin;
-            message.upstream_origin = resource.upstream_origin;
-            Ok(message)
-        }
+    match parse_message_parts(&resource.source, source.id) {
+        Ok(parts) => Ok(Message {
+            id: resource.id,
+            parts,
+            origin,
+            message_source: Some(resource.source),
+            upstream_origin: resource.upstream_origin,
+        }),
         Err(error) => Err(BuildError::error(
             Some(Box::new(BuildErrorContext {
                 source: source.clone(),

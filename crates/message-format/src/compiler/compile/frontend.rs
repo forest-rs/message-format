@@ -10,7 +10,7 @@ mod matching;
 mod pattern;
 mod raw_match;
 
-pub(super) use document::parse_single_message;
+pub(super) use document::parse_message_parts;
 pub(crate) use matching::{BuiltinNumericSelectorMode, builtin_numeric_selector_mode};
 pub(super) use pattern::lower_expression_node_to_part;
 
