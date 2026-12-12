@@ -335,6 +335,35 @@ fn leaf_selects_fall_through_on_a_miss_and_share_the_default() {
 }
 
 #[test]
+fn equal_sibling_arms_share_code_and_preserve_their_keys() {
+    let bytes = compile_str(
+        ".input {$x :string} .match $x a {{A}} b {{A}} c {{}} d {{}} e {{E}} * {{other}}",
+    )
+    .unwrap();
+    let catalog = Catalog::from_vec(bytes).unwrap();
+    let instructions = opcodes(&catalog);
+    let count = |op| instructions.iter().filter(|&&item| item == op).count();
+    assert_eq!(count(schema::Opcode::CaseStr), 5);
+    assert_eq!(count(schema::Opcode::OutSlice), 3);
+    assert_eq!(count(schema::Opcode::Jmp), 3);
+    let mut formatter = Formatter::new(&catalog, NoopHost).unwrap();
+    for (key, expected) in [
+        ("a", "A"),
+        ("b", "A"),
+        ("c", ""),
+        ("d", ""),
+        ("e", "E"),
+        ("f", "other"),
+    ] {
+        let args = [arg(&catalog, "x", Value::from(key))];
+        assert_eq!(
+            formatter.format_by_id_for_test("main", &args).unwrap(),
+            expected
+        );
+    }
+}
+
+#[test]
 fn inherited_misses_only_jump_forward_to_the_parent_default() {
     let bytes = compile_str(
         ".input {$x :string} .input {$y :string} .match $x $y a b {{hit}} * * {{miss}}",
