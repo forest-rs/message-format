@@ -102,7 +102,7 @@ pub(super) fn build_nested_match_ir(
     let mut exact_keys = Vec::new();
     for idx in candidates {
         let key = &arms[*idx].keys[level];
-        if !key.is_default && seen.insert(key.key.clone()) {
+        if !key.is_default && seen.insert(key.key.as_str()) {
             exact_keys.push(key.clone());
         }
     }
@@ -184,10 +184,10 @@ fn build_numeric_match_ir(
             continue;
         }
         if parse_number_literal(&key.key).is_some() {
-            if seen_exact.insert(key.key.clone()) {
+            if seen_exact.insert(key.key.as_str()) {
                 exact_keys.push(key.clone());
             }
-        } else if seen_keyword.insert(key.key.clone()) {
+        } else if seen_keyword.insert(key.key.as_str()) {
             keyword_keys.push(key.clone());
         }
     }
@@ -252,46 +252,26 @@ fn build_leaf_match_ir(
     fallback: Option<&[Part]>,
     line: usize,
 ) -> Result<Vec<Part>, CompileError> {
-    let mut first_default = None;
-    let mut seen = BTreeSet::new();
-    let mut exact_keys = Vec::new();
-    let mut first_exact = BTreeMap::new();
-
-    for (position, idx) in candidates.iter().copied().enumerate() {
-        let key = &arms[idx].keys[level];
-        if key.is_default {
-            first_default.get_or_insert((position, idx));
-            continue;
+    // Each recursion step fixes one exact key or wildcard. Candidates at
+    // a leaf thus share a prefix, and validation has already rejected
+    // duplicate tuples. The remaining keys are unique in source order.
+    let default = candidates
+        .iter()
+        .copied()
+        .find(|&idx| arms[idx].keys[level].is_default);
+    let mut lowered_arms = Vec::with_capacity(candidates.len() - usize::from(default.is_some()));
+    for &idx in candidates {
+        let arm = &arms[idx];
+        let key = &arm.keys[level];
+        if !key.is_default {
+            lowered_arms.push(select_arm_from_key(key.clone(), arm.parts.clone()));
         }
-        if seen.insert(key.key.clone()) {
-            exact_keys.push(key.clone());
-            first_exact.insert(key.key.clone(), (position, idx));
-        }
     }
-
-    let default = if let Some((_, idx)) = first_default {
-        arms[idx].parts.clone()
-    } else {
-        fallback
-            .map(|parts| parts.to_vec())
-            .ok_or(CompileError::invalid_expr(line))?
-    };
-    if exact_keys.is_empty() {
-        return Ok(vec![Part::Select(SelectExpr {
-            selector: selectors[level].clone(),
-            arms: Vec::new(),
-            default,
-        })]);
-    }
-
-    let mut lowered_arms = Vec::with_capacity(exact_keys.len());
-    for key in exact_keys {
-        let exact = first_exact
-            .get(&key.key)
-            .copied()
-            .ok_or(CompileError::invalid_expr(line))?;
-        lowered_arms.push(select_arm_from_key(key, arms[exact.1].parts.clone()));
-    }
+    let default = default
+        .map(|idx| arms[idx].parts.as_slice())
+        .or(fallback)
+        .ok_or_else(|| CompileError::invalid_expr(line))?
+        .to_vec();
 
     Ok(vec![Part::Select(SelectExpr {
         selector: selectors[level].clone(),
