@@ -1065,7 +1065,7 @@ impl Host for BuiltinHost {
                 sink.expression(value.text());
                 return true;
             }
-            let locale = structured.then(|| Cow::Owned(self.locale.to_string()));
+            let locale = structured.then(|| self.locale.write_to_string());
             emit_resolved_string(sink, value, locale);
             return true;
         }
@@ -1108,7 +1108,7 @@ impl Host for BuiltinHost {
                 sink.formatted_value(&FormattedValue {
                     kind: value.kind,
                     value: Cow::Borrowed(value.text()),
-                    locale: Some(Cow::Owned(self.locale.to_string())),
+                    locale: Some(self.locale.write_to_string()),
                     id: None,
                     direction: self.direction,
                     fields: &fields,
@@ -1127,7 +1127,7 @@ impl Host for BuiltinHost {
                 sink.formatted_value(&FormattedValue {
                     kind: FormattedValueKind::Number,
                     value: Cow::Borrowed(rendered.text.as_str()),
-                    locale: Some(Cow::Owned(self.locale.to_string())),
+                    locale: Some(self.locale.write_to_string()),
                     id: None,
                     direction: self.direction,
                     fields: &rendered.fields,
@@ -3716,6 +3716,8 @@ mod tests {
     #[derive(Default)]
     struct StructuredSink {
         kind: Option<FormattedValueKind>,
+        locale: Option<String>,
+        borrowed_locale: bool,
         value: String,
         fields: Vec<(String, String)>,
     }
@@ -3739,6 +3741,8 @@ mod tests {
 
         fn formatted_value(&mut self, value: &FormattedValue<'_>) {
             self.kind = Some(value.kind);
+            self.locale = value.locale.as_deref().map(ToString::to_string);
+            self.borrowed_locale = matches!(value.locale, Some(Cow::Borrowed(_)));
             self.value.push_str(&value.value);
             self.fields.extend(
                 value
@@ -4230,6 +4234,28 @@ mod tests {
             panic!("test:select must return a resolved selector");
         };
         assert_eq!(value.text(), "1");
+    }
+
+    #[test]
+    fn structured_parts_borrow_simple_locales_and_preserve_extensions() {
+        let mut host = builtin_host(&["string", "number", "date"]);
+        for tag in ["en", "fr-CA-u-nu-latn"] {
+            host.host = BuiltinHost::new(&tag.parse().expect("locale")).expect("host");
+            for (id, input) in [
+                (0, Value::from("hello")),
+                (1, Value::Int(42)),
+                (2, Value::from("2026-06-01")),
+            ] {
+                let value = host
+                    .call(id, &[input], FunctionOptions::new(&[]))
+                    .expect("resolved");
+                let part = host.structured(&value);
+                assert_eq!(part.locale.as_deref(), Some(tag));
+                if tag == "en" {
+                    assert!(part.borrowed_locale);
+                }
+            }
+        }
     }
 
     #[test]
