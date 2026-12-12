@@ -5,12 +5,12 @@
 
 use alloc::string::ToString;
 use alloc::{boxed::Box, collections::BTreeMap, string::String, vec::Vec};
-use core::{error::Error, fmt, num::NonZeroU8};
+use core::{error::Error, fmt, num::NonZeroU8, ops::Range};
 
 use crate::common::text::normalized_name;
 use crate::runtime::Catalog;
 
-use fixed_decimal::Decimal;
+use fixed_decimal::{Decimal, Sign};
 use icu_datetime::fieldsets::enums::CompositeFieldSet;
 use icu_datetime::options::{Length, TimePrecision};
 use icu_datetime::preferences::HourCycle;
@@ -90,7 +90,10 @@ pub(crate) enum ResolvedPresentation {
         selection: ResolvedNumber,
         layout: NumberLayout,
     },
-    Currency(ResolvedCurrencyOptions),
+    Currency {
+        options: ResolvedCurrencyOptions,
+        layout: CurrencyLayout,
+    },
     DateTime(ResolvedDateTimeOptions),
 }
 
@@ -115,6 +118,17 @@ pub(crate) enum ResolvedDateTimeOptions {
         field_set: CompositeFieldSet,
         hour_cycle: Option<HourCycle>,
     },
+}
+
+/// Byte ranges within the stored presentation, after ICU rounds the amount.
+/// The sign surrounds the entire pattern, including its currency affixes.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct CurrencyLayout {
+    pub(crate) integer: Range<usize>,
+    pub(crate) fraction: Range<usize>,
+    pub(crate) prefix: u16,
+    pub(crate) suffix: u16,
+    pub(crate) sign: Sign,
 }
 
 /// Currency options retained across annotations of a resolved currency value.
@@ -157,7 +171,7 @@ impl ResolvedFormatted {
     pub(crate) fn kind(&self) -> super::vm::FormattedValueKind {
         use super::vm::FormattedValueKind;
         match self.presentation {
-            ResolvedPresentation::Percent { .. } | ResolvedPresentation::Currency(_) => {
+            ResolvedPresentation::Percent { .. } | ResolvedPresentation::Currency { .. } => {
                 FormattedValueKind::Number
             }
             ResolvedPresentation::DateTime(_) => FormattedValueKind::DateTime,
