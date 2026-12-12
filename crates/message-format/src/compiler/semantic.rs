@@ -180,7 +180,7 @@ pub enum Part {
     Local(u32),
     /// Function call on one operand.
     Call(CallExpr),
-    /// Select expression with case arms and a required default arm.
+    /// Select expression with case arms and an explicit or inherited default.
     Select(SelectExpr),
     /// Validate one local selector before generated match dispatch.
     CheckSelector(u32),
@@ -441,8 +441,11 @@ pub struct SelectExpr {
     pub selector: SelectorExpr,
     /// Non-default case arms.
     pub arms: Vec<SelectArm>,
-    /// Default arm parts.
-    pub default: Vec<Part>,
+    /// Parts to render when no arm matches. An empty vector is a successful
+    /// match that emits nothing. With `None`, a miss retries the nearest
+    /// enclosing select's default instead. A select inside a default arm
+    /// cannot retry that same arm. Compilation fails if no default is in scope.
+    pub default: Option<Vec<Part>>,
 }
 
 impl SelectExpr {
@@ -458,7 +461,7 @@ impl SelectExpr {
 pub struct SelectExprBuilder {
     selector: SelectorExpr,
     arms: Vec<SelectArm>,
-    default: Vec<Part>,
+    default: Option<Vec<Part>>,
 }
 
 impl SelectExprBuilder {
@@ -468,7 +471,7 @@ impl SelectExprBuilder {
         Self {
             selector,
             arms: Vec::new(),
-            default: Vec::new(),
+            default: Some(Vec::new()),
         }
     }
 
@@ -479,10 +482,34 @@ impl SelectExprBuilder {
         self
     }
 
-    /// Set the default arm parts.
+    /// Set the default arm parts. The builder starts with an empty default
+    /// that emits nothing.
     #[must_use]
     pub fn default(mut self, parts: impl Into<Vec<Part>>) -> Self {
-        self.default = parts.into();
+        self.default = Some(parts.into());
+        self
+    }
+
+    /// On a miss, try the enclosing select's default. Use this in a nested
+    /// case arm when modeling a match with more than one selector. A miss
+    /// skips the rest of that case. An explicit [empty default](Self::default)
+    /// instead continues with the next part.
+    ///
+    /// ```
+    /// use message_format::compiler::semantic::{Part, SelectExpr, SelectorExpr};
+    ///
+    /// let size = SelectExpr::builder(SelectorExpr::var("size"))
+    ///     .arm("large", vec![Part::text("Large tea")])
+    ///     .inherit_default()
+    ///     .build();
+    /// let drink = SelectExpr::builder(SelectorExpr::var("drink"))
+    ///     .arm("tea", vec![Part::Select(size)])
+    ///     .default(vec![Part::text("Choose a drink")])
+    ///     .build();
+    /// ```
+    #[must_use]
+    pub fn inherit_default(mut self) -> Self {
+        self.default = None;
         self
     }
 
@@ -767,7 +794,7 @@ mod tests {
                     parts: vec![Part::Text(String::from("Good evening"))],
                     origin: None,
                 }],
-                default: vec![Part::Text(String::from("Hi"))],
+                default: Some(vec![Part::Text(String::from("Hi"))]),
             }
         );
     }

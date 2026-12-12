@@ -331,10 +331,94 @@ fn interleaved_prefixes_preserve_source_order_at_each_level() {
         let [Part::Select(child)] = arm.parts.as_slice() else {
             panic!("expected a second selector");
         };
+        assert!(child.default.is_none());
         assert_eq!(child.arms.len(), 2);
         assert_eq!(child.arms[0].key, keys[0]);
         assert_eq!(child.arms[1].key, keys[1]);
     }
+}
+
+#[test]
+fn inherited_miss_exits_the_case_while_an_empty_default_continues() {
+    for (inherit, expected) in [(true, "fallback"), (false, "tail")] {
+        let child = SelectExpr::builder(SelectorExpr::var("y")).inherit_default();
+        let child = if inherit {
+            child
+        } else {
+            child.default(vec![])
+        };
+        let parent = SelectExpr::builder(SelectorExpr::var("x"))
+            .arm("a", vec![Part::Select(child.build()), Part::text("tail")])
+            .default(vec![Part::text("fallback")])
+            .build();
+        let mut builder = CatalogBuilder::new();
+        builder
+            .add_message(Message::builder("main").select(parent).build())
+            .unwrap();
+        let compiled = expect_compiled(builder.compile());
+        let catalog = Catalog::from_bytes(&compiled.bytes).unwrap();
+        let args = [
+            arg(&catalog, "x", Value::from("a")),
+            arg(&catalog, "y", Value::from("b")),
+        ];
+        let mut formatter = Formatter::new(&catalog, NoopHost).unwrap();
+        assert_eq!(
+            formatter.format_by_id_for_test("main", &args).unwrap(),
+            expected
+        );
+    }
+}
+
+#[test]
+fn an_explicit_empty_wildcard_does_not_retry_a_broader_match() {
+    let bytes = compile_str(
+        ".input {$x :string} .input {$y :string} .match $x $y a * {{}} * * {{fallback}}",
+    )
+    .unwrap();
+    let catalog = Catalog::from_bytes(&bytes).unwrap();
+    let args = [
+        arg(&catalog, "x", Value::from("a")),
+        arg(&catalog, "y", Value::from("b")),
+    ];
+    let mut formatter = Formatter::new(&catalog, NoopHost).unwrap();
+    assert_eq!(formatter.format_by_id_for_test("main", &args).unwrap(), "");
+}
+
+#[test]
+fn a_select_cannot_inherit_the_default_it_is_inside() {
+    let inner = SelectExpr::builder(SelectorExpr::var("y"))
+        .inherit_default()
+        .build();
+    let outer = SelectExpr::builder(SelectorExpr::var("x"))
+        .default(vec![Part::Select(inner)])
+        .build();
+    let mut builder = CatalogBuilder::new();
+    builder
+        .add_message(Message::builder("main").select(outer).build())
+        .unwrap();
+    assert!(matches!(
+        *expect_first_error(builder.compile()).error,
+        CompileError::MissingDefaultArm { .. }
+    ));
+}
+
+#[test]
+fn inherited_wildcard_is_validated_once() {
+    let report = compile_inputs(
+        [CompileInput {
+            name: "test.mf2",
+            message_id: "main",
+            source: ".input {$x :string} .input {$y :string} .match $x $y a b {{A}} c d {{C}} * * {{{$n :number style=oops}}}",
+            kind: SourceKind::MessageFormat,
+        }],
+        CompileOptions::default(),
+    );
+    let errors = expect_errors(report);
+    assert_eq!(errors.len(), 1);
+    assert!(matches!(
+        *errors[0].error,
+        CompileError::InvalidBuiltinOptionValue { .. }
+    ));
 }
 
 #[test]

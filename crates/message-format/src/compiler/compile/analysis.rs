@@ -124,7 +124,9 @@ fn visit_references<'a>(parts: &'a [Part], visit: &mut impl FnMut(Reference<'a>)
                 for arm in arms {
                     visit_references(&arm.parts, visit);
                 }
-                visit_references(default, visit);
+                if let Some(default) = default {
+                    visit_references(default, visit);
+                }
             }
             Part::MarkupOpen { options, .. }
             | Part::MarkupClose { options, .. }
