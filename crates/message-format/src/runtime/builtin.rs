@@ -69,29 +69,46 @@ enum PartCategory {
     DateTime,
 }
 
-struct PartCollector {
+struct PartCollector<F> {
     category: PartCategory,
     semantic: FormatFieldKind<'static>,
     decimal: Option<FormatFieldKind<'static>>,
-    fields: Vec<FormatField<'static>>,
+    fields: F,
 }
 
-impl PartCollector {
-    fn new(category: PartCategory) -> Self {
+impl<F> PartCollector<F> {
+    fn new(category: PartCategory, fields: F) -> Self {
         Self {
             category,
             semantic: FormatFieldKind::LITERAL,
             decimal: None,
-            fields: Vec::new(),
+            fields,
         }
     }
 
-    fn finish(self) -> Vec<FormatField<'static>> {
+    fn finish(self) -> F {
         self.fields
     }
 }
 
-impl fmt::Write for PartCollector {
+trait FieldWriter {
+    fn push_field(&mut self, kind: FormatFieldKind<'static>, value: &str) -> fmt::Result;
+}
+
+impl FieldWriter for Vec<FormatField<'static>> {
+    fn push_field(&mut self, kind: FormatFieldKind<'static>, value: &str) -> fmt::Result {
+        push_owned_field(self, kind, value);
+        Ok(())
+    }
+}
+
+impl<F: FnMut(FormatFieldKind<'static>, &str) -> fmt::Result> FieldWriter for &mut F {
+    fn push_field(&mut self, kind: FormatFieldKind<'static>, value: &str) -> fmt::Result {
+        self(kind, value)
+    }
+}
+
+impl<F: FieldWriter> fmt::Write for PartCollector<F> {
     fn write_str(&mut self, value: &str) -> fmt::Result {
         let kind = match (self.semantic, self.decimal) {
             (FormatFieldKind::SECOND, Some(FormatFieldKind::FRACTION)) => {
@@ -100,12 +117,11 @@ impl fmt::Write for PartCollector {
             (FormatFieldKind::SECOND, Some(FormatFieldKind::DECIMAL)) => FormatFieldKind::LITERAL,
             _ => self.semantic,
         };
-        push_owned_field(&mut self.fields, kind, value);
-        Ok(())
+        self.fields.push_field(kind, value)
     }
 }
 
-impl PartsWrite for PartCollector {
+impl<F: FieldWriter> PartsWrite for PartCollector<F> {
     type SubPartsWrite = Self;
 
     fn with_part(
@@ -133,11 +149,64 @@ fn collect_icu_parts(
     value: &impl Writeable,
     category: PartCategory,
 ) -> Result<Vec<FormatField<'static>>, FormatError> {
-    let mut collector = PartCollector::new(category);
+    let mut collector = PartCollector::new(category, Vec::new());
     value
         .write_to_parts(&mut collector)
         .map_err(|_| implementation_failure(ImplementationFailure::Host))?;
     Ok(collector.finish())
+}
+
+// Record boundaries while ICU writes, then borrow fields from the finished text.
+fn emit_decimal(
+    formatted: &impl Writeable,
+    emit: impl FnOnce(&str, &[FormatField<'_>]),
+) -> Result<(), FormatError> {
+    // A signed i64 with 19 digits and eight Indian grouping separators
+    // takes 18 fields. Allow four UTF-8 bytes per digit and separator.
+    const CAPACITY: usize = 18;
+    let mut bytes = [0; 128];
+    let mut fields = [const {
+        FormatField {
+            kind: FormatFieldKind::LITERAL,
+            value: Cow::Borrowed(""),
+        }
+    }; CAPACITY];
+    let mut ends = [0; CAPACITY];
+    let (mut len, mut count) = (0, 0);
+    let mut record = |kind, value: &str| {
+        if value.is_empty() {
+            return Ok(());
+        }
+        let end = len + value.len();
+        bytes
+            .get_mut(len..end)
+            .ok_or(fmt::Error)?
+            .copy_from_slice(value.as_bytes());
+        if count == 0 || fields[count - 1].kind != kind {
+            fields.get_mut(count).ok_or(fmt::Error)?.kind = kind;
+            count += 1;
+        }
+        ends[count - 1] = end;
+        len = end;
+        Ok(())
+    };
+    let mut collector = PartCollector::new(PartCategory::Decimal, &mut record);
+    if formatted.write_to_parts(&mut collector).is_err() {
+        // No sink event has escaped. Retry without limits for long output.
+        let fields = collect_icu_parts(formatted, PartCategory::Decimal)?;
+        emit(&formatted.write_to_string(), &fields);
+        return Ok(());
+    }
+    let text = core::str::from_utf8(&bytes[..len]).expect("wrote complete strings");
+    let fields = &mut fields[..count];
+    let mut start = 0;
+    for (i, field) in fields.iter_mut().enumerate() {
+        let end = ends[i];
+        field.value = Cow::Borrowed(&text[start..end]);
+        start = end;
+    }
+    emit(text, fields);
+    Ok(())
 }
 
 fn bad_operand() -> FormatError {
@@ -1677,10 +1746,7 @@ fn emit_resolved_number(
             Ok(())
         }
         PreparedNumber::Decimal(decimal, formatter) => {
-            let formatted = formatter.format(&decimal);
-            let fields = collect_icu_parts(&formatted, PartCategory::Decimal)?;
-            emit(&formatted.to_string(), &fields);
-            Ok(())
+            emit_decimal(&formatter.format(&decimal), emit)
         }
     }
 }
@@ -3763,7 +3829,7 @@ mod tests {
     fn unknown_icu_field_names_survive_collection() {
         use core::fmt::Write;
 
-        let mut collector = PartCollector::new(PartCategory::DateTime);
+        let mut collector = PartCollector::new(PartCategory::DateTime, Vec::new());
         let part = Part {
             category: "datetime",
             value: "futureField",
@@ -3780,7 +3846,7 @@ mod tests {
     fn nested_parts_restore_outer_labels_even_after_a_write_error() {
         use core::fmt::Write;
 
-        let mut collector = PartCollector::new(PartCategory::DateTime);
+        let mut collector = PartCollector::new(PartCategory::DateTime, Vec::new());
         collector
             .with_part(icu_datetime::parts::SECOND, |sink| {
                 sink.write_str("12")?;
@@ -4681,6 +4747,48 @@ mod tests {
                         .collect::<String>(),
                     text
                 );
+            })
+            .unwrap();
+        }
+    }
+
+    #[test]
+    fn structured_decimal_fields_borrow_multibyte_output() {
+        let locale = Locale::from_str("fr-FR").unwrap();
+        let mut cache = IcuFormatterCache::default();
+        let formatter =
+            cached_decimal_formatter(&locale, &mut cache, NumberGrouping::Auto, None).unwrap();
+        let value = Decimal::from_str("-12345.60").unwrap();
+        emit_decimal(&formatter.format(&value), |text, fields| {
+            assert_eq!(text, "-12\u{202f}345,60");
+            let mut rest = text;
+            for field in fields {
+                let Cow::Borrowed(part) = field.value else {
+                    panic!("short fields should borrow")
+                };
+                assert_eq!(part.as_ptr(), rest.as_ptr());
+                rest = rest.strip_prefix(part).unwrap();
+            }
+            assert!(rest.is_empty());
+            assert_eq!(fields[2].kind, FormatFieldKind::GROUP);
+            assert_eq!(fields[2].value, "\u{202f}");
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn structured_decimals_preserve_all_fields_past_inline_capacity() {
+        let locale = Locale::from_str("en").unwrap();
+        let mut cache = IcuFormatterCache::default();
+        // Exhaust field slots with grouping, then bytes without grouping.
+        for (digits, grouping) in [(48, NumberGrouping::Auto), (150, NumberGrouping::Never)] {
+            let value = Decimal::from_str(&"1".repeat(digits)).unwrap();
+            let formatter = cached_decimal_formatter(&locale, &mut cache, grouping, None).unwrap();
+            let formatted = formatter.format(&value);
+            let expected = collect_icu_parts(&formatted, PartCategory::Decimal).unwrap();
+            emit_decimal(&formatted, |text, fields| {
+                assert_eq!(text, formatted.to_string());
+                assert_eq!(fields, expected);
             })
             .unwrap();
         }
