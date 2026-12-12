@@ -358,73 +358,108 @@ fn lower_select(
         code.extend_from_slice(&0_i32.to_le_bytes());
     }
 
-    code.push(schema::Opcode::CaseDefault as u8);
-    let default_rel_pos = code.len();
-    code.extend_from_slice(&0_i32.to_le_bytes());
-
+    // A leaf can fall through to its default, then fall through from the
+    // final arm to SelectEnd. Keep a parent's default after its children
+    // so inherited misses always jump forward.
+    let has_children = select
+        .arms
+        .iter()
+        .any(|arm| arm.parts.iter().any(|part| matches!(part, Part::Select(_))));
     state.depth += 1;
-    // Misses in nested cases share this select's default, even when
-    // that default in turn forwards to an enclosing select.
-    let outer_default = state.default_depth.replace(state.depth);
-    let first_default = state.default_jumps.len();
-    // Nested selects share the buffer and drain only their own exits.
     let first_exit = state.end_jumps.len();
+    let first_default = state.default_jumps.len();
+    let default_start = current_pc(code)?;
+    let deferred = if has_children {
+        code.push(schema::Opcode::CaseDefault as u8);
+        let offset = code.len();
+        code.extend_from_slice(&0_i32.to_le_bytes());
+        Some((offset, state.default_depth.replace(state.depth)))
+    } else {
+        lower_default(select, string_map, func_map, literals, code, state)?;
+        None
+    };
+
+    // An inherited miss already jumps out of the current selector.
+    let mut needs_exit = !has_children && select.default.is_some();
     for arm in &select.arms {
-        // The contiguous cases are in arm order. Each ends with its jump offset.
         case_end += schema::Opcode::CaseStr.bytes();
         let case_offset = case_end - size_of::<i32>();
-        // A nested select can inherit different defaults in an arm and
-        // in the default itself. Only share identical leaf bodies.
         if select.default.as_ref() == Some(&arm.parts)
             && !arm.parts.iter().any(|part| matches!(part, Part::Select(_)))
         {
-            state.default_jumps.push(case_offset);
+            if has_children {
+                state.default_jumps.push(case_offset);
+            } else {
+                patch_rel32(code, case_offset, default_start)?;
+            }
             continue;
         }
-        let arm_start = u32::try_from(code.len())
-            .map_err(|_| CompileError::size_overflow("bytecode program counter"))?;
-        patch_rel32(code, case_offset, arm_start)?;
-        lower_parts_inner(&arm.parts, string_map, func_map, literals, code, state)?;
-        code.push(schema::Opcode::Jmp as u8);
-        state.end_jumps.push(code.len());
-        code.extend_from_slice(&0_i32.to_le_bytes());
-    }
-
-    let default_start = u32::try_from(code.len())
-        .map_err(|_| CompileError::size_overflow("bytecode program counter"))?;
-    // A select inside a default must not jump back into that same default.
-    state.default_depth = outer_default;
-    for rel_pos in state.default_jumps.drain(first_default..) {
-        patch_rel32(code, rel_pos, default_start)?;
-    }
-    if let Some(default) = &select.default {
-        lower_parts_inner(default, string_map, func_map, literals, code, state)?;
-    } else {
-        let depth = outer_default.ok_or_else(|| {
-            CompileError::missing_default_arm_detail(
-                1,
-                1,
-                "an explicit default arm",
-                "no enclosing default to inherit",
-            )
-        })?;
-        for _ in depth..state.depth {
-            code.push(schema::Opcode::SelectEnd as u8);
+        if needs_exit {
+            emit_exit(code, state);
         }
-        code.push(schema::Opcode::Jmp as u8);
-        state.default_jumps.push(code.len());
-        code.extend_from_slice(&0_i32.to_le_bytes());
+        let start = current_pc(code)?;
+        patch_rel32(code, case_offset, start)?;
+        lower_parts_inner(&arm.parts, string_map, func_map, literals, code, state)?;
+        needs_exit = true;
     }
-    let end_pc = u32::try_from(code.len())
-        .map_err(|_| CompileError::size_overflow("bytecode program counter"))?;
-    code.push(schema::Opcode::SelectEnd as u8);
+
+    if let Some((offset, outer_default)) = deferred {
+        if needs_exit {
+            emit_exit(code, state);
+        }
+        state.default_depth = outer_default;
+        let start = current_pc(code)?;
+        patch_rel32(code, offset, start)?;
+        for rel_pos in state.default_jumps.drain(first_default..) {
+            patch_rel32(code, rel_pos, start)?;
+        }
+        lower_default(select, string_map, func_map, literals, code, state)?;
+    }
+
     state.depth -= 1;
-
-    patch_rel32(code, default_rel_pos, default_start)?;
+    let end = current_pc(code)?;
+    code.push(schema::Opcode::SelectEnd as u8);
     for rel_pos in state.end_jumps.drain(first_exit..) {
-        patch_rel32(code, rel_pos, end_pc)?;
+        patch_rel32(code, rel_pos, end)?;
     }
+    Ok(())
+}
 
+fn current_pc(code: &[u8]) -> Result<u32, CompileError> {
+    u32::try_from(code.len()).map_err(|_| CompileError::size_overflow("bytecode program counter"))
+}
+
+fn emit_exit(code: &mut Vec<u8>, state: &mut LoweringState) {
+    code.push(schema::Opcode::Jmp as u8);
+    state.end_jumps.push(code.len());
+    code.extend_from_slice(&0_i32.to_le_bytes());
+}
+
+fn lower_default(
+    select: &SelectExpr,
+    string_map: &StringPool<'_>,
+    func_map: &BTreeMap<FunctionCatalogKey<'_>, u16>,
+    literals: &mut LiteralPool,
+    code: &mut Vec<u8>,
+    state: &mut LoweringState,
+) -> Result<(), CompileError> {
+    if let Some(default) = &select.default {
+        return lower_parts_inner(default, string_map, func_map, literals, code, state);
+    }
+    let depth = state.default_depth.ok_or_else(|| {
+        CompileError::missing_default_arm_detail(
+            1,
+            1,
+            "an explicit default arm",
+            "no enclosing default to inherit",
+        )
+    })?;
+    for _ in depth..state.depth {
+        code.push(schema::Opcode::SelectEnd as u8);
+    }
+    code.push(schema::Opcode::Jmp as u8);
+    state.default_jumps.push(code.len());
+    code.extend_from_slice(&0_i32.to_le_bytes());
     Ok(())
 }
 

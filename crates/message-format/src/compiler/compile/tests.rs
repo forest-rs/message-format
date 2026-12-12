@@ -311,6 +311,63 @@ fn repeated_match_prefix_keeps_the_first_key_origin() {
 }
 
 #[test]
+fn leaf_selects_fall_through_on_a_miss_and_share_the_default() {
+    let bytes =
+        compile_str(".input {$x :string} .match $x a {{A}} b {{B}} c {{B}} * {{B}}").unwrap();
+    let catalog = Catalog::from_vec(bytes).unwrap();
+    let instructions = opcodes(&catalog);
+    assert!(!instructions.contains(&schema::Opcode::CaseDefault));
+    assert_eq!(
+        instructions
+            .iter()
+            .filter(|&&op| op == schema::Opcode::OutSlice)
+            .count(),
+        2
+    );
+    let mut formatter = Formatter::new(&catalog, NoopHost).unwrap();
+    for (key, expected) in [("a", "A"), ("b", "B"), ("c", "B"), ("d", "B")] {
+        let args = [arg(&catalog, "x", Value::from(key))];
+        assert_eq!(
+            formatter.format_by_id_for_test("main", &args).unwrap(),
+            expected
+        );
+    }
+}
+
+#[test]
+fn inherited_misses_only_jump_forward_to_the_parent_default() {
+    let bytes = compile_str(
+        ".input {$x :string} .input {$y :string} .match $x $y a b {{hit}} * * {{miss}}",
+    )
+    .unwrap();
+    let catalog = Catalog::from_vec(bytes).unwrap();
+    let mut pc = 0;
+    let mut defaults = 0;
+    while (pc as usize) < catalog.code().len() {
+        let decoded = schema::decode(catalog.code(), pc).unwrap();
+        if let Some(target) = decoded.jump_target() {
+            assert!(target >= i64::from(decoded.next_pc));
+        }
+        if decoded.opcode == schema::Opcode::CaseDefault {
+            defaults += 1;
+        }
+        pc = decoded.next_pc;
+    }
+    assert_eq!(defaults, 1);
+    let mut formatter = Formatter::new(&catalog, NoopHost).unwrap();
+    for (x, y, expected) in [("a", "b", "hit"), ("a", "c", "miss"), ("c", "b", "miss")] {
+        let args = [
+            arg(&catalog, "x", Value::from(x)),
+            arg(&catalog, "y", Value::from(y)),
+        ];
+        assert_eq!(
+            formatter.format_by_id_for_test("main", &args).unwrap(),
+            expected
+        );
+    }
+}
+
+#[test]
 fn interleaved_prefixes_preserve_source_order_at_each_level() {
     let source = concat!(
         ".input {$x :string}\n.input {$y :string}\n.match $x $y\n",
