@@ -7,7 +7,7 @@ use super::*;
 
 use super::lower_expression_node_to_part;
 use super::pattern::FunctionOriginContext;
-use crate::common::text::parse_number_literal;
+use crate::common::text::{normalized_name, parse_number_literal};
 use crate::compiler::syntax::ast::{
     CallOperandNode, DeclarationPayloadNode, ExpressionNode, ExpressionPayloadNode, PatternNode,
     PatternSegmentNode, SyntaxDocument,
@@ -19,10 +19,10 @@ pub(super) struct DeclarationPlan {
     entries: BTreeMap<String, PlannedDeclaration>,
 }
 
-struct PlannedDeclaration {
-    value: PlannedValue,
+pub(super) struct PlannedDeclaration {
+    pub(super) value: PlannedValue,
     references: usize,
-    slot: Option<u32>,
+    pub(super) slot: Option<u32>,
 }
 
 #[derive(Clone)]
@@ -33,21 +33,35 @@ pub(super) enum PlannedValue {
         resolved: String,
     },
     Literal(LocalLiteral),
-    Function(DeclFunction),
+    Function(CallExpr),
     Unresolved,
 }
 
-pub(super) struct ResolvedReference {
-    pub(super) value: ResolvedValue,
-    pub(super) fallback: Option<String>,
+pub(super) enum ResolvedReference<'a> {
+    Argument(String),
+    Local {
+        name: &'a str,
+        slot: u32,
+    },
+    Literal {
+        name: &'a str,
+        literal: &'a LocalLiteral,
+    },
+    Function {
+        name: &'a str,
+        function: &'a CallExpr,
+    },
 }
 
-pub(super) enum ResolvedValue {
-    Unchanged,
-    Local(u32),
-    Literal(LocalLiteral),
-    Function(DeclFunction),
-    Argument(String),
+impl ResolvedReference<'_> {
+    pub(super) fn fallback_name(&self) -> Option<&str> {
+        match self {
+            Self::Argument(_) => None,
+            Self::Local { name, .. } | Self::Literal { name, .. } | Self::Function { name, .. } => {
+                Some(name)
+            }
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -56,101 +70,51 @@ pub(super) struct LocalLiteral {
     pub(super) kind: OperandLiteralKind,
 }
 
-pub(super) type DeclFunction = CallExpr;
-
 impl DeclarationPlan {
     pub(super) fn declaration(&self, name: &str) -> Option<(u32, &PlannedValue)> {
         let entry = self.entries.get(name)?;
         Some((entry.slot?, &entry.value))
     }
 
+    // A slotless alias shares its target's storage and fallback name.
+    // Aliases with their own slot retain their identity.
+    pub(super) fn resolved(&self, name: &str) -> Option<(&str, &PlannedDeclaration)> {
+        let (name, entry) = self.entries.get_key_value(name)?;
+        if entry.slot.is_none()
+            && let PlannedValue::Alias { resolved, .. } = &entry.value
+        {
+            return Some((resolved, self.entries.get(resolved)?));
+        }
+        Some((name, entry))
+    }
+
     pub(super) fn resolve_reference(
         &self,
         name: &str,
         excluded: Option<&str>,
-    ) -> ResolvedReference {
-        let canonical = canonicalize_identifier(name);
-        if excluded == Some(canonical.as_str()) {
-            return ResolvedReference {
-                value: ResolvedValue::Unchanged,
-                fallback: None,
-            };
+    ) -> ResolvedReference<'_> {
+        // Variable syntax has already removed boundary controls and rejected
+        // embedded controls. Normalize only for lookup, preserving input spelling.
+        let canonical = normalized_name(name);
+        if excluded == Some(canonical.as_ref()) {
+            return ResolvedReference::Argument(name.to_string());
         }
-        let resolved = self.resolved_name(&canonical);
-        if excluded != Some(resolved.as_str())
-            && let Some(slot) = self.slot(&canonical)
+        let Some((name, entry)) = self.resolved(&canonical) else {
+            return ResolvedReference::Argument(canonical.into_owned());
+        };
+        if let Some(slot) = entry.slot
+            && excluded != Some(name)
         {
-            return ResolvedReference {
-                value: ResolvedValue::Local(slot),
-                fallback: Some(resolved),
-            };
+            return ResolvedReference::Local { name, slot };
         }
-        if let Some(literal) = self.literal(&canonical) {
-            return ResolvedReference {
-                value: ResolvedValue::Literal(literal.clone()),
-                fallback: Some(resolved),
-            };
+        match &entry.value {
+            PlannedValue::Literal(literal) => ResolvedReference::Literal { name, literal },
+            PlannedValue::Function(function) if entry.slot.is_none() => {
+                ResolvedReference::Function { name, function }
+            }
+            PlannedValue::Argument(source) => ResolvedReference::Argument(source.clone()),
+            _ => ResolvedReference::Argument(name.to_string()),
         }
-        if let Some(function) = self.function(&canonical).cloned()
-            && self.slot(&canonical).is_none()
-        {
-            return ResolvedReference {
-                value: ResolvedValue::Function(function),
-                fallback: Some(resolved),
-            };
-        }
-        ResolvedReference {
-            value: ResolvedValue::Argument(self.argument_name(&resolved)),
-            fallback: None,
-        }
-    }
-
-    pub(super) fn slot(&self, name: &str) -> Option<u32> {
-        self.resolved(name).and_then(|entry| entry.slot)
-    }
-
-    pub(super) fn literal(&self, name: &str) -> Option<&LocalLiteral> {
-        match &self.resolved(name)?.value {
-            PlannedValue::Literal(literal) => Some(literal),
-            _ => None,
-        }
-    }
-
-    pub(super) fn function(&self, name: &str) -> Option<&DeclFunction> {
-        match &self.resolved(name)?.value {
-            PlannedValue::Function(function) => Some(function),
-            _ => None,
-        }
-    }
-
-    pub(super) fn argument_name(&self, name: &str) -> String {
-        match self.resolved(name).map(|entry| &entry.value) {
-            Some(PlannedValue::Argument(source_name)) => source_name.clone(),
-            _ => name.to_string(),
-        }
-    }
-
-    pub(super) fn resolved_name(&self, name: &str) -> String {
-        match self.entries.get(name) {
-            Some(PlannedDeclaration {
-                value: PlannedValue::Alias { resolved, .. },
-                slot: None,
-                ..
-            }) => resolved.clone(),
-            _ => name.to_string(),
-        }
-    }
-
-    fn resolved(&self, name: &str) -> Option<&PlannedDeclaration> {
-        let entry = self.entries.get(name)?;
-        if entry.slot.is_none()
-            && let PlannedValue::Alias {
-                resolved: target, ..
-            } = &entry.value
-        {
-            return self.entries.get(target);
-        }
-        Some(entry)
     }
 }
 
@@ -256,7 +220,7 @@ fn plan_local_value(
     PlannedValue::Function(function)
 }
 
-fn extract_input_function(part: Part) -> Option<DeclFunction> {
+fn extract_input_function(part: Part) -> Option<CallExpr> {
     match part {
         Part::Call(CallExpr {
             operand: Operand::Var(var),
