@@ -45,25 +45,24 @@ pub(super) fn lower_match_declaration_prelude(
 ) -> ParsedMatchDeclaration<'_> {
     let selectors = prelude
         .selectors
-        .iter()
-        .map(|selector| selector.canonical.clone())
+        .into_iter()
+        .map(|selector| selector.canonical)
         .collect::<Vec<_>>();
 
     let mut arms = Vec::with_capacity(prelude.variants.len());
-    for variant in &prelude.variants {
+    for variant in prelude.variants {
         let mut keys = Vec::with_capacity(selectors.len());
-        for idx in 0..selectors.len() {
-            let key = &variant.keys[idx];
-            let is_default = key.is_default;
+        for key in variant.keys {
+            let is_default = key.literal.is_none();
             keys.push(MatchKey {
-                key: key.key.clone(),
+                key: key.literal.unwrap_or_default(),
                 is_default,
-                span: key.span.clone(),
+                span: key.span,
                 origin: None,
             });
         }
 
-        let pattern = variant.pattern.clone();
+        let pattern = variant.pattern;
         arms.push(MatchArm { keys, pattern });
     }
 

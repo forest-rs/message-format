@@ -100,8 +100,8 @@ pub(crate) struct MatchVariantPrelude<'a> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct MatchVariantKeyPrelude {
     pub(crate) span: Range<usize>,
-    pub(crate) is_default: bool,
-    pub(crate) key: String,
+    /// NFC literal text, or None for a wildcard.
+    pub(crate) literal: Option<String>,
 }
 
 /// Single-selector variant-key occurrence metadata for diagnostics.
@@ -220,30 +220,24 @@ fn validate_no_duplicate_variant_tuples(
     ctx: SourceContext,
     source: &str,
 ) -> Result<(), CompileError> {
-    let mut seen: BTreeMap<Vec<&str>, usize> = BTreeMap::new();
-    for (idx, variant) in variants.iter().enumerate() {
-        let tuple: Vec<&str> = variant.keys.iter().map(|k| k.key.as_str()).collect();
-        if let Some(&prev_idx) = seen.get(&tuple) {
-            let display: Vec<_> = variant.keys.iter().map(|k| k.key.as_str()).collect();
-            let prev_display: Vec<_> = variants[prev_idx]
-                .keys
-                .iter()
-                .map(|k| k.key.as_str())
-                .collect();
-            let (line, col) =
-                ctx.location(source, variant.keys.first().map_or(0, |k| k.span.start));
+    let mut seen = BTreeMap::new();
+    for variant in variants {
+        let tuple: Vec<_> = variant
+            .keys
+            .iter()
+            .map(|key| key.literal.as_deref())
+            .collect();
+        let start = variant.keys.first().map_or(0, |key| key.span.start);
+        if let Some(previous) = seen.insert(tuple, start) {
+            let (line, col) = ctx.location(source, start);
+            let (first_line, first_col) = ctx.location(source, previous);
             return Err(CompileError::duplicate_variant_detail(
                 line,
                 col,
                 "unique variant key tuple",
-                format!(
-                    "variant [{}] duplicates [{}]",
-                    display.join(" "),
-                    prev_display.join(" "),
-                ),
+                format!("duplicates variant first seen at {first_line}:{first_col}"),
             ));
         }
-        seen.insert(tuple, idx);
     }
     Ok(())
 }
@@ -565,8 +559,7 @@ pub(crate) fn parse_match_declaration_prelude_from_document<'a>(
                     if key.is_default {
                         return Ok(MatchVariantKeyPrelude {
                             span: key.span.clone(),
-                            is_default: true,
-                            key: String::from("other"),
+                            literal: None,
                         });
                     }
                     let raw = key.text;
@@ -592,8 +585,7 @@ pub(crate) fn parse_match_declaration_prelude_from_document<'a>(
                     }
                     Ok(MatchVariantKeyPrelude {
                         span: key.span.clone(),
-                        is_default: false,
-                        key: decoded,
+                        literal: Some(decoded),
                     })
                 })
                 .collect::<Result<Vec<_>, CompileError>>()?;
@@ -1142,8 +1134,8 @@ mod tests {
             .expect("parsed")
             .expect("present");
         assert_eq!(payload.variants.len(), 2);
-        assert_eq!(payload.variants[0].keys[0].key, "a|b");
-        assert_eq!(payload.variants[1].keys[0].key, "other");
+        assert_eq!(payload.variants[0].keys[0].literal.as_deref(), Some("a|b"));
+        assert_eq!(payload.variants[1].keys[0].literal, None);
         assert_eq!(payload.duplicate_keys.len(), 1);
         assert_eq!(payload.duplicate_keys[0].key, "a|b");
     }
