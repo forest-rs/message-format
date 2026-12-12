@@ -3,10 +3,7 @@
 
 //! Shared byte-offset → line/column mapping and snippet utilities.
 
-use alloc::{
-    format,
-    string::{String, ToString},
-};
+use alloc::{format, string::String};
 
 /// Convert a byte index into a 1-based character column within `source`.
 ///
@@ -67,10 +64,26 @@ impl SourceContext {
 
 /// Produce a debug-formatted snippet, truncated to 24 characters.
 pub(crate) fn quoted_snippet(value: &str) -> String {
-    let mut out = value.trim().to_string();
-    if out.len() > 24 {
-        out.truncate(24);
-        out.push_str("...");
+    let value = value.trim();
+    let Some((end, _)) = value.char_indices().nth(24) else {
+        return format!("{value:?}");
+    };
+    let prefix = &value[..end];
+    let shortened = format!("{prefix}...");
+    format!("{shortened:?}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::quoted_snippet;
+
+    #[test]
+    fn snippets_count_characters_without_splitting_utf8() {
+        let name = "12345678901234567890123é";
+        assert_eq!(quoted_snippet(name), r#""12345678901234567890123é""#);
+        assert_eq!(
+            quoted_snippet("12345678901234567890123éx"),
+            r#""12345678901234567890123é...""#
+        );
     }
-    format!("{out:?}")
 }
