@@ -10,29 +10,12 @@ use core::hint::black_box;
 
 use criterion::{BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
 use message_format::compiler::{
-    CompileOptions, MessageResource, ResourceInput, SourceKind, compile_resources, compile_str,
+    CompileOptions, MessageResource, ResourceInput, SourceKind, compile_resources,
 };
 use message_format::runtime::Catalog;
 
-fn build_simple_catalog(message_count: usize) -> String {
-    let mut source = String::new();
-    for index in 0..message_count {
-        source.push_str("msg_");
-        source.push_str(&index.to_string());
-        source.push_str(" = Hello { $name }!\n");
-    }
-    source
-}
-
-fn build_function_catalog(message_count: usize) -> String {
-    let mut source = String::new();
-    for index in 0..message_count {
-        source.push_str("price_");
-        source.push_str(&index.to_string());
-        source.push_str(" = Total: { $amount :number minimumFractionDigits=2 }\n");
-    }
-    source
-}
+mod catalog_fixture;
+use catalog_fixture::{CASES, CatalogFixture};
 
 fn build_mixed_catalog(message_count: usize) -> Vec<u8> {
     let mut input = ResourceInput::new("bench-mixed", SourceKind::Generated);
@@ -91,41 +74,20 @@ fn build_mixed_catalog(message_count: usize) -> Vec<u8> {
 }
 
 fn bench_catalog_load(c: &mut Criterion) {
-    let mut group = c.benchmark_group("load/catalog_simple");
-    for message_count in [10_usize, 100, 1_000, 10_000] {
-        let source = build_simple_catalog(message_count);
-        let bytes = compile_str(&source).expect("compile succeeds");
-        group.throughput(Throughput::Elements(
-            u64::try_from(message_count).expect("message count fits in u64"),
-        ));
-        group.bench_with_input(
-            BenchmarkId::from_parameter(message_count),
-            &bytes,
-            |b, bytes| {
-                b.iter(|| Catalog::from_bytes(black_box(bytes)).expect("load succeeds"));
-            },
-        );
+    for (name, source) in CASES {
+        let mut group = c.benchmark_group(format!("load/{name}"));
+        for message_count in [10_usize, 100, 1_000, 10_000] {
+            let fixture = CatalogFixture::new(message_count, source);
+            let bytes = fixture.checked_bytes();
+            group.throughput(Throughput::Elements(
+                u64::try_from(message_count).expect("message count fits in u64"),
+            ));
+            group.bench_function(BenchmarkId::from_parameter(message_count), |b| {
+                b.iter(|| Catalog::from_bytes(black_box(&bytes)).expect("load succeeds"));
+            });
+        }
+        group.finish();
     }
-    group.finish();
-}
-
-fn bench_function_catalog_load(c: &mut Criterion) {
-    let mut group = c.benchmark_group("load/catalog_functions");
-    for message_count in [10_usize, 100, 1_000, 10_000] {
-        let source = build_function_catalog(message_count);
-        let bytes = compile_str(&source).expect("compile succeeds");
-        group.throughput(Throughput::Elements(
-            u64::try_from(message_count).expect("message count fits in u64"),
-        ));
-        group.bench_with_input(
-            BenchmarkId::from_parameter(message_count),
-            &bytes,
-            |b, bytes| {
-                b.iter(|| Catalog::from_bytes(black_box(bytes)).expect("load succeeds"));
-            },
-        );
-    }
-    group.finish();
 }
 
 fn bench_mixed_catalog_load(c: &mut Criterion) {
@@ -146,10 +108,5 @@ fn bench_mixed_catalog_load(c: &mut Criterion) {
     group.finish();
 }
 
-criterion_group!(
-    benches,
-    bench_catalog_load,
-    bench_function_catalog_load,
-    bench_mixed_catalog_load
-);
+criterion_group!(benches, bench_catalog_load, bench_mixed_catalog_load);
 criterion_main!(benches);
