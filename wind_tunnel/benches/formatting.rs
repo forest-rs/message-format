@@ -1634,6 +1634,12 @@ fn bench_runtime_compiled_declarations(c: &mut Criterion) {
         ("grouped_decimal", "12345.67 :number", "12,345.67"),
         ("percent", "0.5 :percent", "50%"),
         ("currency", "12345 :currency currency=USD", "$12,345.00"),
+        ("date", "|2026-11-04| :date", "Nov 4, 2026"),
+        (
+            "fractional_seconds",
+            "|2026-11-04T12:34:56.789| :datetime hour=numeric minute=2-digit second=2-digit fractionalSecondDigits=2 hourCycle=h23",
+            "12:34:56.78",
+        ),
     ] {
         let source =
             ".local $n = {EXPR u:id=item} {{a={$n} b={$n} c={$n}}}".replace("EXPR", expression);
