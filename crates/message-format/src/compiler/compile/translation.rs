@@ -4,6 +4,8 @@
 use alloc::vec::Vec;
 use core::fmt;
 
+use icu_normalizer::ComposingNormalizer;
+
 use super::{CatalogBuilder, Message, SourceInfo, SourceSpan, analysis::collect_arguments};
 
 /// A caller argument read by a translation but absent from the reference message.
@@ -16,7 +18,7 @@ pub struct UnexpectedArgument<'a> {
     pub message_id: &'a str,
     /// Unexpected argument name without the `$` prefix.
     pub argument: &'a str,
-    /// Names used by the reference message, in lexical order.
+    /// Reference argument spellings in lexical order by normalized name.
     pub reference_arguments: Vec<&'a str>,
     /// Translation source and message span, if supplied by the adapter.
     pub translation: Option<(&'a SourceInfo, &'a SourceSpan)>,
@@ -62,13 +64,42 @@ impl fmt::Display for UnexpectedArgument<'_> {
     }
 }
 
+// Compare normalized iterators only after a spelling mismatch. Keep a
+// deterministic original spelling to point callers back to each source.
+fn reconcile_spellings(actual: &mut Vec<&str>, allowed: &mut Vec<&str>) {
+    let nfc = ComposingNormalizer::new_nfc();
+    let normalized = |name: &&str| name.is_ascii() || nfc.is_normalized(name);
+    let reference_is_nfc = allowed.iter().all(normalized);
+    let translation_is_nfc = actual.iter().all(normalized);
+    if reference_is_nfc && translation_is_nfc {
+        return;
+    }
+    let compare = |a: &str, b: &str| {
+        nfc.normalize_iter(a.chars())
+            .cmp(nfc.normalize_iter(b.chars()))
+    };
+    let dedup = |names: &mut Vec<&str>| {
+        names.sort_unstable_by(|a, b| compare(a, b).then_with(|| a.cmp(b)));
+        names.dedup_by(|a, b| compare(a, b).is_eq());
+    };
+    if !translation_is_nfc {
+        dedup(actual);
+    }
+    if !reference_is_nfc {
+        dedup(allowed);
+    }
+    actual.retain(|arg| allowed.binary_search_by(|name| compare(name, arg)).is_err());
+}
+
 impl CatalogBuilder {
     /// Find arguments a translation adds to messages shared with `reference`.
     ///
     /// Call on the translated catalog before [`Self::compile`]. The check is
     /// opt-in and borrows the parsed messages. It inspects every branch,
     /// including function and markup options, and excludes local bindings.
-    /// Each unexpected name is reported once per message, in lexical order.
+    /// Names are case-sensitive and compared in Unicode Normalization Form C
+    /// (NFC), just like [named arguments](crate::MessageArgs). Reports use
+    /// one original spelling per name, in lexical order by normalized name.
     ///
     /// A regional catalog may omit messages or use fewer arguments. IDs
     /// present in only one catalog are ignored. This compares names only.
@@ -106,16 +137,19 @@ impl CatalogBuilder {
                 continue;
             }
             collect_arguments(&original.parts, &mut allowed);
+            actual.retain(|arg| allowed.binary_search(arg).is_err());
+            if actual.is_empty() {
+                continue;
+            }
+            reconcile_spellings(&mut actual, &mut allowed);
             for &argument in &actual {
-                if allowed.binary_search(&argument).is_err() {
-                    issues.push(UnexpectedArgument {
-                        message_id: &translation.id,
-                        argument,
-                        reference_arguments: allowed.clone(),
-                        translation: self.location(translation),
-                        reference: reference.location(original),
-                    });
-                }
+                issues.push(UnexpectedArgument {
+                    message_id: &translation.id,
+                    argument,
+                    reference_arguments: allowed.clone(),
+                    translation: self.location(translation),
+                    reference: reference.location(original),
+                });
             }
         }
         issues
@@ -167,6 +201,24 @@ mod tests {
             "child:2:3: message \"greeting\" uses unexpected argument $digits\nparent:2:3: reference message uses $amount $kind"
         );
         child.compile().into_result().unwrap();
+    }
+
+    #[test]
+    fn compares_canonical_names_in_both_directions() {
+        let parent = catalog("parent", "{$café} {$K}");
+        let child = catalog("child", "{$cafe\u{301}} {$K}");
+        assert!(child.unexpected_arguments(&parent).is_empty());
+        assert!(parent.unexpected_arguments(&child).is_empty());
+    }
+
+    #[test]
+    fn reports_each_name_once_with_its_source_spelling() {
+        let parent = catalog("parent", "{$café} {$cafe\u{301}}");
+        let child = catalog("child", "{$Café} {$Cafe\u{301}} {$café}");
+        let issues = child.unexpected_arguments(&parent);
+        assert_eq!(issues.len(), 1);
+        assert_eq!(issues[0].argument, "Cafe\u{301}");
+        assert_eq!(issues[0].reference_arguments, ["cafe\u{301}"]);
     }
 
     #[test]
