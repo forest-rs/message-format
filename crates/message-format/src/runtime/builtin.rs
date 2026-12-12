@@ -745,16 +745,16 @@ impl BuiltinHost {
             )))),
             BuiltinFn::Date | BuiltinFn::Time | BuiltinFn::DateTime => {
                 let mut output = DateTimeOutput::new(entry.func, opts.needs_fields());
+                let operand = resolve_temporal_operand(entry.func, raw_arg, catalog, &options)?;
                 render_temporal(
                     entry.func,
-                    raw_arg,
-                    catalog,
+                    operand,
                     &options,
                     locale,
                     icu_formatters,
                     &mut output,
                 )?;
-                Ok(resolved_datetime(raw_arg, output))
+                Ok(resolved_datetime(raw_arg, output, operand))
             }
         }?;
         match &mut result {
@@ -945,10 +945,11 @@ impl Host for BuiltinHost {
                 .map_err(into_host_call_error)?;
             }
             BuiltinFn::Date | BuiltinFn::Time | BuiltinFn::DateTime => {
+                let operand = resolve_temporal_operand(entry.func, raw_arg, catalog, &options)
+                    .map_err(into_host_call_error)?;
                 render_temporal(
                     entry.func,
-                    raw_arg,
-                    catalog,
+                    operand,
                     &options,
                     &self.locale,
                     &mut self.icu_formatters,
@@ -1297,7 +1298,11 @@ fn value_text<'a>(catalog: &'a Catalog, value: &'a Value) -> Option<&'a str> {
     }
 }
 
-fn resolved_datetime(value: &Value, output: DateTimeOutput) -> Value {
+fn resolved_datetime(
+    value: &Value,
+    output: DateTimeOutput,
+    operand: (DateTime<Iso>, UtcOffset),
+) -> Value {
     let source = match value {
         Value::Formatted(value) => value.source.clone(),
         value => value.clone(),
@@ -1305,7 +1310,10 @@ fn resolved_datetime(value: &Value, output: DateTimeOutput) -> Value {
     Value::Formatted(Box::new(ResolvedFormatted::from_parts(
         source,
         output.text,
-        ResolvedPresentation::DateTime(output.parts),
+        ResolvedPresentation::DateTime {
+            operand,
+            parts: output.parts,
+        },
     )))
 }
 
@@ -1650,7 +1658,7 @@ fn parse_significant_digit_option_or_inherited(
 
 fn emit_resolved_parts(value: &ResolvedFormatted, emit: impl FnOnce(&[FormatField<'_>])) {
     match &value.presentation {
-        ResolvedPresentation::DateTime(parts) => {
+        ResolvedPresentation::DateTime { parts, .. } => {
             let mut fields = BorrowedFields::new();
             let mut start = 0;
             for part in parts {
@@ -3389,10 +3397,20 @@ fn resolve_datetime_field_set(
     Ok((field_set, hour_cycle))
 }
 
-fn parse_datetime_operand(
+fn resolve_temporal_operand(
+    function: BuiltinFn,
     value: &Value,
     catalog: &Catalog,
+    options: &EffectiveOptions<'_>,
 ) -> Result<(DateTime<Iso>, UtcOffset), FormatError> {
+    if function == BuiltinFn::DateTime {
+        validate_datetime_style_field_exclusivity(options)?;
+    }
+    if let Value::Formatted(value) = value
+        && let ResolvedPresentation::DateTime { operand, .. } = value.presentation
+    {
+        return Ok(operand);
+    }
     parse_iso_datetime(value_text(catalog, value).ok_or_else(bad_operand)?)
 }
 
@@ -3628,17 +3646,12 @@ impl FieldWriter for &mut DateTimeOutput {
 
 fn render_temporal(
     function: BuiltinFn,
-    value: &Value,
-    catalog: &Catalog,
+    (datetime, offset): (DateTime<Iso>, UtcOffset),
     options: &EffectiveOptions<'_>,
     locale: &Locale,
     cache: &mut IcuFormatterCache,
     output: &mut impl PresentationOutput,
 ) -> Result<(), FormatError> {
-    if function == BuiltinFn::DateTime {
-        validate_datetime_style_field_exclusivity(options)?;
-    }
-    let (datetime, offset) = parse_datetime_operand(value, catalog)?;
     let (field_set, hour_cycle) = match function {
         BuiltinFn::Date => {
             let length = resolve_date_style(options, false);
@@ -4292,6 +4305,29 @@ mod tests {
                 ("day", "4"),
                 ("year", "2026"),
             ]
+        );
+    }
+
+    #[test]
+    fn reannotated_date_preserves_the_original_fraction_and_offset() {
+        let mut host = builtin_host(&[
+            "date",
+            "datetime hour=2-digit minute=2-digit second=2-digit fractionalSecondDigits=3 hourCycle=h23 timeZoneName=longOffset",
+        ]);
+        let input = Value::from("2026-11-04T12:34:56.789+05:30");
+        let date = host.call(0, &[input], FunctionOptions::new(&[])).unwrap();
+        let timestamp = host.call(1, &[date], FunctionOptions::new(&[])).unwrap();
+        let sink = host.structured(&timestamp);
+        assert_eq!(sink.value, "12:34:56.789 GMT+05:30");
+        assert!(
+            sink.fields
+                .iter()
+                .any(|(kind, text)| kind == "fractionalSecond" && text == "789")
+        );
+        assert!(
+            sink.fields
+                .iter()
+                .any(|(kind, text)| kind == "timeZoneName" && text == "GMT+05:30")
         );
     }
 
