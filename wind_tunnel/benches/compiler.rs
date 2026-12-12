@@ -11,6 +11,7 @@ use core::hint::black_box;
 use criterion::{BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
 use message_format::compiler::compile_str;
 use message_format_resource_json::{JsonProfile, parse_json_resource};
+use message_format_resource_toml::parse_resource_toml;
 
 mod catalog_fixture;
 use catalog_fixture::{CASES, CatalogFixture};
@@ -133,10 +134,41 @@ fn bench_json_resource(c: &mut Criterion) {
     group.finish();
 }
 
+fn bench_toml_resource(c: &mut Criterion) {
+    use std::fmt::Write;
+
+    let mut group = c.benchmark_group("parse/toml");
+    for count in [8_u64, 1_000, 5_000] {
+        group.throughput(Throughput::Elements(count));
+        for (name, structured) in [("inline", false), ("structured", true)] {
+            let mut source = String::from("[messages]\n");
+            for index in 0..count {
+                if structured {
+                    writeln!(
+                        source,
+                        "[messages.key{index}]\nvalue = \"Bienvenue {{$name}}\""
+                    )
+                    .unwrap();
+                } else {
+                    writeln!(source, "key{index} = \"Bienvenue {{$name}}\"").unwrap();
+                }
+            }
+            group.bench_function(BenchmarkId::new(name, count), |b| {
+                b.iter(|| {
+                    parse_resource_toml("messages.toml", black_box(&source))
+                        .expect("valid messages")
+                });
+            });
+        }
+    }
+    group.finish();
+}
+
 criterion_group!(
     benches,
     bench_catalog_compile,
     bench_message_compile,
-    bench_json_resource
+    bench_json_resource,
+    bench_toml_resource
 );
 criterion_main!(benches);

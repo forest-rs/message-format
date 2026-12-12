@@ -22,6 +22,7 @@ message-format = { features = ["compile", "std"], workspace = true }
 criterion = "0.8.2"
 fixed_decimal = { default-features = false, version = "0.7.2" }
 message-format-resource-json.workspace = true
+message-format-resource-toml.workspace = true
 
 [[bench]]
 name = "formatting"
