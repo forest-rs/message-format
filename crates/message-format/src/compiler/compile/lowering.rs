@@ -14,7 +14,7 @@ use crate::compiler::semantic::{
 };
 
 use super::frontend::{BuiltinNumericSelectorMode, builtin_numeric_selector_mode};
-use super::interning::{FunctionCatalogKey, StringPool, call_fallback, function_catalog_key};
+use super::interning::{FunctionCatalogKey, StringPool, call_fallback};
 use super::{CompileError, LiteralDeduplication, LiteralStats, function_dynamic_options};
 
 pub(super) struct LiteralPool {
@@ -131,7 +131,7 @@ fn hash_str(builder: &DefaultHashBuilder, value: &str) -> u64 {
 pub(super) fn lower_parts(
     parts: &[Part],
     string_map: &StringPool<'_>,
-    func_map: &BTreeMap<FunctionCatalogKey, u16>,
+    func_map: &BTreeMap<FunctionCatalogKey<'_>, u16>,
     literals: &mut LiteralPool,
     code: &mut Vec<u8>,
 ) -> Result<(), CompileError> {
@@ -155,7 +155,7 @@ struct LoweringState<'a> {
 fn lower_parts_inner<'a>(
     parts: &'a [Part],
     string_map: &StringPool<'_>,
-    func_map: &BTreeMap<FunctionCatalogKey, u16>,
+    func_map: &BTreeMap<FunctionCatalogKey<'_>, u16>,
     literals: &mut LiteralPool,
     code: &mut Vec<u8>,
     state: &mut LoweringState<'a>,
@@ -260,7 +260,7 @@ fn lower_parts_inner<'a>(
 fn emit_value_part(
     part: &Part,
     string_map: &StringPool<'_>,
-    func_map: &BTreeMap<FunctionCatalogKey, u16>,
+    func_map: &BTreeMap<FunctionCatalogKey<'_>, u16>,
     literals: &mut LiteralPool,
     code: &mut Vec<u8>,
 ) -> Result<(), CompileError> {
@@ -343,7 +343,7 @@ fn emit_markup_options(
 fn lower_select<'a>(
     select: &'a SelectExpr,
     string_map: &StringPool<'_>,
-    func_map: &BTreeMap<FunctionCatalogKey, u16>,
+    func_map: &BTreeMap<FunctionCatalogKey<'_>, u16>,
     literals: &mut LiteralPool,
     code: &mut Vec<u8>,
     state: &mut LoweringState<'a>,
@@ -413,7 +413,7 @@ fn lower_select<'a>(
 fn emit_selector_start(
     select: &SelectExpr,
     string_map: &StringPool<'_>,
-    func_map: &BTreeMap<FunctionCatalogKey, u16>,
+    func_map: &BTreeMap<FunctionCatalogKey<'_>, u16>,
     code: &mut Vec<u8>,
 ) -> Result<(), CompileError> {
     let selector = &select.selector;
@@ -473,11 +473,11 @@ fn emit_selector_start(
 fn emit_local_projection(
     slot: u32,
     func: &FunctionSpec,
-    func_map: &BTreeMap<FunctionCatalogKey, u16>,
+    func_map: &BTreeMap<FunctionCatalogKey<'_>, u16>,
     code: &mut Vec<u8>,
 ) -> Result<(), CompileError> {
     let fn_id = *func_map
-        .get(&function_catalog_key(func))
+        .get(&FunctionCatalogKey(func))
         .ok_or_else(|| CompileError::internal("missing stored selector function entry"))?;
     code.push(schema::Opcode::LoadLocal as u8);
     code.extend_from_slice(&slot.to_le_bytes());
@@ -490,7 +490,7 @@ fn emit_local_projection(
 fn lower_selector(
     selector: &SelectorExpr,
     string_map: &StringPool<'_>,
-    func_map: &BTreeMap<FunctionCatalogKey, u16>,
+    func_map: &BTreeMap<FunctionCatalogKey<'_>, u16>,
     code: &mut Vec<u8>,
 ) -> Result<(), CompileError> {
     match selector {
@@ -512,7 +512,7 @@ fn lower_selector(
                 code.push(schema::Opcode::ResolveString as u8);
                 return Ok(());
             }
-            let func_key = function_catalog_key(func);
+            let func_key = FunctionCatalogKey(func);
             let fn_id = *func_map
                 .get(&func_key)
                 .ok_or_else(|| CompileError::internal("missing function entry"))?;
@@ -581,7 +581,7 @@ fn is_stored_numeric_keyword_projection(select: &SelectExpr) -> bool {
 fn emit_operand(
     operand: &Operand,
     string_map: &StringPool<'_>,
-    func_map: &BTreeMap<FunctionCatalogKey, u16>,
+    func_map: &BTreeMap<FunctionCatalogKey<'_>, u16>,
     code: &mut Vec<u8>,
 ) -> Result<(), CompileError> {
     match operand {
@@ -611,7 +611,7 @@ fn emit_operand(
 fn emit_call(
     call: &CallExpr,
     string_map: &StringPool<'_>,
-    func_map: &BTreeMap<FunctionCatalogKey, u16>,
+    func_map: &BTreeMap<FunctionCatalogKey<'_>, u16>,
     code: &mut Vec<u8>,
 ) -> Result<(), CompileError> {
     if call.func.name == "string" && call.func.options.is_empty() {
@@ -624,7 +624,7 @@ fn emit_call(
         code.push(schema::Opcode::ResolveString as u8);
         return Ok(());
     }
-    let func_key = function_catalog_key(&call.func);
+    let func_key = FunctionCatalogKey(&call.func);
     let fn_id = *func_map
         .get(&func_key)
         .ok_or_else(|| CompileError::internal("missing function entry"))?;

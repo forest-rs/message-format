@@ -1173,6 +1173,18 @@ fn exact_match_beats_default_even_if_default_appears_first() {
 }
 
 #[test]
+fn function_entries_distinguish_static_and_dynamic_values_with_the_same_text() {
+    let bytes = compile_str(
+        "{foo :app:style color=red} {bar :app:style color=$red} {baz :app:style color=red}",
+    )
+    .expect("compiled");
+    let catalog = Catalog::from_bytes(&bytes).expect("catalog");
+    assert_eq!(catalog.func_count(), 2);
+    assert_eq!(catalog.func(0).unwrap().static_options.len(), 1);
+    assert!(catalog.func(1).unwrap().static_options.is_empty());
+}
+
+#[test]
 fn function_catalog_keys_do_not_collide_on_spaces_or_equals() {
     let mut builder = CatalogBuilder::new();
     builder

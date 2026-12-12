@@ -1,10 +1,18 @@
 // Copyright 2026 the Message Format Authors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-use alloc::{borrow::Cow, collections::BTreeMap, format, string::String, vec::Vec};
+use alloc::{
+    borrow::Cow,
+    collections::{BTreeMap, btree_map::Entry},
+    format,
+    string::String,
+    vec::Vec,
+};
+use core::cmp::Ordering;
 
 use crate::compiler::semantic::{
-    CallExpr, FunctionOptionValue, FunctionSpec, Message, Operand, Part, SelectExpr, SelectorExpr,
+    CallExpr, FunctionOption, FunctionOptionValue, FunctionSpec, Message, Operand, Part,
+    SelectExpr, SelectorExpr,
 };
 
 use super::CompileError;
@@ -35,28 +43,57 @@ impl<'a> StringPool<'a> {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) struct FunctionCatalogKey {
-    name: String,
-    options: Vec<FunctionCatalogOption>,
+/// Identify a catalog function by name and ordered options.
+/// Source origins, resolved values and local slots vary between call sites.
+#[derive(Clone, Copy)]
+pub(super) struct FunctionCatalogKey<'a>(pub(super) &'a FunctionSpec);
+
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum OptionIdentity<'a> {
+    Literal(&'a str),
+    Variable(&'a str),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-struct FunctionCatalogOption {
-    key: String,
-    value: FunctionCatalogOptionValue,
+fn option_identity(option: &FunctionOption) -> (&str, OptionIdentity<'_>) {
+    let value = match &option.value {
+        FunctionOptionValue::Literal(value) => OptionIdentity::Literal(value),
+        FunctionOptionValue::Var(name)
+        | FunctionOptionValue::ResolvedVar { name, .. }
+        | FunctionOptionValue::LocalVar { name, .. } => OptionIdentity::Variable(name),
+    };
+    (&option.key, value)
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-enum FunctionCatalogOptionValue {
-    Literal(String),
-    Var(String),
+impl Ord for FunctionCatalogKey<'_> {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.0.name.cmp(&other.0.name).then_with(|| {
+            self.0
+                .options
+                .iter()
+                .map(option_identity)
+                .cmp(other.0.options.iter().map(option_identity))
+        })
+    }
 }
+
+impl PartialOrd for FunctionCatalogKey<'_> {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl PartialEq for FunctionCatalogKey<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other).is_eq()
+    }
+}
+
+impl Eq for FunctionCatalogKey<'_> {}
 
 pub(super) struct CatalogItems<'a> {
     pub(super) strings: StringPool<'a>,
     pub(super) functions: Vec<&'a FunctionSpec>,
-    pub(super) function_ids: BTreeMap<FunctionCatalogKey, u16>,
+    pub(super) function_ids: BTreeMap<FunctionCatalogKey<'a>, u16>,
 }
 
 pub(super) fn collect_catalog_items(
@@ -159,7 +196,7 @@ impl<'a> CatalogItems<'a> {
         Ok(())
     }
 
-    fn visit_options(&mut self, options: &'a [crate::compiler::semantic::FunctionOption]) {
+    fn visit_options(&mut self, options: &'a [FunctionOption]) {
         for option in options {
             self.strings.insert(&option.key);
             match &option.value {
@@ -178,14 +215,12 @@ impl<'a> CatalogItems<'a> {
     }
 
     fn register_function(&mut self, func: &'a FunctionSpec) -> Result<(), CompileError> {
-        let key = function_catalog_key(func);
-        if self.function_ids.contains_key(&key) {
-            return Ok(());
+        if let Entry::Vacant(entry) = self.function_ids.entry(FunctionCatalogKey(func)) {
+            let id = u16::try_from(self.functions.len())
+                .map_err(|_| CompileError::FunctionIdOverflow)?;
+            entry.insert(id);
+            self.functions.push(func);
         }
-        let id =
-            u16::try_from(self.functions.len()).map_err(|_| CompileError::FunctionIdOverflow)?;
-        self.function_ids.insert(key, id);
-        self.functions.push(func);
         Ok(())
     }
 }
@@ -206,31 +241,6 @@ pub(super) fn call_fallback(call: &CallExpr) -> Cow<'_, str> {
         Operand::Literal { value, .. } => format!("{{|{}|}}", escape_fallback_literal(value)),
         Operand::Call(inner) => return call_fallback(inner),
     })
-}
-
-pub(crate) fn function_catalog_key(func: &FunctionSpec) -> FunctionCatalogKey {
-    FunctionCatalogKey {
-        name: func.name.clone(),
-        options: func
-            .options
-            .iter()
-            .map(|option| FunctionCatalogOption {
-                key: option.key.clone(),
-                value: match &option.value {
-                    FunctionOptionValue::Literal(value) => {
-                        FunctionCatalogOptionValue::Literal(value.clone())
-                    }
-                    FunctionOptionValue::Var(var) => FunctionCatalogOptionValue::Var(var.clone()),
-                    FunctionOptionValue::ResolvedVar { name, .. } => {
-                        FunctionCatalogOptionValue::Var(name.clone())
-                    }
-                    FunctionOptionValue::LocalVar { name, .. } => {
-                        FunctionCatalogOptionValue::Var(name.clone())
-                    }
-                },
-            })
-            .collect(),
-    }
 }
 
 fn escape_fallback_literal(value: &str) -> String {
