@@ -368,6 +368,7 @@ fn declaration_reference_counts(
         if let Some(DeclarationPayloadNode::Match {
             selectors,
             variants,
+            ..
         }) = &declaration.payload
         {
             for selector in selectors {

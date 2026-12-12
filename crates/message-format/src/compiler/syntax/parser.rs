@@ -1192,33 +1192,11 @@ impl<'a> Parser<'a> {
 
         // Parse variants: greedy key parsing until `{{`
         let mut variants = Vec::new();
-        let mut last_key_span: Range<usize> = 0..0;
+        let mut keys = Vec::new();
         loop {
             self.skip_optional_whitespace();
-            if self.at_end() {
-                break;
-            }
-            // Check if we're at a variant start (key or `{{`)
-            if self.remaining().starts_with("{{") {
-                // This would be a variant with no keys — shouldn't happen
-                break;
-            }
-
-            // Parse keys greedily until `{{`
-            // ABNF: key *(s key) — mandatory whitespace between keys
-            let mut keys = Vec::new();
-            loop {
-                if !keys.is_empty() {
-                    // After the first key, require whitespace before next key
-                    if !self.skip_whitespace() {
-                        break;
-                    }
-                } else {
-                    self.skip_optional_whitespace();
-                }
-                if self.at_end() || self.remaining().starts_with("{{") {
-                    break;
-                }
+            let first_key = keys.len();
+            while !self.at_end() && !self.remaining().starts_with("{{") {
                 let key_start = self.pos;
                 let Some((key, next)) = self.parse_match_key() else {
                     return (
@@ -1228,34 +1206,41 @@ impl<'a> Parser<'a> {
                         }),
                     );
                 };
-                last_key_span = key.span.clone();
                 keys.push(key);
                 self.pos = next;
+                // ABNF: key *(s key) requires whitespace between keys.
+                if !self.skip_whitespace() {
+                    break;
+                }
             }
 
-            if keys.is_empty() {
+            let Some(last_key) = keys[first_key..].last() else {
                 break;
-            }
+            };
 
             // Parse variant pattern `{{...}}`
             self.skip_optional_whitespace();
             let pattern_start = self.pos;
             let Some((pattern_span, next)) = self.parse_variant_pattern_span() else {
+                let last_key_span = last_key.span.clone();
                 let err = if self.pos == pattern_start {
                     MatchParseError::MissingVariantPattern {
-                        last_key_span: last_key_span.clone(),
+                        last_key_span,
                         expected_at: pattern_start,
                     }
                 } else {
                     MatchParseError::UnterminatedVariantPattern {
-                        last_key_span: last_key_span.clone(),
+                        last_key_span,
                         pattern_start,
                     }
                 };
                 return (self.pos, Err(err));
             };
             let pattern = self.build_pattern_node(pattern_span.start, pattern_span.end);
-            variants.push(MatchVariantNode { keys, pattern });
+            variants.push(MatchVariantNode {
+                keys: first_key..keys.len(),
+                pattern,
+            });
             self.pos = next;
         }
 
@@ -1267,6 +1252,7 @@ impl<'a> Parser<'a> {
             self.pos,
             Ok(DeclarationPayloadNode::Match {
                 selectors,
+                keys,
                 variants,
             }),
         )
@@ -1637,6 +1623,7 @@ mod tests {
         let Some(DeclarationPayloadNode::Match {
             selectors,
             variants,
+            ..
         }) = &doc.declarations[0].payload
         else {
             panic!("expected match payload");
@@ -1653,12 +1640,14 @@ mod tests {
     fn parses_match_quoted_keys_with_escapes() {
         let src = ".match $n |a\\|b| {{Hit}} * {{Other}}";
         let doc = parse_document(src);
-        let Some(DeclarationPayloadNode::Match { variants, .. }) = &doc.declarations[0].payload
+        let Some(DeclarationPayloadNode::Match { keys, variants, .. }) =
+            &doc.declarations[0].payload
         else {
             panic!("expected match payload");
         };
-        assert!(variants[0].keys[0].is_quoted);
-        assert_eq!(&src[variants[0].keys[0].span.clone()], "a\\|b");
+        let row = &keys[variants[0].keys.clone()];
+        assert!(row[0].is_quoted);
+        assert_eq!(&src[row[0].span.clone()], "a\\|b");
     }
 
     #[test]

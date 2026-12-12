@@ -85,6 +85,7 @@ pub(crate) enum DeclarationPayloadNode<'a> {
     },
     Match {
         selectors: Vec<ExpressionNode<'a>>,
+        keys: Vec<VariantKeyNode<'a>>,
         variants: Vec<MatchVariantNode<'a>>,
     },
 }
@@ -92,7 +93,8 @@ pub(crate) enum DeclarationPayloadNode<'a> {
 /// Parsed `.match` variant payload.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct MatchVariantNode<'a> {
-    pub(crate) keys: Vec<VariantKeyNode<'a>>,
+    /// Range in the key list of this declaration, before arity checks.
+    pub(crate) keys: Range<usize>,
     pub(crate) pattern: PatternNode<'a>,
 }
 

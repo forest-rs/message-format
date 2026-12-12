@@ -6,7 +6,7 @@ use alloc::{format, vec::Vec};
 use super::*;
 use crate::compiler::semantic::SelectorExpr;
 use crate::compiler::syntax::{
-    semantic::{MatchDeclarationPrelude, MatchVariantPrelude, first_duplicate_by},
+    semantic::{MatchDeclarationPrelude, first_duplicate_by},
     span::{byte_to_line_col, quoted_snippet},
 };
 
@@ -24,10 +24,9 @@ pub(super) fn lower_raw_match_ir(
     match_prelude: MatchDeclarationPrelude<'_>,
     function_origin: Option<FunctionOriginContext>,
 ) -> Result<Vec<Part>, CompileError> {
-    let mut arms =
-        lower_match_arm_patterns(source, match_prelude.variants, plan, ctx, function_origin)?;
+    let mut arms = lower_match_arm_patterns(source, &match_prelude, plan, ctx, function_origin)?;
     let mut selectors = Vec::with_capacity(match_prelude.selectors.len());
-    for selector in match_prelude.selectors {
+    for selector in &match_prelude.selectors {
         selectors.push(analyze_selector(source, ctx, &selector.canonical, plan)?);
     }
     validate_match_arms(source, ctx, &selectors, &arms)?;
@@ -168,13 +167,13 @@ fn validate_builtin_selector_variant_keys(
 
 fn lower_match_arm_patterns<'a>(
     source: &str,
-    arms: Vec<MatchVariantPrelude<'a>>,
+    prelude: &'a MatchDeclarationPrelude<'_>,
     plan: &DeclarationPlan,
     ctx: SourceContext,
     function_origin: Option<FunctionOriginContext>,
 ) -> Result<Vec<LoweredMatchArm<'a>>, CompileError> {
-    let mut out = Vec::with_capacity(arms.len());
-    for arm in arms {
+    let mut out = Vec::with_capacity(prelude.variants.len());
+    for arm in prelude.variants {
         let arm_ctx = match ctx {
             SourceContext::Document => {
                 let pattern_byte_start = arm.pattern.span.start;
@@ -186,10 +185,15 @@ fn lower_match_arm_patterns<'a>(
             }
             other => other,
         };
-        let parts =
-            lower_pattern_node_to_parts(source, arm.pattern, arm_ctx, function_origin, Some(plan))?;
+        let parts = lower_pattern_node_to_parts(
+            source,
+            &arm.pattern,
+            arm_ctx,
+            function_origin,
+            Some(plan),
+        )?;
         out.push(LoweredMatchArm {
-            keys: arm.keys,
+            keys: &prelude.keys[arm.keys.clone()],
             parts,
         });
     }
