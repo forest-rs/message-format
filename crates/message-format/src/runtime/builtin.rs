@@ -623,19 +623,15 @@ impl BuiltinHost {
             }
             BuiltinFn::Percent => {
                 let (source, selection) = resolve_percent(raw_arg, catalog, &options)?;
-                let rendered = render_resolved_number_inner(
+                let (text, layout) = render_number_text(
                     locale,
                     icu_formatters,
                     NumberInput::ScaledPercent(&selection),
-                    false,
                 )?;
                 Ok(Value::Formatted(Box::new(ResolvedFormatted::from_parts(
                     Value::Number(source),
-                    rendered.text,
-                    ResolvedPresentation::Percent {
-                        selection,
-                        layout: rendered.layout,
-                    },
+                    text,
+                    ResolvedPresentation::Percent { selection, layout },
                 ))))
             }
             BuiltinFn::Currency => {
@@ -1144,21 +1140,15 @@ impl Host for BuiltinHost {
                     return true;
                 }
                 Value::Number(number) => {
-                    let Ok(rendered) = render_resolved_number_inner(
+                    return emit_resolved_number(
                         &self.locale,
                         &mut self.icu_formatters,
-                        NumberInput::Operand(number),
-                        true,
-                    ) else {
-                        return false;
-                    };
-                    emit(
-                        FormattedValueKind::Number,
-                        &rendered.text,
-                        &rendered.fields,
-                        self.direction,
-                    );
-                    return true;
+                        number,
+                        |text, fields| {
+                            emit(FormattedValueKind::Number, text, fields, self.direction);
+                        },
+                    )
+                    .is_ok();
                 }
                 _ => {}
             }
@@ -1648,7 +1638,7 @@ fn format_resolved_parts<'a>(
             format_resolved_currency_parts(locale, &mut cache.currency, catalog, value, options)
         }
         ResolvedPresentation::Percent { layout, .. } => {
-            Ok(split_number_parts(value.text(), *layout, Cow::Borrowed))
+            Ok(split_number_parts(value.text(), *layout))
         }
     }
 }
@@ -1658,28 +1648,51 @@ fn render_resolved_number(
     cache: &mut IcuFormatterCache,
     number: &ResolvedNumber,
 ) -> Result<String, FormatError> {
-    render_resolved_number_inner(locale, cache, NumberInput::Operand(number), false)
-        .map(|rendered| rendered.text)
+    render_number_text(locale, cache, NumberInput::Operand(number)).map(|(text, _)| text)
 }
 
-struct RenderedNumber {
-    text: String,
-    layout: NumberLayout,
-    fields: Vec<FormatField<'static>>,
-}
-
-impl RenderedNumber {
-    fn from_text(text: String, layout: NumberLayout, structured: bool) -> Self {
-        let fields = if structured {
-            split_number_parts(&text, layout, |s| Cow::Owned(s.into()))
-        } else {
-            Vec::new()
-        };
-        Self {
-            text,
-            layout,
-            fields,
+fn render_number_text(
+    locale: &Locale,
+    cache: &mut IcuFormatterCache,
+    input: NumberInput<'_>,
+) -> Result<(String, NumberLayout), FormatError> {
+    match prepare_number(locale, cache, input)? {
+        PreparedNumber::Text(text, layout) => Ok((text, layout)),
+        PreparedNumber::Decimal(decimal, formatter) => {
+            let text = formatter.format(&decimal).to_string();
+            Ok((text, localized_layout(&decimal)))
         }
+    }
+}
+
+fn emit_resolved_number(
+    locale: &Locale,
+    cache: &mut IcuFormatterCache,
+    number: &ResolvedNumber,
+    emit: impl FnOnce(&str, &[FormatField<'_>]),
+) -> Result<(), FormatError> {
+    match prepare_number(locale, cache, NumberInput::Operand(number))? {
+        PreparedNumber::Text(text, layout) => {
+            emit(&text, &split_number_parts(&text, layout));
+            Ok(())
+        }
+        PreparedNumber::Decimal(decimal, formatter) => {
+            let formatted = formatter.format(&decimal);
+            let fields = collect_icu_parts(&formatted, PartCategory::Decimal)?;
+            emit(&formatted.to_string(), &fields);
+            Ok(())
+        }
+    }
+}
+
+enum PreparedNumber<'a> {
+    Text(String, NumberLayout),
+    Decimal(Cow<'a, Decimal>, &'a DecimalFormatter),
+}
+
+fn localized_layout(decimal: &Decimal) -> NumberLayout {
+    NumberLayout::Localized {
+        integer_digits: decimal.magnitude_range().end().unsigned_abs() + 1,
     }
 }
 
@@ -1690,12 +1703,11 @@ enum NumberInput<'a> {
     ScaledPercent(&'a ResolvedNumber),
 }
 
-fn render_resolved_number_inner(
+fn prepare_number<'a>(
     locale: &Locale,
-    cache: &mut IcuFormatterCache,
-    input: NumberInput<'_>,
-    structured: bool,
-) -> Result<RenderedNumber, FormatError> {
+    cache: &'a mut IcuFormatterCache,
+    input: NumberInput<'a>,
+) -> Result<PreparedNumber<'a>, FormatError> {
     let (number, style) = match input {
         NumberInput::Operand(number) => (number, number.format.style),
         NumberInput::ScaledPercent(number) => (number, NumberStyle::Percent),
@@ -1713,12 +1725,28 @@ fn render_resolved_number_inner(
         if style == NumberStyle::Percent {
             rendered.push('%');
         }
-        RenderedNumber::from_text(rendered, NumberLayout::Ascii, structured)
+        PreparedNumber::Text(rendered, NumberLayout::Ascii)
     };
     if let NumberValue::NonFinite(value) = number.value {
         return Ok(ascii(value.to_string()));
     }
 
+    // Grouping and numbering system affect ICU presentation only.
+    let presentation_only = NumberFormatOptions {
+        grouping: format.grouping,
+        numbering_system: format.numbering_system,
+        ..NumberFormatOptions::DEFAULT
+    };
+    if style == NumberStyle::Decimal && format == presentation_only {
+        let decimal = match &number.value {
+            NumberValue::Integer(value) => Cow::Owned(Decimal::from(*value)),
+            NumberValue::Decimal(value) => Cow::Borrowed(value.as_ref()),
+            NumberValue::NonFinite(_) => unreachable!("handled above"),
+        };
+        let formatter =
+            cached_decimal_formatter(locale, cache, format.grouping, format.numbering_system)?;
+        return Ok(PreparedNumber::Decimal(decimal, formatter));
+    }
     let mut text = number.text();
     if style == NumberStyle::Percent && matches!(input, NumberInput::Operand(_)) {
         text = multiply_decimal_by_100(&text)?;
@@ -1752,9 +1780,6 @@ fn render_resolved_number_inner(
     let text = apply_minimum_integer_digits(text, format.minimum_integer_digits.map(usize::from));
     let mut decimal = Decimal::from_str(&text)
         .map_err(|_| implementation_failure(ImplementationFailure::Host))?;
-    let layout = NumberLayout::Localized {
-        integer_digits: decimal.magnitude_range().end().unsigned_abs() + 1,
-    };
     if style == NumberStyle::Percent {
         let display = if decimal.sign() == Sign::Positive {
             // The localized percent pattern supplies the plus sign.
@@ -1772,21 +1797,11 @@ fn render_resolved_number_inner(
         )?
         .format(&decimal)
         .to_string();
-        return Ok(RenderedNumber::from_text(formatted, layout, structured));
+        return Ok(PreparedNumber::Text(formatted, localized_layout(&decimal)));
     }
-    let formatted =
-        cached_decimal_formatter(locale, cache, format.grouping, format.numbering_system)?
-            .format(&decimal);
-    let fields = if structured {
-        collect_icu_parts(&formatted, PartCategory::Decimal)?
-    } else {
-        Vec::new()
-    };
-    Ok(RenderedNumber {
-        text: formatted.to_string(),
-        layout,
-        fields,
-    })
+    let formatter =
+        cached_decimal_formatter(locale, cache, format.grouping, format.numbering_system)?;
+    Ok(PreparedNumber::Decimal(Cow::Owned(decimal), formatter))
 }
 
 fn cached_decimal_formatter<'a>(
@@ -1881,11 +1896,7 @@ fn is_number_digit(ch: char) -> bool {
         )
 }
 
-fn split_number_parts<'a, 'b>(
-    value: &'a str,
-    layout: NumberLayout,
-    field_value: impl Fn(&'a str) -> Cow<'b, str>,
-) -> Vec<FormatField<'b>> {
+fn split_number_parts(value: &str, layout: NumberLayout) -> Vec<FormatField<'_>> {
     let mut integer_digits = 0_u16;
     let mut fields = Vec::new();
     let mut start = 0;
@@ -1953,7 +1964,7 @@ fn split_number_parts<'a, 'b>(
         {
             fields.push(FormatField {
                 kind: previous,
-                value: field_value(&value[start..index]),
+                value: Cow::Borrowed(&value[start..index]),
             });
             start = index;
         }
@@ -1962,7 +1973,7 @@ fn split_number_parts<'a, 'b>(
     if let Some(kind) = current {
         fields.push(FormatField {
             kind,
-            value: field_value(&value[start..]),
+            value: Cow::Borrowed(&value[start..]),
         });
     }
     fields
@@ -4639,6 +4650,43 @@ mod tests {
     }
 
     #[test]
+    fn unmodified_decimals_preserve_sign_scale_and_grouping() {
+        let locale = Locale::from_str("fr-FR").expect("locale");
+        let mut cache = IcuFormatterCache::default();
+        let decimal = |text| NumberValue::Decimal(Box::new(Decimal::from_str(text).unwrap()));
+        for (value, expected) in [
+            (decimal("-0.00"), "-0,00"),
+            (decimal("12345.6700"), "12\u{202f}345,6700"),
+            (
+                NumberValue::Integer(i64::MIN),
+                "-9\u{202f}223\u{202f}372\u{202f}036\u{202f}854\u{202f}775\u{202f}808",
+            ),
+        ] {
+            let number = ResolvedNumber::new(
+                value,
+                NumberFormatOptions::DEFAULT,
+                NumberSelection::None,
+                false,
+            );
+            assert_eq!(
+                render_resolved_number(&locale, &mut cache, &number).unwrap(),
+                expected
+            );
+            emit_resolved_number(&locale, &mut cache, &number, |text, fields| {
+                assert_eq!(text, expected);
+                assert_eq!(
+                    fields
+                        .iter()
+                        .map(|field| field.value.as_ref())
+                        .collect::<String>(),
+                    text
+                );
+            })
+            .unwrap();
+        }
+    }
+
+    #[test]
     fn builtin_host_applies_maximum_fraction_digits_rounding() {
         let mut host = builtin_host(&["number maximumFractionDigits=2"]);
         let out = host
@@ -5512,26 +5560,25 @@ mod tests {
             NumberSelection::None,
             false,
         );
-        let rendered = render_resolved_number_inner(
+        emit_resolved_number(
             &locale,
             &mut IcuFormatterCache::default(),
-            NumberInput::Operand(&number),
-            true,
+            &number,
+            |text, fields| {
+                assert_eq!(text, "42,000 %");
+                assert!(
+                    fields
+                        .iter()
+                        .any(|field| field.kind == FormatFieldKind::DECIMAL && field.value == ",")
+                );
+                assert!(
+                    !fields
+                        .iter()
+                        .any(|field| field.kind == FormatFieldKind::GROUP)
+                );
+            },
         )
         .expect("formatted");
-        assert_eq!(rendered.text, "42,000 %");
-        assert!(
-            rendered
-                .fields
-                .iter()
-                .any(|field| field.kind == FormatFieldKind::DECIMAL && field.value == ",")
-        );
-        assert!(
-            !rendered
-                .fields
-                .iter()
-                .any(|field| field.kind == FormatFieldKind::GROUP)
-        );
     }
 
     #[test]
