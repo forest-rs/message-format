@@ -203,6 +203,20 @@ jobs:
       - name: cargo test --doc
         run: cargo test --doc --workspace --locked --all-features --no-fail-fast
 
+      - name: check out the MF2 working group tests
+        if: runner.os == 'Linux'
+        uses: actions/checkout@v6
+        with:
+          repository: unicode-org/message-format-wg
+          ref: 5c4ddb27e726fd7881c1787a632efba83ab0d850
+          path: message-format-wg
+          sparse-checkout: test/tests
+          persist-credentials: false
+
+      - name: run the MF2 working group tests
+        if: runner.os == 'Linux'
+        run: cargo run --locked --all-features -p message-format-conformance --bin wg_scoreboard -- message-format-wg
+
   test-stable-wasm:
     name: cargo test (wasm32)
     runs-on: ubuntu-latest
