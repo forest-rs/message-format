@@ -492,25 +492,23 @@ impl CatalogBuilder {
     }
 
     /// Compile into a binary catalog payload plus provenance sidecar data.
-    pub fn compile(self) -> CompileReport {
+    pub fn compile(mut self) -> CompileReport {
         #[cfg(feature = "profiling")]
         profiling::function_scope!();
-        compile_builder_report(self, Vec::new())
+        let manifest = self.function_manifest.take();
+        compile_builder_report(self, manifest.as_ref(), Vec::new())
     }
 
-    /// Compile into a binary catalog payload only.
+    /// Compile into a binary catalog payload without building a source map.
+    ///
+    /// Returns the first error. Use [`Self::compile`] for a full diagnostic report.
     pub fn compile_bytes(self) -> Result<Vec<u8>, BuildError> {
-        self.compile()
-            .into_result()
-            .map(|compiled| compiled.bytes)
-            .map_err(|mut diagnostics| {
-                diagnostics.drain(..1).next().unwrap_or_else(|| {
-                    BuildError::error(
-                        None,
-                        CompileError::internal("build error collection unexpectedly empty"),
-                    )
-                })
-            })
+        compile_bytes(
+            &self.messages,
+            self.options,
+            self.function_manifest.as_ref(),
+        )
+        .map_err(|error| build_error_for_compile(&self.messages, &self.sources, error))
     }
 }
 
@@ -544,7 +542,7 @@ pub fn compile(source: &str, options: CompileOptions) -> Result<Vec<u8>, Compile
     #[cfg(feature = "profiling")]
     profiling::function_scope!();
     let message = parse_single_message(source, Some(SourceId(0)))?;
-    compile_parsed_messages(vec![message], None, options)
+    compile_bytes(core::slice::from_ref(&message), options, None)
 }
 
 /// Compile source text using a function manifest for custom compile-time validation.
@@ -559,7 +557,7 @@ pub fn compile_with_manifest(
     #[cfg(feature = "profiling")]
     profiling::function_scope!();
     let message = parse_single_message(source, Some(SourceId(0)))?;
-    compile_parsed_messages(vec![message], Some(manifest), options)
+    compile_bytes(core::slice::from_ref(&message), options, Some(manifest))
 }
 
 /// Compile multiple explicitly keyed MF2 message inputs into one catalog with provenance.
@@ -569,14 +567,7 @@ pub fn compile_inputs<'a>(
 ) -> CompileReport {
     #[cfg(feature = "profiling")]
     profiling::function_scope!();
-    let mut builder = CatalogBuilder::with_options(options);
-    let mut diagnostics = Vec::new();
-    for input in inputs {
-        if let Err(error) = builder.add_input(input) {
-            diagnostics.push(error);
-        }
-    }
-    compile_builder_report(builder, diagnostics)
+    compile_inputs_batch(inputs, options, None)
 }
 
 /// Compile multiple resource/container inputs into one catalog with provenance.
@@ -586,12 +577,7 @@ pub fn compile_resources(
 ) -> CompileReport {
     #[cfg(feature = "profiling")]
     profiling::function_scope!();
-    let mut builder = CatalogBuilder::with_options(options);
-    let mut diagnostics = Vec::new();
-    for input in inputs {
-        collect_resource_input(&mut builder, input, &mut diagnostics);
-    }
-    compile_builder_report(builder, diagnostics)
+    compile_resources_batch(inputs, options, None)
 }
 
 /// Compile multiple explicitly keyed MF2 message inputs into one catalog using a function manifest.
@@ -602,15 +588,7 @@ pub fn compile_inputs_with_manifest<'a>(
 ) -> CompileReport {
     #[cfg(feature = "profiling")]
     profiling::function_scope!();
-    let mut builder = CatalogBuilder::with_options(options);
-    builder.set_function_manifest(manifest.clone());
-    let mut diagnostics = Vec::new();
-    for input in inputs {
-        if let Err(error) = builder.add_input(input) {
-            diagnostics.push(error);
-        }
-    }
-    compile_builder_report(builder, diagnostics)
+    compile_inputs_batch(inputs, options, Some(manifest))
 }
 
 /// Compile multiple resource/container inputs into one catalog using a function manifest.
@@ -621,13 +599,35 @@ pub fn compile_resources_with_manifest(
 ) -> CompileReport {
     #[cfg(feature = "profiling")]
     profiling::function_scope!();
+    compile_resources_batch(inputs, options, Some(manifest))
+}
+
+fn compile_inputs_batch<'a>(
+    inputs: impl IntoIterator<Item = CompileInput<'a>>,
+    options: CompileOptions,
+    manifest: Option<&FunctionManifest>,
+) -> CompileReport {
     let mut builder = CatalogBuilder::with_options(options);
-    builder.set_function_manifest(manifest.clone());
+    let mut diagnostics = Vec::new();
+    for input in inputs {
+        if let Err(error) = builder.add_input(input) {
+            diagnostics.push(error);
+        }
+    }
+    compile_builder_report(builder, manifest, diagnostics)
+}
+
+fn compile_resources_batch(
+    inputs: impl IntoIterator<Item = ResourceInput>,
+    options: CompileOptions,
+    manifest: Option<&FunctionManifest>,
+) -> CompileReport {
+    let mut builder = CatalogBuilder::with_options(options);
     let mut diagnostics = Vec::new();
     for input in inputs {
         collect_resource_input(&mut builder, input, &mut diagnostics);
     }
-    compile_builder_report(builder, diagnostics)
+    compile_builder_report(builder, manifest, diagnostics)
 }
 
 fn collect_resource_input(
@@ -654,85 +654,67 @@ fn collect_resource_input(
 
 fn compile_builder_report(
     builder: CatalogBuilder,
+    manifest: Option<&FunctionManifest>,
     mut diagnostics: Vec<BuildError>,
 ) -> CompileReport {
     let CatalogBuilder {
         options,
-        function_manifest,
         sources,
         messages,
+        ..
     } = builder;
-
-    diagnostics.extend(collect_build_errors(
-        &messages,
-        &sources,
-        function_manifest.as_ref(),
-    ));
-
-    if diagnostics.is_empty() {
-        match encode_messages(&messages, options) {
-            Ok(encoded) => CompileReport::success(
-                CompiledCatalog {
-                    bytes: encoded.bytes,
-                    source_map: build_source_map(messages, sources),
-                    literal_stats: encoded.literal_stats,
-                },
-                diagnostics,
-            ),
-            Err(error) => CompileReport::failure(vec![build_error_for_compile(
-                messages.as_slice(),
-                &sources,
-                error,
-            )]),
+    for error in validation_errors(&messages, manifest) {
+        diagnostics.push(build_error_for_compile(&messages, &sources, error));
+    }
+    if !diagnostics.is_empty() {
+        return CompileReport::failure(diagnostics);
+    }
+    match encode_messages(&messages, options) {
+        Ok(encoded) => CompileReport::success(
+            CompiledCatalog {
+                bytes: encoded.bytes,
+                source_map: build_source_map(messages, sources),
+                literal_stats: encoded.literal_stats,
+            },
+            diagnostics,
+        ),
+        Err(error) => {
+            CompileReport::failure(vec![build_error_for_compile(&messages, &sources, error)])
         }
-    } else {
-        CompileReport::failure(diagnostics)
     }
 }
 
-fn compile_parsed_messages(
-    messages: Vec<Message>,
-    function_manifest: Option<&FunctionManifest>,
+fn compile_bytes(
+    messages: &[Message],
     options: CompileOptions,
+    manifest: Option<&FunctionManifest>,
 ) -> Result<Vec<u8>, CompileError> {
-    validate_messages(&messages, function_manifest)?;
-    encode_messages(&messages, options).map(|encoded| encoded.bytes)
-}
-
-fn validate_messages(
-    messages: &[Message],
-    function_manifest: Option<&FunctionManifest>,
-) -> Result<(), CompileError> {
-    ensure_unique_message_ids(messages)?;
-    validate_messages_against_builtins(messages)?;
-    if let Some(manifest) = function_manifest {
-        validate_messages_against_manifest(messages, manifest)?;
+    if let Some(error) = validation_errors(messages, manifest).into_iter().next() {
+        return Err(error);
     }
-    Ok(())
+    encode_messages(messages, options).map(|encoded| encoded.bytes)
 }
 
-fn collect_build_errors(
+// All entry points report duplicate IDs, built-in errors, then manifest
+// errors in that order, regardless of whether the caller wants a source map.
+fn validation_errors(
     messages: &[Message],
-    sources: &[SourceInfo],
-    function_manifest: Option<&FunctionManifest>,
-) -> Vec<BuildError> {
-    let mut diagnostics = Vec::new();
-
+    manifest: Option<&FunctionManifest>,
+) -> Vec<CompileError> {
+    let mut errors = Vec::new();
     if let Err(error) = ensure_unique_message_ids(messages) {
-        diagnostics.push(build_error_for_compile(messages, sources, error));
+        errors.push(error);
     }
-
-    for error in collect_builtin_validation_errors(messages) {
-        diagnostics.push(build_error_for_compile(messages, sources, error));
+    for message in messages {
+        collect_builtin_part_errors(&message.parts, message, &mut errors);
     }
-
-    if let Some(manifest) = function_manifest {
-        for error in collect_manifest_validation_errors(messages, manifest) {
-            diagnostics.push(build_error_for_compile(messages, sources, error));
+    if let Some(manifest) = manifest {
+        for message in messages {
+            let uses = DeclarationUses::analyze(&message.parts);
+            collect_manifest_part_errors(&message.parts, &uses, manifest, message, &mut errors);
         }
     }
-
-    diagnostics
+    errors
 }
 
 struct EncodedMessages {
@@ -835,12 +817,15 @@ fn encode_messages(
 }
 
 fn ensure_unique_message_ids(messages: &[Message]) -> Result<(), CompileError> {
-    let mut seen = BTreeMap::<&str, Option<SourceSpan>>::new();
+    if messages.len() < 2 {
+        return Ok(());
+    }
+    let mut seen = BTreeMap::new();
     for message in messages {
-        if let Some(first_origin) = seen.insert(message.id.as_str(), message.origin.clone()) {
+        if let Some(first) = seen.insert(message.id.as_str(), message) {
             return Err(CompileError::duplicate_message_id(
                 &message.id,
-                first_origin,
+                first.origin.clone(),
                 message.origin.clone(),
             ));
         }
@@ -913,25 +898,6 @@ fn resource_span_to_source_span(origin: &ResourceSpan, source_id: SourceId) -> S
         line: origin.line,
         column: origin.column,
     }
-}
-
-fn validate_messages_against_builtins(messages: &[Message]) -> Result<(), CompileError> {
-    if let Some(error) = collect_builtin_validation_errors(messages)
-        .into_iter()
-        .next()
-    {
-        Err(error)
-    } else {
-        Ok(())
-    }
-}
-
-fn collect_builtin_validation_errors(messages: &[Message]) -> Vec<CompileError> {
-    let mut errors = Vec::new();
-    for message in messages {
-        collect_builtin_part_errors(&message.parts, message, &mut errors);
-    }
-    errors
 }
 
 fn collect_builtin_part_errors(parts: &[Part], message: &Message, errors: &mut Vec<CompileError>) {
@@ -1077,32 +1043,6 @@ fn builtin_option_literal_domain(
         ],
         _ => None,
     }
-}
-
-fn validate_messages_against_manifest(
-    messages: &[Message],
-    manifest: &FunctionManifest,
-) -> Result<(), CompileError> {
-    if let Some(error) = collect_manifest_validation_errors(messages, manifest)
-        .into_iter()
-        .next()
-    {
-        Err(error)
-    } else {
-        Ok(())
-    }
-}
-
-fn collect_manifest_validation_errors(
-    messages: &[Message],
-    manifest: &FunctionManifest,
-) -> Vec<CompileError> {
-    let mut errors = Vec::new();
-    for message in messages {
-        let uses = DeclarationUses::analyze(&message.parts);
-        collect_manifest_part_errors(&message.parts, &uses, manifest, message, &mut errors);
-    }
-    errors
 }
 
 fn collect_manifest_part_errors(

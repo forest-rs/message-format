@@ -3417,6 +3417,47 @@ fn malformed_expression_tails_remain_syntax_errors() {
 }
 
 #[test]
+fn byte_only_compilation_agrees_with_full_reports() {
+    let mut builder = CatalogBuilder::new();
+    let mut manifest = FunctionManifest::new();
+    manifest.insert(FunctionSchema::new("custom").allow_format());
+    builder.set_function_manifest(manifest);
+    let add = |builder: &mut CatalogBuilder, id, source| {
+        builder
+            .add_input(CompileInput {
+                name: "labels.mf2",
+                kind: SourceKind::MessageFormat,
+                message_id: id,
+                source,
+            })
+            .unwrap();
+    };
+    add(&mut builder, "ok", "{$x :custom}");
+    let full = expect_compiled(builder.clone().compile());
+    assert_eq!(builder.clone().compile_bytes().unwrap(), full.bytes);
+
+    add(&mut builder, "unknown", "{$x :missing}");
+    add(&mut builder, "invalid", "{$x :number signDisplay=bad}");
+    let errors = expect_errors(builder.clone().compile());
+    let first = builder.clone().compile_bytes().unwrap_err();
+    assert!(matches!(
+        *first.error,
+        CompileError::InvalidBuiltinOptionValue { .. }
+    ));
+    assert_eq!(first.render(), errors[0].render());
+    assert_eq!(errors[1].context.as_ref().unwrap().message_id, "unknown");
+
+    add(&mut builder, "ok", "duplicate");
+    let errors = expect_errors(builder.clone().compile());
+    let first = builder.compile_bytes().unwrap_err();
+    assert!(matches!(
+        *first.error,
+        CompileError::DuplicateMessageId { .. }
+    ));
+    assert_eq!(first.render(), errors[0].render());
+}
+
+#[test]
 fn catalog_builder_uses_manifest_for_structured_messages() {
     let mut builder = CatalogBuilder::new();
     builder.set_function_manifest(FunctionManifest::new());
