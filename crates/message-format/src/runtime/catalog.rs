@@ -537,22 +537,14 @@ fn verify_code(
 ) -> Result<(), CatalogError> {
     use bitvec::prelude::*;
 
-    /// On 16-bit systems, usize is smaller than u32
-    const TINY_USIZE: bool = size_of::<usize>() < size_of::<u32>();
-
     let mut valid_pcs = bitvec![0; code.len()];
     let mut expr_fallback_pending = false;
+    let mut has_jumps = false;
     let mut pc = 0_u32;
     while (pc as usize) < code.len() {
-        // SAFETY: valid_pcs is the same length as code, while loop itself is a bounds check
-        unsafe {
-            *valid_pcs.get_unchecked_mut(pc as usize) = true;
-        }
-
+        valid_pcs.set(pc as usize, true);
         let decoded = vm::decode(code, pc)?;
-        if decoded.next_pc as usize > code.len() {
-            return Err(CatalogError::TruncatedInstruction { pc });
-        }
+        has_jumps |= decoded.jump_target().is_some();
         validate_instruction_operands(code, decoded, string_count, literals, func_count)?;
 
         match decoded.opcode {
@@ -576,35 +568,35 @@ fn verify_code(
         return Err(CatalogError::InvalidExprFallbackSequence { pc });
     }
 
-    pc = 0;
-    while (pc as usize) < code.len() {
-        let decoded = unsafe { vm::decode_unchecked(code, pc) };
-        if let Some(target) = decoded.jump_target() {
-            let Ok(target_usize) = usize::try_from(target) else {
-                return Err(CatalogError::BadJump {
-                    from_pc: pc,
-                    to_pc: target,
-                });
-            };
-            if valid_pcs.get(target_usize).as_deref() != Some(&true) {
+    let is_boundary = |pc: i64| {
+        usize::try_from(pc)
+            .ok()
+            .and_then(|index| valid_pcs.get(index))
+            .as_deref()
+            == Some(&true)
+    };
+
+    // Check every jump, including ones unreachable from a message entry.
+    if has_jumps {
+        pc = 0;
+        while (pc as usize) < code.len() {
+            let decoded = vm::decode(code, pc)?;
+            if let Some(target) = decoded.jump_target()
+                && !is_boundary(target)
+            {
                 return Err(CatalogError::BadJump {
                     from_pc: pc,
                     to_pc: target,
                 });
             }
+            pc = decoded.next_pc;
         }
-        pc = decoded.next_pc;
     }
 
-    // Third pass runs abstract execution
+    // Each message starts with an empty stack and no initialized locals.
     let mut aev = AbstractExecutionVerifier::default();
     for message in messages {
-        if TINY_USIZE && usize::try_from(message.entry_pc).is_err() {
-            return Err(CatalogError::BadPc {
-                pc: message.entry_pc,
-            });
-        }
-        if valid_pcs.get(message.entry_pc as usize).as_deref() != Some(&true) {
+        if !is_boundary(i64::from(message.entry_pc)) {
             return Err(CatalogError::BadPc {
                 pc: message.entry_pc,
             });
@@ -818,7 +810,7 @@ impl AbstractExecutionVerifier {
                     heap_peek = heap.peek().cloned();
                 }
 
-                let decoded = unsafe { vm::decode_unchecked(code, pc) };
+                let decoded = vm::decode(code, pc)?;
 
                 update_select_depth(&mut select_depth, decoded)?;
 
@@ -965,15 +957,6 @@ pub(crate) fn read_i32(bytes: &[u8], pos: usize) -> Result<i32, CatalogError> {
         .get(pos..pos + 4)
         .ok_or(CatalogError::ChunkOutOfBounds)?;
     Ok(i32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]))
-}
-
-/// Unchecked version of [`read_i32`].
-///
-/// # Safety
-/// Assumes that `pos + 4 < bytes.len()`.
-pub(crate) unsafe fn read_i32_unchecked(bytes: &[u8], pos: usize) -> i32 {
-    let raw = unsafe { bytes.get_unchecked(pos..pos + 4) };
-    i32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]])
 }
 
 /// Build a deterministic minimal catalog for internal tests or bootstrap paths.
@@ -1294,6 +1277,18 @@ mod tests {
         bytes[chunk_entry_offset(0)..chunk_entry_offset(0) + 4].copy_from_slice(b"JUNK");
         let err = Catalog::from_bytes(&bytes).expect_err("must fail");
         assert_eq!(err, CatalogError::MissingChunk("STRS"));
+    }
+
+    #[test]
+    fn unreachable_jump_still_requires_an_instruction_boundary() {
+        let code = TestOps::new().halt().jmp_rel(-1).build();
+        assert_eq!(
+            verify_code(&code, &[], 0, None, 0),
+            Err(CatalogError::BadJump {
+                from_pc: 1,
+                to_pc: 5
+            }),
+        );
     }
 
     #[test]
