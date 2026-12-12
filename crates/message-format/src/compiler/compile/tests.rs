@@ -283,6 +283,33 @@ fn repeated_match_prefix_keeps_the_first_key_origin() {
 }
 
 #[test]
+fn interleaved_prefixes_preserve_source_order_at_each_level() {
+    let source = concat!(
+        ".input {$x :string}\n.input {$y :string}\n.match $x $y\n",
+        "z b {{first}}\na y {{second}}\n* z {{wildcard}}\n",
+        "z a {{third}}\n* * {{fallback}}\na x {{last}}",
+    );
+    let message = parse_single_message(source, Some(SourceId(0))).expect("valid match");
+    let Some(Part::Select(select)) = message.parts.last() else {
+        panic!("expected a match");
+    };
+    assert_eq!(select.arms.len(), 2);
+    for (arm, (prefix, keys)) in select
+        .arms
+        .iter()
+        .zip([("z", ["b", "a"]), ("a", ["y", "x"])])
+    {
+        assert_eq!(arm.key, prefix);
+        let [Part::Select(child)] = arm.parts.as_slice() else {
+            panic!("expected a second selector");
+        };
+        assert_eq!(child.arms.len(), 2);
+        assert_eq!(child.arms[0].key, keys[0]);
+        assert_eq!(child.arms[1].key, keys[1]);
+    }
+}
+
+#[test]
 fn repeated_bare_string_selector_does_not_require_a_host() {
     let bytes = compile_str(".input {$kind :string} .match $kind $kind a a {{A}} * * {{OTHER}}")
         .expect("compiled");

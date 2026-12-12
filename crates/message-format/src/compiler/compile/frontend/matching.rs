@@ -57,7 +57,6 @@ pub(super) fn build_nested_match_ir(
     selectors: &[SelectorExpr],
     arms: &mut [LoweredMatchArm<'_>],
     level: usize,
-    candidates: &[usize],
     fallback: Option<&[Part]>,
     source: &MatchSource<'_>,
 ) -> Result<Vec<Part>, CompileError> {
@@ -69,103 +68,114 @@ pub(super) fn build_nested_match_ir(
     // the first occurrence of each literal for its spelling and origin.
     let mut exact = Vec::new();
     let mut keywords = Vec::new();
-    let mut branch = Vec::new();
+    let mut exact_groups = Vec::new();
+    let mut keyword_groups = Vec::new();
     let mut default = None;
-    if leaf && numeric.is_none() {
-        let count = candidates
-            .iter()
-            .filter(|&&i| arms[i].keys[level].literal.is_some())
-            .count();
-        exact.reserve_exact(count);
-    }
-    let mut add_arm = |literal: &str, span: &Range<usize>, parts| {
-        let arm = source.select_arm(literal, span, parts);
-        if numeric.is_some() && parse_number_literal(literal).is_none() {
-            keywords.push(arm);
-        } else {
-            exact.push(arm);
-        }
+    let is_keyword = |literal: &str| numeric.is_some() && parse_number_literal(literal).is_none();
+    let same_key = |a: &LoweredMatchArm<'_>, b: &LoweredMatchArm<'_>| {
+        a.keys[level].literal == b.keys[level].literal
     };
     if leaf {
-        for &idx in candidates {
-            let row = &mut arms[idx];
+        if numeric.is_none() {
+            let count = arms
+                .iter()
+                .filter(|row| row.keys[level].literal.is_some())
+                .count();
+            exact.reserve_exact(count);
+        }
+        for row in arms.iter_mut() {
             let key = &row.keys[level];
             let parts = mem::take(&mut row.parts);
             if let Some(literal) = key.literal.as_deref() {
-                add_arm(literal, &key.span, parts);
+                let arm = source.select_arm(literal, &key.span, parts);
+                if is_keyword(literal) {
+                    keywords.push(arm);
+                } else {
+                    exact.push(arm);
+                }
             } else {
                 default = Some(parts);
             }
         }
     } else {
-        let mut seen = BTreeSet::new();
-        for &idx in candidates {
-            let key = &arms[idx].keys[level];
-            match key.literal.as_deref() {
-                None => branch.push(idx),
-                Some(literal) if seen.insert(literal) => add_arm(literal, &key.span, Vec::new()),
-                Some(_) => {}
+        // Group equal prefixes in place, keeping source order within each
+        // group. Each recursive call receives only its own rows.
+        arms.sort_unstable_by_key(|row| {
+            let key = &row.keys[level];
+            (&key.literal, key.span.start)
+        });
+        // Only the first row index of each group needs to survive until
+        // its fallback has been built. The rows themselves stay contiguous.
+        let mut start = 0;
+        for group in arms.chunk_by_mut(same_key) {
+            match group[0].keys[level].literal.as_deref() {
+                None => {
+                    default = Some(build_nested_match_ir(
+                        selectors,
+                        group,
+                        level + 1,
+                        fallback,
+                        source,
+                    )?);
+                }
+                Some(key) if is_keyword(key) => keyword_groups.push(start),
+                Some(_) => exact_groups.push(start),
             }
-        }
-        if !branch.is_empty() {
-            default = Some(build_nested_match_ir(
-                selectors,
-                arms,
-                level + 1,
-                &branch,
-                fallback,
-                source,
-            )?);
+            start += group.len();
         }
     }
 
     let mut default = default
         .or_else(|| fallback.map(<[Part]>::to_vec))
         .ok_or_else(|| source.invalid_expr())?;
-    let mut lower_children =
-        |children: &mut [SelectArm], fallback: &[Part]| -> Result<(), CompileError> {
-            if !leaf {
-                for child in children {
-                    branch.clear();
-                    branch.extend(candidates.iter().copied().filter(|&i| {
-                        arms[i].keys[level].literal.as_deref() == Some(child.key.as_str())
-                    }));
-                    child.parts = build_nested_match_ir(
-                        selectors,
-                        arms,
-                        level + 1,
-                        &branch,
-                        Some(fallback),
-                        source,
-                    )?;
-                }
-            }
-            Ok(())
-        };
+    let mut lower_children = |children: &mut Vec<SelectArm>,
+                              mut starts: Vec<usize>,
+                              fallback: &[Part]|
+     -> Result<(), CompileError> {
+        // Dispatch order follows the first occurrence of each prefix.
+        starts.sort_unstable_by_key(|&start| arms[start].keys[level].span.start);
+        children.reserve_exact(starts.len());
+        for start in starts {
+            let key = &arms[start].keys[level];
+            let group = arms[start..]
+                .chunk_by_mut(same_key)
+                .next()
+                .expect("recorded group start");
+            let parts = build_nested_match_ir(selectors, group, level + 1, Some(fallback), source)?;
+            children.push(source.select_arm(
+                key.literal.as_deref().expect("literal prefix"),
+                &key.span,
+                parts,
+            ));
+        }
+        Ok(())
+    };
 
-    // Numeric dispatch tries exact values before plural categories. A
-    // catch-all-only selector still executes and can report BadSelector.
+    // Numeric dispatch tries exact values before plural categories. Build
+    // the category fallback first so every exact branch can inherit it.
     let dispatch = if let Some(plan) = numeric {
+        lower_children(&mut keywords, keyword_groups, &default)?;
+        let has_exact = !exact.is_empty() || !exact_groups.is_empty();
         if !keywords.is_empty() {
-            lower_children(&mut keywords, &default)?;
             default = vec![Part::Select(SelectExpr {
                 selector: plan.keyword_selector,
                 arms: keywords,
                 default,
             })];
-            if exact.is_empty() {
+            if !has_exact {
                 return Ok(default);
             }
         }
-        if exact.is_empty() {
-            selector.clone()
-        } else {
+        if has_exact {
             plan.exact_selector
+        } else {
+            // A catch-all-only selector still executes and can report BadSelector.
+            selector.clone()
         }
     } else {
         selector.clone()
     };
-    lower_children(&mut exact, &default)?;
+    lower_children(&mut exact, exact_groups, &default)?;
     Ok(vec![Part::Select(SelectExpr {
         selector: dispatch,
         arms: exact,
