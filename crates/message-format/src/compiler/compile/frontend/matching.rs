@@ -10,7 +10,7 @@ use crate::compiler::semantic::{SelectorExpr, SourceSpan};
 use crate::compiler::syntax::semantic::MatchVariantKeyPrelude;
 
 pub(super) struct LoweredMatchArm<'a> {
-    pub(super) keys: Vec<MatchVariantKeyPrelude<'a>>,
+    pub(super) keys: &'a [MatchVariantKeyPrelude<'a>],
     pub(super) parts: Vec<Part>,
 }
 

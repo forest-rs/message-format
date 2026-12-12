@@ -22,7 +22,7 @@ use crate::compiler::syntax::literal::parse_literal_text;
 use crate::compiler::syntax::parser::parse_document;
 use crate::compiler::syntax::span::{SourceContext, byte_to_line_col, quoted_snippet};
 use crate::compiler::syntax::{
-    ast::{DeclarationKind, DeclarationNode, DeclarationPayloadNode},
+    ast::{DeclarationKind, DeclarationNode, DeclarationPayloadNode, MatchVariantNode},
     ident::{
         canonicalize_identifier, is_identifier, is_ignorable_char, strip_boundary_bidi_controls,
     },
@@ -80,7 +80,9 @@ pub(crate) struct CanonicalDeclarationPrelude<'a> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct MatchDeclarationPrelude<'a> {
     pub(crate) selectors: Vec<MatchSelectorPrelude>,
-    pub(crate) variants: Vec<MatchVariantPrelude<'a>>,
+    pub(crate) variants: &'a [MatchVariantNode<'a>],
+    /// One normalized key per syntax key, addressed by the same row ranges.
+    pub(crate) keys: Vec<MatchVariantKeyPrelude<'a>>,
 }
 
 /// Parsed and canonicalized `.match` selector payload.
@@ -88,13 +90,6 @@ pub(crate) struct MatchDeclarationPrelude<'a> {
 pub(crate) struct MatchSelectorPrelude {
     pub(crate) span: Range<usize>,
     pub(crate) canonical: String,
-}
-
-/// Parsed `.match` variant payload.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct MatchVariantPrelude<'a> {
-    pub(crate) keys: Vec<MatchVariantKeyPrelude<'a>>,
-    pub(crate) pattern: &'a crate::compiler::syntax::ast::PatternNode<'a>,
 }
 
 /// Parsed `.match` variant key payload.
@@ -206,18 +201,19 @@ pub(crate) fn first_duplicate_by<T>(
 
 /// Validate that multi-selector variant key tuples are unique.
 fn validate_no_duplicate_variant_tuples(
-    variants: &[MatchVariantPrelude<'_>],
+    variants: &[MatchVariantNode<'_>],
+    keys: &[MatchVariantKeyPrelude<'_>],
     ctx: SourceContext,
     source: &str,
 ) -> Result<(), CompileError> {
     if let Some((first, duplicate)) = first_duplicate_by(variants, |a, b| {
-        a.keys
+        keys[a.keys.clone()]
             .iter()
             .map(|key| &key.literal)
-            .cmp(b.keys.iter().map(|key| &key.literal))
+            .cmp(keys[b.keys.clone()].iter().map(|key| &key.literal))
     }) {
-        let (line, col) = ctx.location(source, duplicate.keys[0].span.start);
-        let (first_line, first_col) = ctx.location(source, first.keys[0].span.start);
+        let (line, col) = ctx.location(source, keys[duplicate.keys.start].span.start);
+        let (first_line, first_col) = ctx.location(source, keys[first.keys.start].span.start);
         return Err(CompileError::duplicate_variant_detail(
             line,
             col,
@@ -464,6 +460,7 @@ pub(crate) fn parse_match_declaration_prelude_from_document<'a>(
 
     let Some(DeclarationPayloadNode::Match {
         selectors,
+        keys,
         variants,
     }) = &declaration.payload
     else {
@@ -517,7 +514,7 @@ pub(crate) fn parse_match_declaration_prelude_from_document<'a>(
     }
 
     let normalizer = ComposingNormalizer::new_nfc();
-    let mut parsed_variants = Vec::with_capacity(variants.len());
+    let mut parsed_keys = Vec::with_capacity(keys.len());
     for variant in variants {
         if variant.keys.len() != parsed_selectors.len() {
             let (line, column) = ctx.location(source, variant.pattern.span.start);
@@ -528,8 +525,7 @@ pub(crate) fn parse_match_declaration_prelude_from_document<'a>(
                 "mismatched key count",
             ));
         }
-        let mut keys = Vec::with_capacity(variant.keys.len());
-        for key in &variant.keys {
+        for key in &keys[variant.keys.clone()] {
             let literal = if key.is_default {
                 None
             } else {
@@ -541,24 +537,21 @@ pub(crate) fn parse_match_declaration_prelude_from_document<'a>(
                     Cow::Borrowed(_) => decoded,
                 })
             };
-            keys.push(MatchVariantKeyPrelude {
+            parsed_keys.push(MatchVariantKeyPrelude {
                 span: key.span.clone(),
                 literal,
             });
         }
-        parsed_variants.push(MatchVariantPrelude {
-            keys,
-            pattern: &variant.pattern,
-        });
     }
 
     if parsed_selectors.len() > 1 {
-        validate_no_duplicate_variant_tuples(&parsed_variants, ctx, source)?;
+        validate_no_duplicate_variant_tuples(variants, &parsed_keys, ctx, source)?;
     }
 
     Ok(Some(MatchDeclarationPrelude {
         selectors: parsed_selectors,
-        variants: parsed_variants,
+        variants,
+        keys: parsed_keys,
     }))
 }
 
@@ -1107,24 +1100,53 @@ mod tests {
     }
 
     #[test]
+    fn variant_rows_keep_their_own_keys_and_patterns() {
+        let src = ".match $a $b |*| * {{one}} * e\u{301} {{two}} * * {{three}}";
+        let doc = parse_document(src);
+        let parsed = parse_match_declaration_prelude_from_document(src, &doc, line_ctx(1))
+            .unwrap()
+            .unwrap();
+        let rows = parsed
+            .variants
+            .iter()
+            .map(|row| {
+                let keys = &parsed.keys[row.keys.clone()];
+                (
+                    keys[0].literal.as_deref(),
+                    keys[1].literal.as_deref(),
+                    &src[row.pattern.span.clone()],
+                )
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            rows,
+            [
+                (Some("*"), None, "one"),
+                (None, Some("é"), "two"),
+                (None, None, "three"),
+            ]
+        );
+    }
+
+    #[test]
     fn normalized_keys_borrow_unchanged_source_text() {
         let src = ".match $x plain {{a}} |café| {{b}} e\u{301} {{c}} |a\\|b| {{d}} * {{e}}";
         let doc = parse_document(src);
         let payload = parse_match_declaration_prelude_from_document(src, &doc, line_ctx(1))
             .expect("parsed")
             .expect("present");
-        let variants = &payload.variants;
+        let keys = &payload.keys;
         assert!(matches!(
-            variants[0].keys[0].literal,
+            keys[0].literal,
             Some(super::Cow::Borrowed("plain"))
         ));
         assert!(matches!(
-            variants[1].keys[0].literal,
+            keys[1].literal,
             Some(super::Cow::Borrowed("café"))
         ));
-        assert_eq!(variants[2].keys[0].literal.as_deref(), Some("é"));
-        assert_eq!(variants[3].keys[0].literal.as_deref(), Some("a|b"));
-        assert_eq!(variants[4].keys[0].literal, None);
+        assert_eq!(keys[2].literal.as_deref(), Some("é"));
+        assert_eq!(keys[3].literal.as_deref(), Some("a|b"));
+        assert_eq!(keys[4].literal, None);
     }
 
     #[test]
