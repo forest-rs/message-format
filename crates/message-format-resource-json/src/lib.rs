@@ -105,17 +105,12 @@ pub fn parse_json_resource(
                 });
             }
         };
-        let origin = ResourceSpan {
-            byte_start: text.start(),
-            byte_end: text.end(),
-            line: None,
-            column: None,
-        };
+        let origin = (text.start()..text.end()).into();
         input
             .resources
             .push(MessageResource::new(id, text.into_inner()).origin(origin));
     }
-    locate_messages(source, &mut input.resources);
+    input.locate_origins(source);
     Ok(input)
 }
 
@@ -156,59 +151,17 @@ fn chrome_message_entry(
     let Some(value) = object.get_mut().remove("message") else {
         return Err(ResourceJsonError::MissingChromeMessage {
             message_id: message_id.to_string(),
-            span: Some(span_to_resource_span(source, object.start(), object.end())),
+            span: Some(ResourceSpan::from_source(
+                source,
+                object.start()..object.end(),
+            )),
         });
     };
     Ok(value)
 }
 
-// Object iteration can follow key order. Sort only the references when
-// necessary so diagnostics and the resource list keep their original order.
-fn locate_messages(source: &str, messages: &mut [MessageResource]) {
-    let count = messages.len();
-    let ordered = messages.is_sorted_by_key(|m| m.origin.as_ref().map(|span| span.byte_start));
-    let spans = messages.iter_mut().filter_map(|m| m.origin.as_mut());
-    if ordered {
-        locate_spans(source, spans);
-    } else {
-        let mut sorted = Vec::with_capacity(count);
-        sorted.extend(spans);
-        sorted.sort_unstable_by_key(|span| span.byte_start);
-        locate_spans(source, sorted);
-    }
-}
-
-// Visit each character at most once, even for a single-line JSON document.
-fn locate_spans<'a>(source: &str, spans: impl IntoIterator<Item = &'a mut ResourceSpan>) {
-    let (mut offset, mut line, mut column) = (0, 1, 1);
-    for span in spans {
-        for ch in source[offset..span.byte_start].chars() {
-            if ch == '\n' {
-                line += 1;
-                column = 1;
-            } else {
-                column += 1;
-            }
-        }
-        span.line = Some(line);
-        span.column = Some(column);
-        offset = span.byte_start;
-    }
-}
-
-fn span_to_resource_span(source: &str, byte_start: usize, byte_end: usize) -> ResourceSpan {
-    let mut span = ResourceSpan {
-        byte_start,
-        byte_end,
-        line: None,
-        column: None,
-    };
-    locate_spans(source, [&mut span]);
-    span
-}
-
 fn span_from_json_value(source: &str, value: &JsonValue) -> ResourceSpan {
-    span_to_resource_span(source, value.start(), value.end())
+    ResourceSpan::from_source(source, value.start()..value.end())
 }
 
 /// JSON resource parse failure.
@@ -263,7 +216,7 @@ impl ResourceJsonError {
                 while !source.is_char_boundary(offset) {
                     offset -= 1;
                 }
-                span_to_resource_span(source, offset, offset)
+                ResourceSpan::from_source(source, offset..offset)
             }),
         }
     }
