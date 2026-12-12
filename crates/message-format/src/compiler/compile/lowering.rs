@@ -338,6 +338,31 @@ fn emit_markup_options(
     Ok(())
 }
 
+// A checked, optionless string local already has the value that SelectLocal
+// would compare. Wider operands and other selector functions keep the general
+// sequence, including any required projection or validation.
+fn single_string_case<'a>(
+    select: &'a SelectExpr,
+    strings: &StringPool<'_>,
+) -> Option<(u16, u16, &'a [Part])> {
+    let (None, [arm]) = (&select.default, select.arms.as_slice()) else {
+        return None;
+    };
+    let SelectorExpr::CheckedLocal {
+        slot,
+        func: Some(func),
+    } = &select.selector
+    else {
+        return None;
+    };
+    if func.name != "string" || !func.options.is_empty() {
+        return None;
+    }
+    let slot = u16::try_from(*slot).ok()?;
+    let key = u16::try_from(*strings.get(&arm.key)?).ok()?;
+    Some((slot, key, &arm.parts))
+}
+
 fn lower_select(
     select: &SelectExpr,
     string_map: &StringPool<'_>,
@@ -346,6 +371,18 @@ fn lower_select(
     code: &mut Vec<u8>,
     state: &mut LoweringState,
 ) -> Result<(), CompileError> {
+    // Branch to the enclosing default only when no selector needs unwinding.
+    if state.default_depth == Some(state.depth)
+        && let Some((slot, key, parts)) = single_string_case(select, string_map)
+    {
+        code.push(schema::Opcode::JmpIfLocalMiss as u8);
+        code.extend_from_slice(&slot.to_le_bytes());
+        code.extend_from_slice(&key.to_le_bytes());
+        state.default_jumps.push(code.len());
+        code.extend_from_slice(&0_i32.to_le_bytes());
+        return lower_parts_inner(parts, string_map, func_map, literals, code, state);
+    }
+
     emit_selector_start(select, string_map, func_map, code)?;
 
     let mut case_end = code.len();
