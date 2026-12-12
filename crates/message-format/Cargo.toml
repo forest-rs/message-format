@@ -16,7 +16,6 @@ default = ["std"]
 std = []
 compile = [
     "dep:hashbrown",
-    "dep:icu_normalizer",
     "dep:serde",
     "dep:toml",
 ]
@@ -45,6 +44,9 @@ icu_experimental = { default-features = false, features = [
 icu_locale = { default-features = false, features = [
     "compiled_data",
 ], version = "2.3.1" }
+icu_normalizer = { default-features = false, features = [
+    "compiled_data",
+], version = "2.3.0" }
 icu_plurals = { default-features = false, features = [
     "compiled_data",
 ], version = "2.3.0" }
@@ -55,9 +57,6 @@ hashbrown = { default-features = false, features = [
     "default-hasher",
     "raw-entry",
 ], optional = true, version = "0.17.0" }
-icu_normalizer = { default-features = false, features = [
-    "compiled_data",
-], optional = true, version = "2.3.0" }
 serde = { default-features = false, features = [
     "alloc",
     "derive",

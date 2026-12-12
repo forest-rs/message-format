@@ -94,18 +94,37 @@ fn string_selection_does_not_match_numeric_text_canonically() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// TR35 §13 — :string selection: no normalization (F-6)
-// ---------------------------------------------------------------------------
-
-/// F-6 — :string selection does NOT perform Unicode Normalization.
+/// The selector compares in NFC, but interpolation preserves the operand.
 #[test]
-fn string_selection_no_normalization() {
-    // "é" (precomposed U+00E9) vs "é" (e + combining acute U+0065 U+0301)
-    // These should NOT match under :string selection.
+fn string_selection_matches_canonical_equivalents() {
+    let text = "e\u{301}";
     assert_format(
-        ".input { $x :string }\n.match $x\n|é| {{MATCH}}\n* {{OTHER}}",
-        &[("x", Value::Str("e\u{0301}".into()))],
+        ".input {$x :string} .match $x |é| {{MATCH}} * {{OTHER}}",
+        &[("x", Value::from(text))],
+        "MATCH",
+    );
+    assert_format(
+        ".input {$x :string} .match $x |é| {{MATCH {$x}}} * {{OTHER}}",
+        &[("x", Value::from(text))],
+        "MATCH e\u{301}",
+    );
+    assert_format(
+        ".input {$x :string} .match $x $x é é {{MATCH}} * * {{OTHER}}",
+        &[("x", Value::from(text))],
+        "MATCH",
+    );
+    assert_format(
+        ".local $x = {|e\u{301}| :string} .match $x é {{MATCH {$x}}} * {{OTHER}}",
+        &[],
+        "MATCH e\u{301}",
+    );
+}
+
+#[test]
+fn string_selection_preserves_compatibility_distinctions() {
+    assert_format(
+        ".input {$x :string} .match $x |ff| {{WRONG}} * {{OTHER}}",
+        &[("x", Value::from("ﬀ"))],
         "OTHER",
     );
 }

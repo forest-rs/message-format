@@ -189,7 +189,10 @@ impl Value {
     }
 }
 
-/// String payload resolved by the `string` function.
+/// String payload resolved by the `:string` function.
+///
+/// Selection compares strings in Unicode Normalization Form C (NFC).
+/// Formatting and [`Self::text`] preserve the original sequence of code points.
 #[derive(Debug, Clone)]
 pub struct ResolvedString {
     /// Raw resolved text without bidi isolation controls.
