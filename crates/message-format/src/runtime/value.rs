@@ -5,7 +5,7 @@
 
 use alloc::string::ToString;
 use alloc::{boxed::Box, collections::BTreeMap, string::String, vec::Vec};
-use core::{error::Error, fmt};
+use core::{error::Error, fmt, num::NonZeroU8};
 
 use crate::common::text::normalized_name;
 use crate::runtime::Catalog;
@@ -365,8 +365,8 @@ pub(crate) enum NumberValue {
 pub(crate) struct NumberFormatOptions {
     pub(crate) minimum_fraction_digits: Option<u8>,
     pub(crate) maximum_fraction_digits: Option<u8>,
-    pub(crate) minimum_significant_digits: Option<u8>,
-    pub(crate) maximum_significant_digits: Option<u8>,
+    pub(crate) minimum_significant_digits: Option<NonZeroU8>,
+    pub(crate) maximum_significant_digits: Option<NonZeroU8>,
     pub(crate) minimum_integer_digits: Option<u8>,
     pub(crate) numbering_system: Option<NumberingSystem>,
     pub(crate) style: NumberStyle,
