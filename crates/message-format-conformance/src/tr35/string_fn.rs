@@ -151,11 +151,14 @@ fn string_input_reannotates_to_number() {
 
 #[test]
 fn integer_extremes_survive_string_numeric_reannotation() {
-    for value in [i64::MIN, i64::MAX] {
+    for (value, expected) in [
+        (i64::MIN, "-9,223,372,036,854,775,808"),
+        (i64::MAX, "9,223,372,036,854,775,807"),
+    ] {
         assert_format(
             ".input {$x :string} .local $y = {$x :number} {{{$y}}}",
             &[("x", Value::Int(value))],
-            &value.to_string(),
+            expected,
         );
     }
 }
