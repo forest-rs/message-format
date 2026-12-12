@@ -10,7 +10,7 @@ use crate::compiler::syntax::{
     span::quoted_snippet,
 };
 
-use super::bindings::DeclarationPlan;
+use super::bindings::{DeclarationPlan, PlannedValue};
 use super::matching::{
     LoweredMatchArm, MatchSource, build_nested_match_ir, builtin_selector_accepts_variant_key,
     builtin_selector_variant_key_expectation,
@@ -57,17 +57,22 @@ fn resolve_selector<'a>(
     selector: &str,
     plan: &'a DeclarationPlan,
 ) -> Result<(u32, &'a FunctionSpec), CompileError> {
-    let Some(function) = plan.function(selector) else {
-        let name = plan.resolved_name(selector);
+    let missing_annotation = |name: &str| {
         let (line, col) = ctx.position();
-        return Err(CompileError::missing_selector_annotation_detail(
+        CompileError::missing_selector_annotation_detail(
             line,
             col,
             "selector with function annotation",
             format!("selector ${name} has no function annotation"),
-        ));
+        )
     };
-    let Some(slot) = plan.slot(selector) else {
+    let (name, entry) = plan
+        .resolved(selector)
+        .ok_or_else(|| missing_annotation(selector))?;
+    let PlannedValue::Function(function) = &entry.value else {
+        return Err(missing_annotation(name));
+    };
+    let Some(slot) = entry.slot else {
         return Err(CompileError::internal("annotated selector without storage"));
     };
     Ok((slot, &function.func))

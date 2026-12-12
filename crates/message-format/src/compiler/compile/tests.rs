@@ -1125,6 +1125,14 @@ fn runtime_value_alias_does_not_consume_a_slot() {
 }
 
 #[test]
+fn alias_chain_preserves_the_canonical_input_fallback() {
+    let direct = ".input {$\u{e9} :number} {{{$\u{e9} :string}}}";
+    let aliases = ".input {$\u{e9} :number} .local $first = {$e\u{301}} \
+                   .local $second = {$first} {{{$second :string}}}";
+    assert_eq!(compile_str(aliases).unwrap(), compile_str(direct).unwrap());
+}
+
+#[test]
 fn runtime_value_alias_in_dynamic_option_uses_source_slot() {
     let source = ".input {$digits :number} .local $alias = {$digits} \
                   {{{$n :number minimumFractionDigits=$alias}}}";

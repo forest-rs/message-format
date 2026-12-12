@@ -7,9 +7,7 @@ use core::ops::Range;
 use crate::common::text::parse_number_literal;
 use crate::compiler::syntax::{ident::canonicalize_identifier, span::quoted_snippet};
 
-use super::bindings::{
-    DeclarationPlan, PlannedValue, ResolvedReference, ResolvedValue, ordered_declarations,
-};
+use super::bindings::{DeclarationPlan, PlannedValue, ResolvedReference, ordered_declarations};
 use super::*;
 
 #[derive(Clone, Copy)]
@@ -177,7 +175,6 @@ fn lower_expression_payload_node_to_part(
             if let Some(plan) = plan {
                 return Ok(part_from_reference(
                     plan.resolve_reference(var, excluded),
-                    var,
                     plan,
                 ));
             }
@@ -278,7 +275,6 @@ fn materialize_planned_value(
         }
         PlannedValue::Alias { evaluation, .. } => Ok(part_from_reference(
             plan.resolve_reference(evaluation, Some(name)),
-            evaluation,
             plan,
         )),
         PlannedValue::Argument(_) | PlannedValue::Literal(_) | PlannedValue::Unresolved => {
@@ -293,73 +289,68 @@ fn resolve_call(call: &mut CallExpr, plan: Option<&DeclarationPlan>, excluded: O
     {
         let reference = plan.resolve_reference(var, excluded);
         if call.fallback.is_none()
-            && let Some(name) = reference.fallback.as_deref()
+            && let Some(name) = reference.fallback_name()
         {
             call.fallback = Some(format!("{{${name}}}"));
         }
-        call.operand = operand_from_reference(reference, var, plan);
+        call.operand = operand_from_reference(reference, plan);
     }
     if let Some(plan) = plan {
         resolve_call_options(call, plan);
     }
 }
 
-fn part_from_reference(
-    reference: ResolvedReference,
-    original: &str,
-    plan: &DeclarationPlan,
-) -> Part {
-    match reference.value {
-        ResolvedValue::Unchanged => Part::Var(original.to_string()),
-        ResolvedValue::Local(slot) => Part::Local(slot),
-        ResolvedValue::Literal(literal) => Part::Literal(literal.value),
-        ResolvedValue::Function(mut function) => {
-            resolve_call(&mut function, Some(plan), reference.fallback.as_deref());
-            function.fallback = reference.fallback.map(|name| format!("{{${name}}}"));
+fn part_from_reference(reference: ResolvedReference<'_>, plan: &DeclarationPlan) -> Part {
+    match reference {
+        ResolvedReference::Argument(name) => Part::Var(name),
+        ResolvedReference::Local { slot, .. } => Part::Local(slot),
+        ResolvedReference::Literal { literal, .. } => Part::Literal(literal.value.clone()),
+        ResolvedReference::Function { name, function } => {
+            let mut function = function.clone();
+            function.fallback = Some(format!("{{${name}}}"));
+            resolve_call(&mut function, Some(plan), Some(name));
             Part::Call(function)
         }
-        ResolvedValue::Argument(name) => Part::Var(name),
     }
 }
 
-fn operand_from_reference(
-    reference: ResolvedReference,
-    original: &str,
-    plan: &DeclarationPlan,
-) -> Operand {
-    match reference.value {
-        ResolvedValue::Unchanged => Operand::Var(original.to_string()),
-        ResolvedValue::Local(slot) => Operand::Local(slot),
-        ResolvedValue::Literal(literal) => Operand::Literal {
-            value: literal.value,
+fn operand_from_reference(reference: ResolvedReference<'_>, plan: &DeclarationPlan) -> Operand {
+    match reference {
+        ResolvedReference::Argument(name) => Operand::Var(name),
+        ResolvedReference::Local { slot, .. } => Operand::Local(slot),
+        ResolvedReference::Literal { literal, .. } => Operand::Literal {
+            value: literal.value.clone(),
             kind: literal.kind,
         },
-        ResolvedValue::Function(mut function) => {
-            resolve_call(&mut function, Some(plan), reference.fallback.as_deref());
+        ResolvedReference::Function { name, function } => {
+            let mut function = function.clone();
+            resolve_call(&mut function, Some(plan), Some(name));
             function.fallback = None;
             Operand::Call(Box::new(function))
         }
-        ResolvedValue::Argument(name) => Operand::Var(name),
     }
 }
 
-pub(super) fn resolve_call_options(call: &mut CallExpr, plan: &DeclarationPlan) {
+fn resolve_call_options(call: &mut CallExpr, plan: &DeclarationPlan) {
     for option in &mut call.func.options {
-        let FunctionOptionValue::Var(var) = &option.value else {
+        let FunctionOptionValue::Var(var) = &mut option.value else {
             continue;
         };
-        let Some(local_value) = plan.literal(var).map(|literal| literal.value.as_str()) else {
-            if let Some(slot) = plan.slot(var) {
-                option.value = FunctionOptionValue::LocalVar {
-                    name: var.clone(),
-                    slot,
-                };
+        let Some((_, entry)) = plan.resolved(var) else {
+            continue;
+        };
+        option.value = if let PlannedValue::Literal(literal) = &entry.value {
+            FunctionOptionValue::ResolvedVar {
+                name: core::mem::take(var),
+                value: literal.value.clone(),
             }
+        } else if let Some(slot) = entry.slot {
+            FunctionOptionValue::LocalVar {
+                name: core::mem::take(var),
+                slot,
+            }
+        } else {
             continue;
-        };
-        option.value = FunctionOptionValue::ResolvedVar {
-            name: var.clone(),
-            value: local_value.to_string(),
         };
     }
     if let Operand::Call(nested) = &mut call.operand {
