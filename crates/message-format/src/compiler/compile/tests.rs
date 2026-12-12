@@ -1737,8 +1737,10 @@ fn compile_str_rejects_invalid_builtin_currency_display_literal() {
             function,
             option,
             found,
+            expected,
             ..
         } if function == "currency" && option == "currencyDisplay" && found == "short"
+            && expected == r#""narrowSymbol", "symbol", "name", "code", or "never""#
     ));
 }
 

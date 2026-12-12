@@ -970,19 +970,20 @@ fn collect_builtin_function_errors(
     errors: &mut Vec<CompileError>,
 ) {
     for option in &func.options {
-        let Some(value) = builtin_option_literal_domain(&func.name, &option.key) else {
+        let Some((values, expected)) = builtin_option_literal_domain(&func.name, &option.key)
+        else {
             continue;
         };
         let FunctionOptionValue::Literal(found) = &option.value else {
             continue;
         };
-        if value.iter().any(|candidate| candidate == found) {
+        if values.iter().any(|candidate| candidate == found) {
             continue;
         }
         errors.push(CompileError::invalid_builtin_option_value(
             &func.name,
             &option.key,
-            join_expected_values(value),
+            expected,
             found,
             &message.id,
             func.origin.clone().or_else(|| message.origin.clone()),
@@ -990,67 +991,63 @@ fn collect_builtin_function_errors(
     }
 }
 
-fn builtin_option_literal_domain(function: &str, option: &str) -> Option<&'static [&'static str]> {
+fn builtin_option_literal_domain(
+    function: &str,
+    option: &str,
+) -> Option<(&'static [&'static str], &'static str)> {
+    // Build the diagnostic from the same literals used for validation.
+    // Both outputs are static, including the punctuation for lists of choices.
+    macro_rules! choices {
+        ($a:literal, $b:literal $(,)?) => {
+            Some((&[$a, $b], concat!(stringify!($a), " or ", stringify!($b))))
+        };
+        ($first:literal, $($rest:literal),+ $(,)?) => {
+            Some((&[$first, $($rest),+], choices!(@list $first, $($rest),+)))
+        };
+        (@list $last:literal) => { concat!("or ", stringify!($last)) };
+        (@list $first:literal, $($rest:literal),+) => {
+            concat!(stringify!($first), ", ", choices!(@list $($rest),+))
+        };
+    }
+
     match (function, option) {
-        ("string", "u:dir") => Some(&["ltr", "rtl", "auto"]),
+        ("string", "u:dir") => choices!["ltr", "rtl", "auto"],
         ("number" | "integer", "signDisplay") => {
-            Some(&["auto", "always", "exceptZero", "negative", "never"])
+            choices!["auto", "always", "exceptZero", "negative", "never"]
         }
-        ("number" | "integer", "style") => Some(&["decimal", "percent"]),
-        ("number" | "integer", "select") => Some(&["exact", "plural", "ordinal"]),
-        ("number" | "integer", "notation") => Some(&["standard", "scientific", "engineering"]),
-        ("number" | "integer", "useGrouping") => Some(&["auto", "always", "never", "min2"]),
+        ("number" | "integer", "style") => choices!["decimal", "percent"],
+        ("number" | "integer", "select") => choices!["exact", "plural", "ordinal"],
+        ("number" | "integer", "notation") => choices!["standard", "scientific", "engineering"],
+        ("number" | "integer", "useGrouping") => choices!["auto", "always", "never", "min2"],
         ("currency", "currencyDisplay") => {
-            Some(&["narrowSymbol", "symbol", "name", "code", "never"])
+            choices!["narrowSymbol", "symbol", "name", "code", "never"]
         }
-        ("currency", "currencySign") => Some(&["accounting", "standard"]),
-        ("date", "style" | "dateStyle") => Some(&["short", "medium", "long", "full"]),
-        ("date", "length") => Some(&["short", "medium", "long"]),
-        ("time", "style" | "timeStyle") => Some(&["short", "medium", "long", "full"]),
-        ("time", "precision") => Some(&["hour", "minute", "second"]),
+        ("currency", "currencySign") => choices!["accounting", "standard"],
+        ("date", "style" | "dateStyle") => choices!["short", "medium", "long", "full"],
+        ("date", "length") => choices!["short", "medium", "long"],
+        ("time", "style" | "timeStyle") => choices!["short", "medium", "long", "full"],
+        ("time", "precision") => choices!["hour", "minute", "second"],
         ("datetime", "style" | "dateStyle" | "timeStyle") => {
-            Some(&["short", "medium", "long", "full"])
+            choices!["short", "medium", "long", "full"]
         }
-        ("datetime", "dateLength") => Some(&["short", "medium", "long"]),
-        ("datetime", "timePrecision") => Some(&["hour", "minute", "second"]),
-        ("datetime", "weekday" | "era") => Some(&["long", "short", "narrow"]),
+        ("datetime", "dateLength") => choices!["short", "medium", "long"],
+        ("datetime", "timePrecision") => choices!["hour", "minute", "second"],
+        ("datetime", "weekday" | "era") => choices!["long", "short", "narrow"],
         ("datetime", "year" | "day" | "hour" | "minute" | "second") => {
-            Some(&["numeric", "2-digit"])
+            choices!["numeric", "2-digit"]
         }
-        ("datetime", "month") => Some(&["numeric", "2-digit", "long", "short", "narrow"]),
-        ("datetime", "fractionalSecondDigits") => Some(&["1", "2", "3"]),
-        ("datetime", "hourCycle") => Some(&["h11", "h12", "h23", "h24"]),
-        ("datetime", "timeZoneName") => Some(&[
+        ("datetime", "month") => choices!["numeric", "2-digit", "long", "short", "narrow"],
+        ("datetime", "fractionalSecondDigits") => choices!["1", "2", "3"],
+        ("datetime", "hourCycle") => choices!["h11", "h12", "h23", "h24"],
+        ("datetime", "timeZoneName") => choices![
             "long",
             "short",
             "shortOffset",
             "longOffset",
             "shortGeneric",
             "longGeneric",
-        ]),
+        ],
         _ => None,
-    }
-}
-
-fn join_expected_values(values: &'static [&'static str]) -> &'static str {
-    match values {
-        ["ltr", "rtl", "auto"] => "\"ltr\", \"rtl\", or \"auto\"",
-        ["auto", "always", "never"] => "\"auto\", \"always\", or \"never\"",
-        ["auto", "always", "exceptZero", "negative", "never"] => {
-            "\"auto\", \"always\", \"exceptZero\", \"negative\", or \"never\""
-        }
-        ["percent"] => "\"percent\"",
-        ["decimal", "percent"] => "\"decimal\" or \"percent\"",
-        ["exact", "plural", "ordinal"] => "\"exact\", \"plural\", or \"ordinal\"",
-        ["scientific"] => "\"scientific\"",
-        ["standard", "scientific", "engineering"] => {
-            "\"standard\", \"scientific\", or \"engineering\""
-        }
-        ["auto", "always", "never", "min2"] => "\"auto\", \"always\", \"never\", or \"min2\"",
-        ["short", "medium", "long", "full"] => "\"short\", \"medium\", \"long\", or \"full\"",
-        ["short", "medium", "long"] => "\"short\", \"medium\", or \"long\"",
-        ["hour", "minute", "second"] => "\"hour\", \"minute\", or \"second\"",
-        _ => "the documented builtin values",
     }
 }
 
