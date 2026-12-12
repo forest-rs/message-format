@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 use alloc::{borrow::ToOwned, vec, vec::Vec};
-use core::ops::Range;
+use core::{mem, ops::Range};
 
 use super::*;
 use crate::common::text::parse_number_literal;
@@ -51,231 +51,126 @@ impl MatchSource<'_> {
     }
 }
 
+// Each row belongs to one branch at each level, so a leaf can move its
+// pattern into the IR. Only inherited fallbacks are shared across branches.
 pub(super) fn build_nested_match_ir(
     selectors: &[SelectorExpr],
-    arms: &[LoweredMatchArm<'_>],
+    arms: &mut [LoweredMatchArm<'_>],
     level: usize,
     candidates: &[usize],
     fallback: Option<&[Part]>,
     source: &MatchSource<'_>,
 ) -> Result<Vec<Part>, CompileError> {
-    if candidates.is_empty() {
-        return fallback
-            .map(|parts| parts.to_vec())
-            .ok_or_else(|| source.invalid_expr());
+    let selector = selectors.get(level).ok_or_else(|| source.invalid_expr())?;
+    let numeric = numeric_selector_lowering_plan(selector);
+    let leaf = level + 1 == selectors.len();
+
+    // A leaf's keys are already unique. Group only prefixes, retaining
+    // the first occurrence of each literal for its spelling and origin.
+    let mut exact = Vec::new();
+    let mut keywords = Vec::new();
+    let mut branch = Vec::new();
+    let mut default = None;
+    if leaf && numeric.is_none() {
+        let count = candidates
+            .iter()
+            .filter(|&&i| arms[i].keys[level].literal.is_some())
+            .count();
+        exact.reserve_exact(count);
     }
-
-    if level >= selectors.len() {
-        return Ok(
-            arms[*candidates.first().ok_or_else(|| source.invalid_expr())?]
-                .parts
-                .clone(),
-        );
-    }
-
-    if let Some(plan) = numeric_selector_lowering_plan(&selectors[level]) {
-        return build_numeric_match_ir(selectors, arms, level, candidates, fallback, source, plan);
-    }
-
-    if level + 1 == selectors.len() {
-        return build_leaf_match_ir(selectors, arms, level, candidates, fallback, source);
-    }
-
-    let mut seen = BTreeSet::new();
-    let mut exact_keys = Vec::new();
-    for idx in candidates {
-        let key = &arms[*idx].keys[level];
-        if let Some(literal) = key.literal.as_deref()
-            && seen.insert(literal)
-        {
-            exact_keys.push((literal, &key.span));
-        }
-    }
-
-    let default_candidates = match_candidates(arms, candidates, level, None);
-    let default = if default_candidates.is_empty() {
-        fallback
-            .map(|parts| parts.to_vec())
-            .ok_or_else(|| source.invalid_expr())?
-    } else {
-        build_nested_match_ir(
-            selectors,
-            arms,
-            level + 1,
-            &default_candidates,
-            fallback,
-            source,
-        )?
-    };
-
-    if exact_keys.is_empty() {
-        // A selector is still evaluated when every arm is a default arm. Its
-        // function may report a diagnostic even though dispatch cannot change
-        // the selected pattern.
-        return Ok(vec![Part::Select(SelectExpr {
-            selector: selectors[level].clone(),
-            arms: Vec::new(),
-            default,
-        })]);
-    }
-
-    let mut lowered_arms = Vec::with_capacity(exact_keys.len());
-    for (key, span) in exact_keys {
-        let branch = match_candidates(arms, candidates, level, Some(key));
-        let parts =
-            build_nested_match_ir(selectors, arms, level + 1, &branch, Some(&default), source)?;
-        lowered_arms.push(source.select_arm(key, span, parts));
-    }
-
-    Ok(vec![Part::Select(SelectExpr {
-        selector: selectors[level].clone(),
-        arms: lowered_arms,
-        default,
-    })])
-}
-
-fn build_numeric_match_ir(
-    selectors: &[SelectorExpr],
-    arms: &[LoweredMatchArm<'_>],
-    level: usize,
-    candidates: &[usize],
-    fallback: Option<&[Part]>,
-    source: &MatchSource<'_>,
-    plan: NumericSelectorLoweringPlan,
-) -> Result<Vec<Part>, CompileError> {
-    let default_candidates = match_candidates(arms, candidates, level, None);
-    let default = if default_candidates.is_empty() {
-        fallback
-            .map(|parts| parts.to_vec())
-            .ok_or_else(|| source.invalid_expr())?
-    } else {
-        build_nested_match_ir(
-            selectors,
-            arms,
-            level + 1,
-            &default_candidates,
-            fallback,
-            source,
-        )?
-    };
-
-    let mut seen = BTreeSet::new();
-    let mut exact_keys = Vec::new();
-    let mut keyword_keys = Vec::new();
-    for idx in candidates {
-        let key = &arms[*idx].keys[level];
-        let Some(literal) = key.literal.as_deref() else {
-            continue;
-        };
-        if !seen.insert(literal) {
-            continue;
-        }
-        if parse_number_literal(literal).is_some() {
-            exact_keys.push((literal, &key.span));
+    let mut add_arm = |literal: &str, span: &Range<usize>, parts| {
+        let arm = source.select_arm(literal, span, parts);
+        if numeric.is_some() && parse_number_literal(literal).is_none() {
+            keywords.push(arm);
         } else {
-            keyword_keys.push((literal, &key.span));
+            exact.push(arm);
         }
-    }
-
-    if exact_keys.is_empty() && keyword_keys.is_empty() {
-        // Keep selector evaluation observable for a catch-all match. In
-        // particular, an invalid selector must still produce BadSelector.
-        return Ok(vec![Part::Select(SelectExpr {
-            selector: selectors[level].clone(),
-            arms: Vec::new(),
-            default,
-        })]);
-    }
-
-    let keyword_fallback = if keyword_keys.is_empty() {
-        default
-    } else {
-        let mut keyword_arms = Vec::with_capacity(keyword_keys.len());
-        for (key, span) in keyword_keys {
-            let branch = match_candidates(arms, candidates, level, Some(key));
-            let parts =
-                build_nested_match_ir(selectors, arms, level + 1, &branch, Some(&default), source)?;
-            keyword_arms.push(source.select_arm(key, span, parts));
-        }
-        vec![Part::Select(SelectExpr {
-            selector: plan.keyword_selector,
-            arms: keyword_arms,
-            default,
-        })]
     };
-
-    if exact_keys.is_empty() {
-        return Ok(keyword_fallback);
-    }
-
-    let mut exact_arms = Vec::with_capacity(exact_keys.len());
-    for (key, span) in exact_keys {
-        let branch = match_candidates(arms, candidates, level, Some(key));
-        let parts = build_nested_match_ir(
-            selectors,
-            arms,
-            level + 1,
-            &branch,
-            Some(&keyword_fallback),
-            source,
-        )?;
-        exact_arms.push(source.select_arm(key, span, parts));
-    }
-
-    Ok(vec![Part::Select(SelectExpr {
-        selector: plan.exact_selector,
-        arms: exact_arms,
-        default: keyword_fallback,
-    })])
-}
-
-fn build_leaf_match_ir(
-    selectors: &[SelectorExpr],
-    arms: &[LoweredMatchArm<'_>],
-    level: usize,
-    candidates: &[usize],
-    fallback: Option<&[Part]>,
-    source: &MatchSource<'_>,
-) -> Result<Vec<Part>, CompileError> {
-    // Each recursion step fixes one exact key or wildcard. Candidates at
-    // a leaf thus share a prefix, and validation has already rejected
-    // duplicate tuples. The remaining keys are unique in source order.
-    let default = candidates
-        .iter()
-        .copied()
-        .find(|&idx| arms[idx].keys[level].literal.is_none());
-    let mut lowered_arms = Vec::with_capacity(candidates.len() - usize::from(default.is_some()));
-    for &idx in candidates {
-        let arm = &arms[idx];
-        let key = &arm.keys[level];
-        if let Some(literal) = key.literal.as_deref() {
-            lowered_arms.push(source.select_arm(literal, &key.span, arm.parts.clone()));
+    if leaf {
+        for &idx in candidates {
+            let row = &mut arms[idx];
+            let key = &row.keys[level];
+            let parts = mem::take(&mut row.parts);
+            if let Some(literal) = key.literal.as_deref() {
+                add_arm(literal, &key.span, parts);
+            } else {
+                default = Some(parts);
+            }
+        }
+    } else {
+        let mut seen = BTreeSet::new();
+        for &idx in candidates {
+            let key = &arms[idx].keys[level];
+            match key.literal.as_deref() {
+                None => branch.push(idx),
+                Some(literal) if seen.insert(literal) => add_arm(literal, &key.span, Vec::new()),
+                Some(_) => {}
+            }
+        }
+        if !branch.is_empty() {
+            default = Some(build_nested_match_ir(
+                selectors,
+                arms,
+                level + 1,
+                &branch,
+                fallback,
+                source,
+            )?);
         }
     }
-    let default = default
-        .map(|idx| arms[idx].parts.as_slice())
-        .or(fallback)
-        .ok_or_else(|| source.invalid_expr())?
-        .to_vec();
 
+    let mut default = default
+        .or_else(|| fallback.map(<[Part]>::to_vec))
+        .ok_or_else(|| source.invalid_expr())?;
+    let mut lower_children =
+        |children: &mut [SelectArm], fallback: &[Part]| -> Result<(), CompileError> {
+            if !leaf {
+                for child in children {
+                    branch.clear();
+                    branch.extend(candidates.iter().copied().filter(|&i| {
+                        arms[i].keys[level].literal.as_deref() == Some(child.key.as_str())
+                    }));
+                    child.parts = build_nested_match_ir(
+                        selectors,
+                        arms,
+                        level + 1,
+                        &branch,
+                        Some(fallback),
+                        source,
+                    )?;
+                }
+            }
+            Ok(())
+        };
+
+    // Numeric dispatch tries exact values before plural categories. A
+    // catch-all-only selector still executes and can report BadSelector.
+    let dispatch = if let Some(plan) = numeric {
+        if !keywords.is_empty() {
+            lower_children(&mut keywords, &default)?;
+            default = vec![Part::Select(SelectExpr {
+                selector: plan.keyword_selector,
+                arms: keywords,
+                default,
+            })];
+            if exact.is_empty() {
+                return Ok(default);
+            }
+        }
+        if exact.is_empty() {
+            selector.clone()
+        } else {
+            plan.exact_selector
+        }
+    } else {
+        selector.clone()
+    };
+    lower_children(&mut exact, &default)?;
     Ok(vec![Part::Select(SelectExpr {
-        selector: selectors[level].clone(),
-        arms: lowered_arms,
+        selector: dispatch,
+        arms: exact,
         default,
     })])
-}
-
-fn match_candidates(
-    arms: &[LoweredMatchArm<'_>],
-    candidates: &[usize],
-    level: usize,
-    key: Option<&str>,
-) -> Vec<usize> {
-    candidates
-        .iter()
-        .copied()
-        .filter(|&idx| arms[idx].keys[level].literal.as_deref() == key)
-        .collect()
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
