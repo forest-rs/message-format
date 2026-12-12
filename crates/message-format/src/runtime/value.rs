@@ -81,6 +81,7 @@ pub struct ResolvedFormatted {
     pub(crate) source: Value,
     pub(crate) formatted: String,
     pub(crate) kind: super::vm::FormattedValueKind,
+    pub(crate) direction: ValueDirection,
     pub(crate) selection: Option<ResolvedNumber>,
     pub(crate) currency: Option<ResolvedCurrencyOptions>,
     pub(crate) datetime: Option<ResolvedDateTimeOptions>,
@@ -130,6 +131,7 @@ impl ResolvedFormatted {
         Self {
             source,
             formatted,
+            direction: ValueDirection::Unspecified,
             kind: super::vm::FormattedValueKind::String,
             selection: None,
             currency: None,
@@ -141,6 +143,7 @@ impl ResolvedFormatted {
         Self {
             source,
             formatted,
+            direction: ValueDirection::Unspecified,
             kind: super::vm::FormattedValueKind::Number,
             selection: Some(selection),
             currency: None,
@@ -156,6 +159,7 @@ impl ResolvedFormatted {
         Self {
             source,
             formatted,
+            direction: ValueDirection::Unspecified,
             kind: super::vm::FormattedValueKind::Number,
             selection: None,
             currency: Some(currency),
@@ -171,6 +175,7 @@ impl ResolvedFormatted {
         Self {
             source,
             formatted,
+            direction: ValueDirection::Unspecified,
             kind: super::vm::FormattedValueKind::DateTime,
             selection: None,
             currency: None,
@@ -178,7 +183,7 @@ impl ResolvedFormatted {
         }
     }
 
-    /// Return the formatted presentation used for interpolation.
+    /// Return the formatted presentation before applying `u:dir` isolation.
     #[must_use]
     pub fn text(&self) -> &str {
         &self.formatted
@@ -186,6 +191,15 @@ impl ResolvedFormatted {
 }
 
 impl Value {
+    pub(crate) fn direction(&self) -> ValueDirection {
+        match self {
+            Self::String(value) => value.direction,
+            Self::Number(value) => value.direction,
+            Self::Formatted(value) => value.direction,
+            _ => ValueDirection::Unspecified,
+        }
+    }
+
     pub(crate) fn is_fallback(&self) -> bool {
         matches!(self, Self::Fallback(_) | Self::FunctionFallback(_))
     }
@@ -200,7 +214,7 @@ pub struct ResolvedString {
     /// Raw resolved text before applying direction metadata.
     text: ResolvedStringText,
     /// Direction requested by the string function.
-    pub(crate) direction: StringDirection,
+    pub(crate) direction: ValueDirection,
 }
 
 const INLINE_STRING_CAPACITY: usize = 24;
@@ -219,10 +233,10 @@ enum ResolvedStringText {
     Heap(Box<str>),
 }
 
-/// Direction metadata retained on a resolved string.
+/// Isolation requested by an annotation, independent of the semantic value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum StringDirection {
-    /// No direction was requested by the string function.
+pub(crate) enum ValueDirection {
+    /// No annotation requested isolation.
     Unspecified,
     /// Automatic direction selection.
     Auto,
@@ -233,15 +247,7 @@ pub(crate) enum StringDirection {
 }
 
 impl ResolvedString {
-    pub(crate) fn plain_borrowed(text: &str) -> Self {
-        Self::from_borrowed(text, StringDirection::Unspecified)
-    }
-
-    pub(crate) fn plain_owned(text: String) -> Self {
-        Self::from_owned(text, StringDirection::Unspecified)
-    }
-
-    pub(crate) fn from_borrowed(text: &str, direction: StringDirection) -> Self {
+    pub(crate) fn from_borrowed(text: &str, direction: ValueDirection) -> Self {
         let text = if text.len() <= INLINE_STRING_CAPACITY {
             let mut bytes = [0; INLINE_STRING_CAPACITY];
             bytes[..text.len()].copy_from_slice(text.as_bytes());
@@ -255,7 +261,7 @@ impl ResolvedString {
         Self { text, direction }
     }
 
-    pub(crate) fn from_owned(text: String, direction: StringDirection) -> Self {
+    pub(crate) fn from_owned(text: String, direction: ValueDirection) -> Self {
         if text.len() <= INLINE_STRING_CAPACITY {
             return Self::from_borrowed(&text, direction);
         }
@@ -265,7 +271,7 @@ impl ResolvedString {
         }
     }
 
-    pub(crate) fn from_integer(text: &str, value: i64, direction: StringDirection) -> Self {
+    pub(crate) fn from_integer(text: &str, value: i64, direction: ValueDirection) -> Self {
         let mut bytes = [0; 20];
         bytes[..text.len()].copy_from_slice(text.as_bytes());
         Self {
@@ -341,6 +347,7 @@ impl ResolvedSelect {
 pub struct ResolvedNumber {
     pub(crate) value: NumberValue,
     pub(crate) format: NumberFormatOptions,
+    pub(crate) direction: ValueDirection,
     pub(crate) selection: NumberSelection,
     /// Whether a `select` option was explicitly resolved for this value.
     pub(crate) has_explicit_select: bool,
@@ -448,6 +455,7 @@ impl ResolvedNumber {
             format,
             selection,
             has_explicit_select,
+            direction: ValueDirection::Unspecified,
         }
     }
 
@@ -705,7 +713,7 @@ mod tests {
 
     use fixed_decimal::Decimal;
 
-    use super::StringDirection;
+    use super::ValueDirection;
     use super::{ArgNameError, MessageArgs, ResolvedString, ResolvedStringText, Value};
     use crate::runtime::catalog::{MessageEntry, build_catalog};
     use alloc::{format, string::ToString};
@@ -757,8 +765,8 @@ mod tests {
     fn integer_string_provenance_does_not_affect_equality() {
         for value in [i64::MIN, i64::MAX] {
             let text = value.to_string();
-            let hinted = ResolvedString::from_integer(&text, value, StringDirection::Unspecified);
-            let ordinary = ResolvedString::from_borrowed(&text, StringDirection::Unspecified);
+            let hinted = ResolvedString::from_integer(&text, value, ValueDirection::Unspecified);
+            let ordinary = ResolvedString::from_borrowed(&text, ValueDirection::Unspecified);
             assert_eq!(hinted, ordinary);
             assert_eq!(hinted.integer_hint(), Some(value));
         }
@@ -768,8 +776,8 @@ mod tests {
     fn resolved_string_inline_boundary_counts_utf8_bytes() {
         let inline = "é".repeat(12);
         let heap = format!("{inline}a");
-        let inline = ResolvedString::plain_borrowed(&inline);
-        let heap = ResolvedString::plain_borrowed(&heap);
+        let inline = ResolvedString::from_borrowed(&inline, ValueDirection::Unspecified);
+        let heap = ResolvedString::from_borrowed(&heap, ValueDirection::Unspecified);
 
         assert!(matches!(inline.text, ResolvedStringText::Inline { .. }));
         assert!(matches!(heap.text, ResolvedStringText::Heap(_)));

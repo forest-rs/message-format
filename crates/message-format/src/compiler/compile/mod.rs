@@ -63,10 +63,11 @@ pub struct CompileOptions {
     /// bidirectional isolation controls. Disabled by default.
     ///
     /// Isolation preserves locale formatting, structured parts and fallback
-    /// diagnostics. For `:string`, an omitted `u:dir` or `u:dir=inherit` keeps
-    /// the operand's direction. The default applies when it has none. Explicit
-    /// `ltr`, `rtl` and `auto` override the stored direction. Other function
-    /// annotations, markup and selectors are unchanged.
+    /// diagnostics. This default does not affect other function annotations,
+    /// markup or selectors. Independently of this setting, the
+    /// [`BuiltinHost`](crate::runtime::BuiltinHost) honors explicit `u:dir=ltr`,
+    /// `rtl` and `auto`. Omitting `u:dir` or specifying `inherit` preserves
+    /// the operand's direction across annotations.
     /// Sinks receive the controls separately through
     /// [`FormatSink::bidi_isolation`](crate::runtime::FormatSink::bidi_isolation).
     pub default_bidi_isolation: bool,

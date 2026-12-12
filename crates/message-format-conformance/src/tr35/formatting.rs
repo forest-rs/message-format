@@ -146,6 +146,56 @@ fn isolation_preserves_formatted_values_and_direction() {
     );
 }
 
+#[test]
+fn explicit_direction_wraps_direct_and_stored_output_once() {
+    let args = [("n", Value::Int(1234))];
+    for expr in [
+        "$n :number",
+        "$n :integer",
+        "$n :percent",
+        "$n :currency currency=USD",
+        "|2026-11-04| :date",
+        "|2026-11-04T13:05:00| :time",
+        "|2026-11-04T13:05:00| :datetime",
+    ] {
+        let plain =
+            format_with_options_raw(&format!("{{{expr}}}"), &args, CompileOptions::default());
+        assert!(!plain.starts_with('{'), "{expr}: {plain}");
+        let directed = format!("{{{expr} u:dir=rtl}}");
+        let stored = ".local $v = EXPR {{{$v}}}".replace("EXPR", &directed);
+        for default_bidi_isolation in [false, true] {
+            let opts = CompileOptions {
+                default_bidi_isolation,
+                ..Default::default()
+            };
+            for source in [&directed, &stored] {
+                assert_eq!(
+                    format_with_options_raw(source, &args, opts),
+                    format!("\u{2067}{plain}\u{2069}"),
+                    "{source}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn direction_preserves_selection_and_does_not_wrap_failed_output() {
+    let opts = CompileOptions::default();
+    assert_eq!(
+        format_with_options_raw(
+            ".local $n = {1234 :number u:dir=rtl} .match $n 1234 {{{$n :string}}} * {{other}}",
+            &[],
+            opts
+        ),
+        "\u{2067}1234\u{2069}"
+    );
+    assert_eq!(
+        format_with_options_raw("{bad :date u:dir=rtl}", &[], opts),
+        "{|bad|}"
+    );
+}
+
 /// TR35 §18 — With `default_bidi_isolation`, bare placeholders get bidi wrapping.
 #[test]
 fn bidi_isolation_wraps_placeholders() {
