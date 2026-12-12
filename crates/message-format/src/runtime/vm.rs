@@ -126,6 +126,10 @@ fn stored_value<'a>(
 }
 
 /// Resolved message handle for repeated formatting.
+///
+/// A handle identifies executable code within its catalog. Different message
+/// IDs can resolve to equal handles when they share a program. Keep the
+/// original message ID for diagnostics or source lookup.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MessageHandle {
     pub(crate) entry_pc: u32,
