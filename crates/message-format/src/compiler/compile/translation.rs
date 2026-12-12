@@ -123,6 +123,45 @@ fn reconcile_spellings(actual: &mut Vec<&str>, allowed: &mut Vec<&str>) {
 }
 
 impl CatalogBuilder {
+    /// Inspect each message ID and the caller argument names it reads.
+    ///
+    /// Use this before [compilation](Self::compile) to generate bindings or
+    /// inspect a reference catalog. Messages appear in insertion order,
+    /// including messages with no arguments. Each step collects a vector
+    /// of names borrowed from the builder, without the `$` prefix.
+    ///
+    /// The list includes all branches, declarations, function options and
+    /// markup options. Local bindings are excluded. Names are case-sensitive. As in
+    /// [`Self::unexpected_arguments`], sorting and deduplication use Unicode
+    /// Normalization Form C (NFC). For equivalent names the lexicographically
+    /// first original spelling wins.
+    ///
+    /// An argument can be used on only one branch. Its presence here
+    /// implies neither a required value on every call nor a Rust type.
+    /// Compile the catalog to validate it, including uniqueness of IDs.
+    ///
+    /// ```
+    /// use message_format::compiler::{CatalogBuilder, ResourceInput, SourceKind};
+    ///
+    /// let mut builder = CatalogBuilder::new();
+    /// builder.add_resource_input(ResourceInput::new("en", SourceKind::Generated)
+    ///     .message("welcome", "Hello, {$name}!")
+    ///     .message("help", "Help"))?;
+    /// let names: Vec<_> = builder.message_arguments().collect();
+    /// assert_eq!(names, [("welcome", vec!["name"]), ("help", vec![])]);
+    /// # Ok::<(), message_format::compiler::BuildError>(())
+    /// ```
+    pub fn message_arguments(&self) -> impl ExactSizeIterator<Item = (&str, Vec<&str>)> {
+        self.messages.iter().map(|message| {
+            let mut names = Vec::new();
+            collect_arguments(&message.parts, &mut names);
+            if names.len() > 1 && !names_are_nfc(&names) {
+                dedup_spellings(&mut names);
+            }
+            (message.id.as_str(), names)
+        })
+    }
+
     /// Find arguments a translation adds to messages shared with `reference`.
     ///
     /// Call on the translated catalog before [`Self::compile`]. The check is
@@ -238,6 +277,10 @@ mod tests {
                 "* {{{ $other } { $other }}}",
             ),
         );
+        assert_eq!(
+            child.message_arguments().next().unwrap().1,
+            ["amount", "digits", "kind", "other", "url"]
+        );
         let issues = child.unexpected_arguments(&parent);
         let names: Vec<_> = issues.iter().map(|issue| issue.argument).collect();
         assert_eq!(names, ["digits", "other", "url"]);
@@ -247,6 +290,22 @@ mod tests {
             "child:2:3: message \"greeting\" uses unexpected argument $digits\nparent:2:3: reference message uses $amount $kind"
         );
         child.compile().into_result().unwrap();
+    }
+
+    #[test]
+    fn lists_inputs_in_message_order_with_one_spelling_per_name() {
+        let mut builder = catalog("source", "{$é} {$z} {$e\u{301}} {$Z} {$é}");
+        builder
+            .add_message(Message::builder("about").text("About").build())
+            .unwrap();
+        let mut inputs = builder.message_arguments();
+        assert_eq!(inputs.len(), 2);
+        let (id, names) = inputs.next().unwrap();
+        assert_eq!(id, "greeting");
+        assert_eq!(names, ["Z", "z", "e\u{301}"]);
+        let (id, names) = inputs.next().unwrap();
+        assert_eq!(id, "about");
+        assert!(names.is_empty());
     }
 
     #[test]
