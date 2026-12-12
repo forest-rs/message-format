@@ -165,12 +165,7 @@ fn emit_decimal(
     // takes 18 fields. Allow four UTF-8 bytes per digit and separator.
     const CAPACITY: usize = 18;
     let mut bytes = [0; 128];
-    let mut fields = [const {
-        FormatField {
-            kind: FormatFieldKind::LITERAL,
-            value: Cow::Borrowed(""),
-        }
-    }; CAPACITY];
+    let mut fields = [EMPTY_FIELD; CAPACITY];
     let mut ends = [0; CAPACITY];
     let (mut len, mut count) = (0, 0);
     let mut record = |kind, value: &str| {
@@ -1197,16 +1192,17 @@ impl Host for BuiltinHost {
                     return true;
                 }
                 Value::Formatted(value) => {
-                    let Ok(fields) = format_resolved_parts(
+                    let output = |fields: &[FormatField<'_>]| {
+                        emit(value.kind(), value.text(), fields, self.direction);
+                    };
+                    return emit_resolved_parts(
                         &self.locale,
                         &mut self.icu_formatters,
                         catalog,
                         value,
-                    ) else {
-                        return false;
-                    };
-                    emit(value.kind(), value.text(), &fields, self.direction);
-                    return true;
+                        output,
+                    )
+                    .is_ok();
                 }
                 Value::Number(number) => {
                     return emit_resolved_number(
@@ -1693,23 +1689,33 @@ fn parse_significant_digit_option_or_inherited(
     Ok(Some(value))
 }
 
-fn format_resolved_parts<'a>(
+fn emit_resolved_parts(
     locale: &Locale,
     cache: &mut IcuFormatterCache,
     catalog: &Catalog,
-    value: &'a ResolvedFormatted,
-) -> Result<Vec<FormatField<'a>>, FormatError> {
+    value: &ResolvedFormatted,
+    emit: impl FnOnce(&[FormatField<'_>]),
+) -> Result<(), FormatError> {
     match &value.presentation {
         ResolvedPresentation::DateTime(options) => {
-            format_resolved_datetime_parts(locale, cache, catalog, value, *options)
+            emit(&format_resolved_datetime_parts(
+                locale, cache, catalog, value, *options,
+            )?);
         }
         ResolvedPresentation::Currency(options) => {
-            format_resolved_currency_parts(locale, &mut cache.currency, catalog, value, options)
+            emit(&format_resolved_currency_parts(
+                locale,
+                &mut cache.currency,
+                catalog,
+                value,
+                options,
+            )?);
         }
         ResolvedPresentation::Percent { layout, .. } => {
-            Ok(split_number_parts(value.text(), *layout))
+            emit_number_parts(value.text(), *layout, emit);
         }
     }
+    Ok(())
 }
 
 fn render_resolved_number(
@@ -1742,7 +1748,7 @@ fn emit_resolved_number(
 ) -> Result<(), FormatError> {
     match prepare_number(locale, cache, NumberInput::Operand(number))? {
         PreparedNumber::Text(text, layout) => {
-            emit(&text, &split_number_parts(&text, layout));
+            emit_number_parts(&text, layout, |fields| emit(&text, fields));
             Ok(())
         }
         PreparedNumber::Decimal(decimal, formatter) => {
@@ -1962,9 +1968,68 @@ fn is_number_digit(ch: char) -> bool {
         )
 }
 
-fn split_number_parts(value: &str, layout: NumberLayout) -> Vec<FormatField<'_>> {
+const EMPTY_FIELD: FormatField<'static> = FormatField {
+    kind: FormatFieldKind::LITERAL,
+    value: Cow::Borrowed(""),
+};
+
+// A 19-digit amount with three-digit grouping, a currency symbol and
+// decimal and fraction fields fits inline. Longer presentations use a Vec.
+const INLINE_FIELDS: usize = 16;
+
+struct BorrowedFields<'a> {
+    inline: [FormatField<'a>; INLINE_FIELDS],
+    len: usize,
+    heap: Vec<FormatField<'a>>,
+}
+
+impl<'a> BorrowedFields<'a> {
+    fn new() -> Self {
+        Self {
+            inline: [EMPTY_FIELD; INLINE_FIELDS],
+            len: 0,
+            heap: Vec::new(),
+        }
+    }
+
+    #[inline]
+    fn push(&mut self, kind: FormatFieldKind<'static>, value: &'a str) {
+        if value.is_empty() {
+            return;
+        }
+        let field = FormatField {
+            kind,
+            value: Cow::Borrowed(value),
+        };
+        if self.len < self.inline.len() {
+            self.inline[self.len] = field;
+            self.len += 1;
+        } else {
+            self.push_overflow(field);
+        }
+    }
+
+    #[cold]
+    fn push_overflow(&mut self, field: FormatField<'a>) {
+        if self.heap.is_empty() {
+            self.heap.reserve(self.len * 2);
+            self.heap.extend_from_slice(&self.inline);
+        }
+        self.heap.push(field);
+    }
+
+    fn as_slice(&self) -> &[FormatField<'a>] {
+        if self.heap.is_empty() {
+            &self.inline[..self.len]
+        } else {
+            &self.heap
+        }
+    }
+}
+
+fn emit_number_parts(value: &str, layout: NumberLayout, emit: impl FnOnce(&[FormatField<'_>])) {
     let mut integer_digits = 0_u16;
-    let mut fields = Vec::new();
+    let mut fields = BorrowedFields::new();
     let mut start = 0;
     let mut current = None;
     let mut fraction = false;
@@ -2028,21 +2093,15 @@ fn split_number_parts(value: &str, layout: NumberLayout) -> Vec<FormatField<'_>>
         if let Some(previous) = current
             && previous != kind
         {
-            fields.push(FormatField {
-                kind: previous,
-                value: Cow::Borrowed(&value[start..index]),
-            });
+            fields.push(previous, &value[start..index]);
             start = index;
         }
         current = Some(kind);
     }
     if let Some(kind) = current {
-        fields.push(FormatField {
-            kind,
-            value: Cow::Borrowed(&value[start..]),
-        });
+        fields.push(kind, &value[start..]);
     }
-    fields
+    emit(fields.as_slice());
 }
 
 fn format_scientific_text(value: &str, preserve_trailing_zeros: bool, engineering: bool) -> String {
@@ -5574,6 +5633,27 @@ mod tests {
     }
 
     #[test]
+    fn long_percent_preserves_fields_beyond_inline_capacity() {
+        let text = format!("1{}.50%", ",000".repeat(20));
+        emit_number_parts(
+            &text,
+            NumberLayout::Localized { integer_digits: 61 },
+            |fields| {
+                assert_eq!(fields.len(), 44);
+                assert_eq!(fields.last().unwrap().kind, FormatFieldKind::PERCENT_SIGN);
+                let mut rest = text.as_str();
+                for field in fields {
+                    let Cow::Borrowed(part) = field.value else {
+                        panic!("overflow fields should still borrow");
+                    };
+                    rest = rest.strip_prefix(part).unwrap();
+                }
+                assert!(rest.is_empty());
+            },
+        );
+    }
+
+    #[test]
     fn percent_fields_borrow_the_displayed_precision() {
         let mut host = builtin_host(&["percent minimumFractionDigits=2"]);
         let resolved = host
@@ -5582,31 +5662,33 @@ mod tests {
         let Value::Formatted(value) = resolved else {
             panic!("expected a resolved percent");
         };
-        let fields = format_resolved_parts(
+        emit_resolved_parts(
             &host.host.locale,
             &mut host.host.icu_formatters,
             host.catalog,
             &value,
+            |fields| {
+                assert!(
+                    fields
+                        .iter()
+                        .all(|field| matches!(field.value, Cow::Borrowed(_)))
+                );
+                let parts: Vec<_> = fields
+                    .iter()
+                    .map(|field| (field.kind, field.value.as_ref()))
+                    .collect();
+                assert_eq!(
+                    parts,
+                    [
+                        (FormatFieldKind::INTEGER, "50"),
+                        (FormatFieldKind::DECIMAL, "."),
+                        (FormatFieldKind::FRACTION, "00"),
+                        (FormatFieldKind::PERCENT_SIGN, "%"),
+                    ]
+                );
+            },
         )
         .unwrap();
-        assert!(
-            fields
-                .iter()
-                .all(|field| matches!(field.value, Cow::Borrowed(_)))
-        );
-        let parts: Vec<_> = fields
-            .iter()
-            .map(|field| (field.kind, field.value.as_ref()))
-            .collect();
-        assert_eq!(
-            parts,
-            [
-                (FormatFieldKind::INTEGER, "50"),
-                (FormatFieldKind::DECIMAL, "."),
-                (FormatFieldKind::FRACTION, "00"),
-                (FormatFieldKind::PERCENT_SIGN, "%"),
-            ]
-        );
     }
 
     #[test]
