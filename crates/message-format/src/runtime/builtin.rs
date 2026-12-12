@@ -1762,10 +1762,12 @@ fn render_resolved_number_inner(
         text,
     );
     let text = apply_minimum_integer_digits(text, format.minimum_integer_digits.map(usize::from));
-    let decimal = Decimal::from_str(&text)
+    let mut decimal = Decimal::from_str(&text)
         .map_err(|_| implementation_failure(ImplementationFailure::Host))?;
     if format.style == NumberStyle::Percent {
-        let display = if text.starts_with('+') {
+        let display = if decimal.sign() == Sign::Positive {
+            // The localized percent pattern supplies the plus sign.
+            decimal.set_sign(Sign::None);
             PercentDisplay::ExplicitSign
         } else {
             PercentDisplay::Standard
@@ -5118,6 +5120,28 @@ mod tests {
             .call(0, &[Value::Int(42)], FunctionOptions::new(&[]))
             .expect("formatted");
         assert_number_rendered(&mut host, out, "42");
+    }
+
+    #[test]
+    fn explicit_percent_sign_is_applied_once_by_the_locale_pattern() {
+        let mut host = builtin_host(&[
+            "percent signDisplay=always",
+            "number style=percent signDisplay=always",
+        ]);
+        for id in [0, 1] {
+            for (input, expected) in [(0.5, "+50%"), (-0.5, "-50%"), (0.0, "+0%")] {
+                let value = host
+                    .call(id, &[Value::Float(input)], FunctionOptions::new(&[]))
+                    .unwrap();
+                assert_eq!(
+                    host.host
+                        .format_default(host.catalog, &host.index, &value)
+                        .unwrap(),
+                    expected
+                );
+                assert_eq!(host.structured(&value).value, expected);
+            }
+        }
     }
 
     #[test]
