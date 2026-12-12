@@ -11,31 +11,22 @@ use alloc::{
 use crate::compiler::compile::CompileError;
 use crate::compiler::syntax::ident::is_ignorable_char;
 use crate::compiler::syntax::span::{char_column, quoted_snippet};
-use icu_normalizer::ComposingNormalizer;
 
 /// Parse a literal token (quoted or unquoted) into decoded text.
 ///
-/// The result is NFC-normalized per TR35: keys MUST be in NFC, and source
-/// literals SHOULD be in NFC.  Normalizing here ensures consistent matching.
+/// Preserve the author's code points. Variant keys are normalized separately
+/// when constructing the match prelude.
 pub(crate) fn parse_literal_text(value: &str, line: usize) -> Result<String, CompileError> {
-    let decoded = if value.starts_with('|') {
+    if value.starts_with('|') {
         if !value.ends_with('|') || value.len() < 2 {
             return Err(CompileError::invalid_expr(line));
         }
-        decode_quoted_literal(&value[1..value.len() - 1], line)?
+        decode_quoted_literal(&value[1..value.len() - 1], line)
+    } else if is_unquoted_literal_token(value) {
+        Ok(value.to_string())
     } else {
-        if !is_unquoted_literal_token(value) {
-            return Err(CompileError::invalid_expr(line));
-        }
-        value.to_string()
-    };
-    Ok(normalize_nfc(&decoded))
-}
-
-/// Apply Unicode NFC normalization.
-fn normalize_nfc(value: &str) -> String {
-    let normalizer = ComposingNormalizer::new_nfc();
-    normalizer.normalize(value).to_string()
+        Err(CompileError::invalid_expr(line))
+    }
 }
 
 /// Decode text fragment escapes used in patterns.

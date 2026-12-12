@@ -14,6 +14,7 @@ use core::fmt;
 use core::str;
 
 use fixed_decimal::{Decimal, Sign};
+use icu_normalizer::ComposingNormalizer;
 
 use crate::common::text::parse_number_literal_parts;
 pub use crate::runtime::schema::{Decoded, FlowKind, Opcode, decode};
@@ -893,7 +894,6 @@ enum SelectorValue<'a> {
         view: ValueView<'a>,
         str_id: Option<u32>,
     },
-    ExactText(&'a str),
     /// Message-local selector resolved lazily for each case comparison.
     Local(usize),
     InvalidBorrowed,
@@ -927,7 +927,6 @@ struct ExprState {
 impl<'a> SelectorValue<'a> {
     fn from_borrowed(value: &'a Value, catalog: &'a Catalog) -> Self {
         match value {
-            Value::Str(text) => Self::ExactText(text),
             Value::StrRef(id) => {
                 catalog
                     .pool_string_opt(*id)
@@ -1010,13 +1009,6 @@ impl<'a> SelectorValue<'a> {
             .map_err(|_| FormatError::Trap(Trap::InvalidCaseStringId))?;
         Ok(match self {
             Self::Borrowed { view, .. } => view.string_case_match(case),
-            Self::ExactText(text) => {
-                if *text == case {
-                    CaseMatch::Exact
-                } else {
-                    CaseMatch::No
-                }
-            }
             Self::Local(_) => unreachable!("local selectors are handled above"),
             Self::InvalidBorrowed => CaseMatch::No,
             Self::Stored(value) => {
@@ -1028,7 +1020,6 @@ impl<'a> SelectorValue<'a> {
     fn fast_str_id(&self, values: &[StoredValue], args: &dyn Args) -> Option<u32> {
         match self {
             Self::Borrowed { str_id, .. } => *str_id,
-            Self::ExactText(_) => None,
             Self::Local(_) => None,
             Self::InvalidBorrowed => None,
             Self::Stored(value_id) => {
@@ -1582,7 +1573,10 @@ fn load_string_selector_value<'a>(
             // The optionless string function resolves a present null value to
             // empty text. Keep a missing argument distinct: it remains an
             // invalid selector and records `MissingArg` below.
-            SelectorValue::ExactText("")
+            SelectorValue::Borrowed {
+                view: ValueView::ExactText(""),
+                str_id: None,
+            }
         } else {
             SelectorValue::from_borrowed(value, catalog)
         }
@@ -2307,13 +2301,7 @@ impl<'a> ValueView<'a> {
                     CaseMatch::No
                 }
             }
-            Self::ExactText(v) => {
-                if v == case {
-                    CaseMatch::Exact
-                } else {
-                    CaseMatch::No
-                }
-            }
+            Self::ExactText(v) => string_key_match(v, case),
             Self::Fallback(_) => CaseMatch::No,
             Self::ResolvedSelect(v) => {
                 if v == case {
@@ -2339,8 +2327,7 @@ impl<'a> ValueView<'a> {
             Self::Bool(value) => (if value { "true" } else { "false" }) == case,
             Self::Int(value) => int_matches_case(value, case),
             Self::Float(value) => value.to_string() == case,
-            Self::Text(value) => value == case,
-            Self::ExactText(value) => value == case,
+            Self::Text(value) | Self::ExactText(value) => return string_key_match(value, case),
             Self::ResolvedSelect(value) => value == case,
             Self::Formatted(value) => value == case,
             Self::Number(value) => resolved_number_text_matches_case(value, case),
@@ -2692,6 +2679,21 @@ fn value_case_match(value: &Value, case: &str, catalog: &Catalog) -> CaseMatch {
         return ValueView::Number(number).case_match(case);
     }
     ValueView::from_value(value, catalog).map_or(CaseMatch::No, |view| view.case_match(case))
+}
+
+// MF2 keys are already NFC. Compare unchanged text first, then stream the
+// selector through NFC on a non-ASCII miss. Never rewrite the displayed value.
+fn string_key_match(value: &str, key: &str) -> CaseMatch {
+    if value == key
+        || (!value.is_ascii()
+            && ComposingNormalizer::new_nfc()
+                .normalize_iter(value.chars())
+                .eq(key.chars()))
+    {
+        CaseMatch::Exact
+    } else {
+        CaseMatch::No
+    }
 }
 
 fn string_value_matches_case(value: &str, case: &str) -> bool {
