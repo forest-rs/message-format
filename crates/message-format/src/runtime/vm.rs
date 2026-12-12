@@ -1064,13 +1064,10 @@ impl DiagnosticsSink for Vec<FormatError> {
 }
 
 enum SelectorValue<'a> {
-    Borrowed {
-        view: ValueView<'a>,
-        str_id: Option<u32>,
-    },
-    /// Message-local selector resolved lazily for each case comparison.
+    Borrowed(&'a Value),
+    EmptyString,
+    Invalid,
     Local(usize),
-    InvalidBorrowed,
     Stored(usize),
 }
 
@@ -1098,109 +1095,79 @@ struct ExprState {
     pending_option_errors: ExprStatePendingErrors,
 }
 
-impl<'a> SelectorValue<'a> {
-    fn from_borrowed(value: &'a Value, catalog: &'a Catalog) -> Self {
-        match value {
-            Value::StrRef(id) => {
-                catalog
-                    .pool_string_opt(*id)
-                    .map_or(Self::InvalidBorrowed, |text| Self::Borrowed {
-                        view: ValueView::Text(text),
-                        str_id: Some(*id),
-                    })
-            }
-            Value::Fallback(id) => {
-                catalog
-                    .pool_string_opt(*id)
-                    .map_or(Self::InvalidBorrowed, |text| Self::Borrowed {
-                        view: ValueView::Fallback(text),
-                        str_id: None,
-                    })
-            }
-            Value::FunctionFallback(id) => {
-                catalog
-                    .pool_string_opt(*id)
-                    .map_or(Self::InvalidBorrowed, |text| Self::Borrowed {
-                        view: ValueView::Fallback(text),
-                        str_id: None,
-                    })
-            }
-            Value::Formatted(value) => Self::Borrowed {
-                view: value
-                    .selection()
-                    .map_or_else(|| ValueView::Formatted(value.text()), ValueView::Number),
-                str_id: None,
-            },
-            Value::LitRef { off, len } => {
-                catalog
-                    .literal_opt(*off, *len)
-                    .map_or(Self::InvalidBorrowed, |text| Self::Borrowed {
-                        view: ValueView::Text(text),
-                        str_id: None,
-                    })
-            }
-            _ => Self::Borrowed {
-                view: ValueView::from_value(value, catalog)
-                    .expect("non-reference values always resolve to a view"),
-                str_id: None,
-            },
-        }
-    }
+struct CaseSelector<'a> {
+    view: Option<ValueView<'a>>,
+    str_id: Option<StrId>,
+    match_as_string: bool,
+}
 
-    fn case_match(
-        &self,
-        values: &[StoredValue],
-        args: &dyn Args,
+impl SelectorValue<'_> {
+    // Consecutive CaseStr instructions cannot mutate locals or stored values.
+    // Borrow once for the run, then release the view before executing an arm.
+    fn resolve<'a>(
+        &'a self,
+        values: &'a [StoredValue],
+        args: &'a dyn Args,
         locals: &[usize],
-        case_str_id: u32,
-        catalog: &Catalog,
-    ) -> Result<CaseMatch, FormatError> {
-        if let Self::Local(slot) = self {
-            let value_id = locals
-                .get(*slot)
-                .ok_or(FormatError::Trap(Trap::InvalidLocalSlot))?;
-            let value = stored_value(values, args, *value_id)?;
-            if matches!(value, Value::StrRef(id) if *id == case_str_id) {
-                return Ok(CaseMatch::Exact);
+        catalog: &'a Catalog,
+    ) -> Result<CaseSelector<'a>, FormatError> {
+        let value = match self {
+            Self::Borrowed(value) => Some(*value),
+            Self::EmptyString | Self::Invalid => None,
+            Self::Local(slot) => {
+                let Some(&id) = locals.get(*slot) else {
+                    return Err(FormatError::Trap(Trap::InvalidLocalSlot));
+                };
+                Some(stored_value(values, args, id)?)
             }
-            let case = catalog
-                .string(case_str_id)
-                .map_err(|_| FormatError::Trap(Trap::InvalidCaseStringId))?;
-            return Ok(value_case_match(value, case, catalog));
-        }
-        if self
-            .fast_str_id(values, args)
-            .is_some_and(|id| id == case_str_id)
-        {
-            return Ok(CaseMatch::Exact);
-        }
-
-        let case = catalog
-            .string(case_str_id)
-            .map_err(|_| FormatError::Trap(Trap::InvalidCaseStringId))?;
-        Ok(match self {
-            Self::Borrowed { view, .. } => view.string_case_match(case),
-            Self::Local(_) => unreachable!("local selectors are handled above"),
-            Self::InvalidBorrowed => CaseMatch::No,
-            Self::Stored(value) => {
-                value_case_match(stored_value(values, args, *value)?, case, catalog)
-            }
+            Self::Stored(id) => Some(stored_value(values, args, *id)?),
+        };
+        let view = match value {
+            Some(Value::Formatted(formatted)) => Some(
+                formatted
+                    .selection()
+                    .map_or_else(|| ValueView::Formatted(formatted.text()), ValueView::Number),
+            ),
+            Some(value) => ValueView::from_value(value, catalog),
+            None if matches!(self, Self::EmptyString) => Some(ValueView::ExactText("")),
+            None => None,
+        };
+        Ok(CaseSelector {
+            view,
+            str_id: match value {
+                Some(Value::StrRef(id)) => Some(*id),
+                _ => None,
+            },
+            match_as_string: matches!(self, Self::Borrowed(_)),
         })
     }
+}
 
-    fn fast_str_id(&self, values: &[StoredValue], args: &dyn Args) -> Option<u32> {
-        match self {
-            Self::Borrowed { str_id, .. } => *str_id,
-            Self::Local(_) => None,
-            Self::InvalidBorrowed => None,
-            Self::Stored(value_id) => {
-                match values.get(*value_id).and_then(|stored| stored.value(args)) {
-                    Some(Value::StrRef(id)) => Some(*id),
-                    _ => None,
-                }
-            }
+impl CaseSelector<'_> {
+    fn matches(&self, catalog: &Catalog, id: StrId) -> Result<bool, FormatError> {
+        if self.str_id == Some(id) {
+            return Ok(true);
         }
+        let key = catalog
+            .string(id)
+            .map_err(|_| FormatError::Trap(Trap::InvalidCaseStringId))?;
+        let matched = match self.view {
+            Some(view) if self.match_as_string => view.string_case_match(key),
+            Some(view) => view.case_match(key),
+            None => CaseMatch::No,
+        };
+        Ok(matched == CaseMatch::Exact)
     }
+}
+
+fn consume_fuel(fuel: &mut Option<u64>) -> Result<(), FormatError> {
+    if let Some(remaining) = fuel {
+        if *remaining == 0 {
+            return Err(FormatError::Trap(Trap::FuelExhausted));
+        }
+        *remaining -= 1;
+    }
+    Ok(())
 }
 
 impl ExprState {
@@ -1376,18 +1343,12 @@ where
     let mut rendered_id = PartIdBuffer::default();
 
     loop {
-        if let Some(ref mut f) = remaining_fuel {
-            if *f == 0 {
-                return Err(FormatError::Trap(Trap::FuelExhausted));
-            }
-            *f -= 1;
-        }
-
+        consume_fuel(&mut remaining_fuel)?;
         let (base, opcode, next_pc) = decode_opcode_and_next_pc(code, pc)?;
 
         match opcode {
             Opcode::Halt => break,
-            Opcode::Jmp => {
+            Opcode::Jmp | Opcode::CaseDefault => {
                 pc = apply_rel_jump(pc, next_pc, read_i32(code, base + 1)?)?;
                 continue;
             }
@@ -1491,30 +1452,43 @@ where
                     )?;
                 }
             }
+            Opcode::CaseStr => {
+                let Some(selector) = selector.as_ref() else {
+                    return Err(FormatError::Trap(Trap::CaseStringWithoutSelector));
+                };
+                let cases = selector.resolve(values, args, locals, catalog)?;
+                let mut next = next_pc;
+                loop {
+                    let case_id = read_u32(code, pc as usize + 1)?;
+                    if cases.matches(catalog, case_id)? {
+                        pc = apply_rel_jump(pc, next, read_i32(code, pc as usize + 5)?)?;
+                        break;
+                    }
+                    pc = next;
+                    if code.get(pc as usize) != Some(&(Opcode::CaseStr as u8)) {
+                        break;
+                    }
+                    consume_fuel(&mut remaining_fuel)?;
+                    next = decode_opcode_and_next_pc(code, pc)?.2;
+                }
+                continue;
+            }
             Opcode::SelectArg
             | Opcode::SelectStringArg
             | Opcode::SelectBegin
             | Opcode::SelectLocal
-            | Opcode::CaseStr
-            | Opcode::CaseDefault
             | Opcode::SelectEnd => {
-                if let Some(jump_pc) = handle_select_instruction(
+                selector = handle_select_instruction(
                     args,
                     values,
                     stack,
                     locals,
-                    &mut selector,
                     catalog,
                     &mut diagnostics,
                     opcode,
-                    pc,
-                    next_pc,
                     base,
                     code,
-                )? {
-                    pc = jump_pc;
-                    continue;
-                }
+                )?;
             }
             Opcode::ExprFallback => {
                 expr_state.set_fallback(read_u32(code, base + 1)?);
@@ -1673,66 +1647,44 @@ fn handle_select_instruction<'a>(
     values: &[StoredValue],
     stack: &mut Vec<usize>,
     locals: &[usize],
-    selector: &mut Option<SelectorValue<'a>>,
     catalog: &'a Catalog,
     diagnostics: &mut Option<&mut dyn DiagnosticsSink>,
     opcode: Opcode,
-    pc: u32,
-    next_pc: u32,
     base: usize,
     code: &[u8],
-) -> Result<Option<u32>, FormatError> {
+) -> Result<Option<SelectorValue<'a>>, FormatError> {
     match opcode {
         Opcode::SelectArg => {
             let key_id = read_u32(code, base + 1)?;
-            *selector = Some(load_selector_value(args, catalog, key_id, diagnostics));
-            Ok(None)
-        }
-        Opcode::SelectStringArg => {
-            let key_id = read_u32(code, base + 1)?;
-            *selector = Some(load_string_selector_value(
+            Ok(Some(load_selector_value(
                 args,
                 catalog,
                 key_id,
                 diagnostics,
-            ));
-            Ok(None)
+            )))
+        }
+        Opcode::SelectStringArg => {
+            let key_id = read_u32(code, base + 1)?;
+            Ok(Some(load_string_selector_value(
+                args,
+                catalog,
+                key_id,
+                diagnostics,
+            )))
         }
         Opcode::SelectLocal => {
             let slot = local_slot(code, base)?;
             if locals.get(slot).is_none() {
                 return Err(FormatError::Trap(Trap::InvalidLocalSlot));
             }
-            *selector = Some(SelectorValue::Local(slot));
-            Ok(None)
+            Ok(Some(SelectorValue::Local(slot)))
         }
         Opcode::SelectBegin => {
             let value = stack.pop().ok_or(FormatError::StackUnderflow)?;
             check_selector_value(stored_value(values, args, value)?, diagnostics);
-            *selector = Some(SelectorValue::Stored(value));
-            Ok(None)
+            Ok(Some(SelectorValue::Stored(value)))
         }
-        Opcode::CaseStr => {
-            let selector = selector
-                .as_ref()
-                .ok_or(FormatError::Trap(Trap::CaseStringWithoutSelector))?;
-            let case_str_id = read_u32(code, base + 1)?;
-            match selector.case_match(values, args, locals, case_str_id, catalog)? {
-                CaseMatch::Exact => {
-                    let rel = read_i32(code, base + 5)?;
-                    apply_rel_jump(pc, next_pc, rel).map(Some)
-                }
-                CaseMatch::No => Ok(None),
-            }
-        }
-        Opcode::CaseDefault => {
-            let rel = read_i32(code, base + 1)?;
-            apply_rel_jump(pc, next_pc, rel).map(Some)
-        }
-        Opcode::SelectEnd => {
-            *selector = None;
-            Ok(None)
-        }
+        Opcode::SelectEnd => Ok(None),
         _ => Err(FormatError::Trap(Trap::InvalidSelectorOpcode)),
     }
 }
@@ -1744,11 +1696,11 @@ fn load_selector_value<'a>(
     diagnostics: &mut Option<&mut dyn DiagnosticsSink>,
 ) -> SelectorValue<'a> {
     if let Some(value) = args.get_ref(key_id) {
-        SelectorValue::from_borrowed(value, catalog)
+        SelectorValue::Borrowed(value)
     } else {
         record_missing_arg(diagnostics, catalog, key_id);
         record_bad_selector(diagnostics, None);
-        SelectorValue::InvalidBorrowed
+        SelectorValue::Invalid
     }
 }
 
@@ -1763,16 +1715,13 @@ fn load_string_selector_value<'a>(
             // The optionless string function resolves a present null value to
             // empty text. Keep a missing argument distinct: it remains an
             // invalid selector and records `MissingArg` below.
-            SelectorValue::Borrowed {
-                view: ValueView::ExactText(""),
-                str_id: None,
-            }
+            SelectorValue::EmptyString
         } else {
-            SelectorValue::from_borrowed(value, catalog)
+            SelectorValue::Borrowed(value)
         }
     } else {
         record_missing_arg(diagnostics, catalog, key_id);
-        SelectorValue::InvalidBorrowed
+        SelectorValue::Invalid
     }
 }
 
@@ -2845,15 +2794,6 @@ fn resolve_markup_options<'a>(
 
 fn format_value_display<'a>(value: &'a Value, catalog: &'a Catalog) -> Cow<'a, str> {
     ValueView::from_value(value, catalog).map_or(Cow::Borrowed(""), ValueView::format_display)
-}
-
-fn value_case_match(value: &Value, case: &str, catalog: &Catalog) -> CaseMatch {
-    if let Value::Formatted(value) = value
-        && let Some(number) = value.selection()
-    {
-        return ValueView::Number(number).case_match(case);
-    }
-    ValueView::from_value(value, catalog).map_or(CaseMatch::No, |view| view.case_match(case))
 }
 
 // MF2 keys are already NFC. Compare unchanged text first, then stream the
@@ -4115,6 +4055,36 @@ mod tests {
             .halt()
             .build();
         catalog_for_test(&["main", "missing"], "", &code);
+    }
+
+    #[test]
+    fn consecutive_cases_consume_fuel_only_through_the_first_match() {
+        let code = TestOps::new()
+            .select_arg(1)
+            .case_str(2, "hit")
+            .case_str(3, "hit")
+            .case_default("end")
+            .label("hit")
+            .out_slice(0, 1)
+            .label("end")
+            .select_end()
+            .halt()
+            .build();
+        let catalog = catalog_for_test(&["main", "sel", "a", "b"], "H", &code);
+        let mut formatter = formatter_noop(&catalog);
+        for (key, fuel, expected) in [("a", 5, "H"), ("b", 6, "H"), ("c", 6, "")] {
+            let args = [(arg_id(&catalog, "sel"), Value::from(key))];
+            formatter.set_fuel(Some(fuel - 1));
+            assert_eq!(
+                formatter.format_by_id_for_test("main", &args).unwrap_err(),
+                FormatError::Trap(Trap::FuelExhausted)
+            );
+            formatter.set_fuel(Some(fuel));
+            assert_eq!(
+                formatter.format_by_id_for_test("main", &args).unwrap(),
+                expected
+            );
+        }
     }
 
     #[test]
