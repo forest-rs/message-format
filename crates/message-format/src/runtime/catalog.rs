@@ -59,7 +59,6 @@ impl Catalog {
                 minor: version_minor,
             });
         }
-        let _ = VERSION_MINOR;
 
         let chunk_count = read_u32(bytes, 16)? as usize;
         let chunk_table_offset = read_u32(bytes, 20)? as usize;
@@ -958,87 +957,125 @@ pub fn build_catalog_with_funcs(
     code: &[u8],
     funcs: &[FuncEntry],
 ) -> Vec<u8> {
-    let mut strs_index = Vec::with_capacity(strings.len());
-    let mut strs_bytes = Vec::new();
-    for value in strings {
-        let off = usize_to_u32(strs_bytes.len());
-        strs_bytes.extend_from_slice(value.as_bytes());
-        strs_index.push((off, usize_to_u32(value.len())));
+    encode_catalog(strings, literals, messages, code, funcs)
+        .expect("catalog data exceeds u32 addressable limits")
+}
+
+// The compiler and the bootstrap builders must write the same wire format.
+// Check every chunk length and the final offset before allocating the output.
+pub(crate) fn encode_catalog(
+    strings: &[&str],
+    literals: &str,
+    messages: &[MessageEntry],
+    code: &[u8],
+    funcs: &[FuncEntry],
+) -> Result<Vec<u8>, &'static str> {
+    fn size(n: usize) -> Result<u32, &'static str> {
+        u32::try_from(n).map_err(|_| "catalog section")
     }
 
-    let mut strs_chunk = Vec::new();
-    strs_chunk.extend_from_slice(&usize_to_u32(strings.len()).to_le_bytes());
-    for (off, len) in &strs_index {
-        strs_chunk.extend_from_slice(&off.to_le_bytes());
-        strs_chunk.extend_from_slice(&len.to_le_bytes());
-    }
-    strs_chunk.extend_from_slice(&strs_bytes);
-
-    let mut lits_chunk = Vec::new();
-    lits_chunk.extend_from_slice(literals.as_bytes());
-
-    let mut msgs_chunk = Vec::new();
-    msgs_chunk.extend_from_slice(&usize_to_u32(messages.len()).to_le_bytes());
-    for message in messages {
-        msgs_chunk.extend_from_slice(&message.name_str_id.to_le_bytes());
-        msgs_chunk.extend_from_slice(&message.entry_pc.to_le_bytes());
+    fn write_pair(out: &mut Vec<u8>, first: u32, second: u32) {
+        let mut bytes = [0; 8];
+        bytes[..4].copy_from_slice(&first.to_le_bytes());
+        bytes[4..].copy_from_slice(&second.to_le_bytes());
+        out.extend_from_slice(&bytes);
     }
 
-    let mut code_chunk = Vec::new();
-    code_chunk.extend_from_slice(&usize_to_u32(code.len()).to_le_bytes());
-    code_chunk.extend_from_slice(code);
+    // A count followed by pairs of u32 values. Each function contributes
+    // one (name, option count) pair followed by its static option pairs.
+    fn table_len(count: usize) -> Result<u32, &'static str> {
+        size(count)?
+            .checked_mul(8)
+            .and_then(|n| n.checked_add(4))
+            .ok_or("catalog section")
+    }
 
-    let mut chunks = vec![
-        (TAG_STRS, strs_chunk),
-        (TAG_LITS, lits_chunk),
-        (TAG_MSGS, msgs_chunk),
-        (TAG_CODE, code_chunk),
+    let string_bytes = strings.iter().try_fold(0_usize, |n, value| {
+        n.checked_add(value.len()).ok_or("catalog section")
+    })?;
+    let strings_len = table_len(strings.len())?
+        .checked_add(size(string_bytes)?)
+        .ok_or("catalog section")?;
+    let function_pairs = funcs.iter().try_fold(funcs.len(), |n, entry| {
+        n.checked_add(entry.static_options.len())
+            .ok_or("catalog section")
+    })?;
+    let chunks = [
+        (TAG_STRS, strings_len),
+        (TAG_LITS, size(literals.len())?),
+        (TAG_MSGS, table_len(messages.len())?),
+        (
+            TAG_CODE,
+            size(code.len())?.checked_add(4).ok_or("catalog section")?,
+        ),
+        (TAG_FUNC, table_len(function_pairs)?),
     ];
-
-    if !funcs.is_empty() {
-        let mut func_chunk = Vec::new();
-        func_chunk.extend_from_slice(&usize_to_u32(funcs.len()).to_le_bytes());
-        for entry in funcs {
-            func_chunk.extend_from_slice(&entry.name_str_id.to_le_bytes());
-            func_chunk.extend_from_slice(&usize_to_u32(entry.static_options.len()).to_le_bytes());
-            for (key_id, val_id) in &entry.static_options {
-                func_chunk.extend_from_slice(&key_id.to_le_bytes());
-                func_chunk.extend_from_slice(&val_id.to_le_bytes());
-            }
-        }
-        chunks.push((TAG_FUNC, func_chunk));
+    let chunks = if funcs.is_empty() {
+        &chunks[..4]
+    } else {
+        &chunks[..]
+    };
+    let mut offset = size(HEADER_LEN + CHUNK_ENTRY_LEN * chunks.len())?;
+    let total = chunks.iter().try_fold(offset, |n, (_, len)| {
+        n.checked_add(*len).ok_or("catalog body offset")
+    })?;
+    let capacity = usize::try_from(total).map_err(|_| "catalog body offset")?;
+    if capacity > isize::MAX as usize {
+        return Err("catalog body offset");
     }
-
-    let chunk_count = usize_to_u32(chunks.len());
-    let chunk_table_offset = usize_to_u32(HEADER_LEN);
-    let chunk_table_len = usize_to_u32(CHUNK_ENTRY_LEN) * chunk_count;
-    let mut body_offset = usize_to_u32(HEADER_LEN) + chunk_table_len;
-
-    let mut out = Vec::new();
+    let mut out = Vec::with_capacity(capacity);
     out.extend_from_slice(&MAGIC);
     out.extend_from_slice(&VERSION_MAJOR.to_le_bytes());
     out.extend_from_slice(&VERSION_MINOR.to_le_bytes());
     out.extend_from_slice(&0_u32.to_le_bytes());
-    out.extend_from_slice(&chunk_count.to_le_bytes());
-    out.extend_from_slice(&chunk_table_offset.to_le_bytes());
+    out.extend_from_slice(&size(chunks.len())?.to_le_bytes());
+    out.extend_from_slice(&size(HEADER_LEN)?.to_le_bytes());
 
-    for (tag, chunk) in &chunks {
+    for (tag, len) in chunks {
         out.extend_from_slice(tag);
-        out.extend_from_slice(&body_offset.to_le_bytes());
-        out.extend_from_slice(&usize_to_u32(chunk.len()).to_le_bytes());
+        write_pair(&mut out, offset, *len);
         out.extend_from_slice(&0_u32.to_le_bytes());
-        body_offset += usize_to_u32(chunk.len());
+        offset += len;
     }
 
-    for (_, chunk) in chunks {
-        out.extend_from_slice(&chunk);
+    out.extend_from_slice(&size(strings.len())?.to_le_bytes());
+    let mut string_offset = 0_u32;
+    for value in strings {
+        let len = size(value.len())?;
+        write_pair(&mut out, string_offset, len);
+        string_offset += len;
+    }
+    for value in strings {
+        out.extend_from_slice(value.as_bytes());
+    }
+    out.extend_from_slice(literals.as_bytes());
+
+    out.extend_from_slice(&size(messages.len())?.to_le_bytes());
+    for message in messages {
+        write_pair(&mut out, message.name_str_id, message.entry_pc);
     }
 
-    out
-}
-
-fn usize_to_u32(value: usize) -> u32 {
-    u32::try_from(value).expect("catalog data exceeds u32 addressable limits")
+    out.extend_from_slice(&size(code.len())?.to_le_bytes());
+    out.extend_from_slice(code);
+    if !funcs.is_empty() {
+        out.extend_from_slice(&size(funcs.len())?.to_le_bytes());
+        for entry in funcs {
+            write_pair(
+                &mut out,
+                entry.name_str_id,
+                size(entry.static_options.len())?,
+            );
+            for (key_id, val_id) in &entry.static_options {
+                write_pair(&mut out, *key_id, *val_id);
+            }
+        }
+    }
+    debug_assert_eq!(
+        out.len(),
+        capacity,
+        "catalog body must match the chunk table"
+    );
+    Ok(out)
 }
 
 /// Deterministic ordering helper for compiler-emitted message entries.
