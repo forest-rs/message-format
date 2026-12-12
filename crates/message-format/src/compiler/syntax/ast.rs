@@ -85,7 +85,7 @@ pub(crate) enum DeclarationPayloadNode<'a> {
     },
     Match {
         selectors: Vec<ExpressionNode<'a>>,
-        keys: Vec<VariantKeyNode<'a>>,
+        keys: Vec<VariantKeyNode>,
         variants: Vec<MatchVariantNode<'a>>,
     },
 }
@@ -100,11 +100,16 @@ pub(crate) struct MatchVariantNode<'a> {
 
 /// Parsed `.match` variant key payload.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct VariantKeyNode<'a> {
+pub(crate) struct VariantKeyNode {
     pub(crate) span: Range<usize>,
-    pub(crate) text: &'a str,
-    pub(crate) is_default: bool,
-    pub(crate) is_quoted: bool,
+    pub(crate) kind: VariantKeyKind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum VariantKeyKind {
+    Wildcard,
+    Quoted,
+    Unquoted,
 }
 
 /// Remaining pattern body after declaration prelude parsing.
