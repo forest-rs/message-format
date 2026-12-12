@@ -9,12 +9,12 @@ use crate::common::text::parse_number_literal;
 use crate::compiler::semantic::{SelectorExpr, SourceSpan};
 use crate::compiler::syntax::semantic::MatchVariantKeyPrelude;
 
-pub(super) struct LoweredMatchArm {
-    pub(super) keys: Vec<MatchVariantKeyPrelude>,
+pub(super) struct LoweredMatchArm<'a> {
+    pub(super) keys: Vec<MatchVariantKeyPrelude<'a>>,
     pub(super) parts: Vec<Part>,
 }
 
-impl LoweredMatchArm {
+impl LoweredMatchArm<'_> {
     pub(super) fn is_default(&self) -> bool {
         self.keys.iter().all(|key| key.literal.is_none())
     }
@@ -53,7 +53,7 @@ impl MatchSource<'_> {
 
 pub(super) fn build_nested_match_ir(
     selectors: &[SelectorExpr],
-    arms: &[LoweredMatchArm],
+    arms: &[LoweredMatchArm<'_>],
     level: usize,
     candidates: &[usize],
     fallback: Option<&[Part]>,
@@ -136,7 +136,7 @@ pub(super) fn build_nested_match_ir(
 
 fn build_numeric_match_ir(
     selectors: &[SelectorExpr],
-    arms: &[LoweredMatchArm],
+    arms: &[LoweredMatchArm<'_>],
     level: usize,
     candidates: &[usize],
     fallback: Option<&[Part]>,
@@ -231,7 +231,7 @@ fn build_numeric_match_ir(
 
 fn build_leaf_match_ir(
     selectors: &[SelectorExpr],
-    arms: &[LoweredMatchArm],
+    arms: &[LoweredMatchArm<'_>],
     level: usize,
     candidates: &[usize],
     fallback: Option<&[Part]>,
@@ -266,7 +266,7 @@ fn build_leaf_match_ir(
 }
 
 fn match_candidates(
-    arms: &[LoweredMatchArm],
+    arms: &[LoweredMatchArm<'_>],
     candidates: &[usize],
     level: usize,
     key: Option<&str>,

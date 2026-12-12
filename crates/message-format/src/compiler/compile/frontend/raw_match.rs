@@ -98,7 +98,7 @@ fn validate_match_arms(
     source: &str,
     ctx: SourceContext,
     selectors: &[SelectorExpr],
-    arms: &[LoweredMatchArm],
+    arms: &[LoweredMatchArm<'_>],
 ) -> Result<(), CompileError> {
     if arms.is_empty() {
         let (line, col) = ctx.location(source, 0);
@@ -150,7 +150,7 @@ fn validate_builtin_selector_variant_keys(
     source: &str,
     ctx: SourceContext,
     selectors: &[SelectorExpr],
-    arms: &[LoweredMatchArm],
+    arms: &[LoweredMatchArm<'_>],
 ) -> Result<(), CompileError> {
     for (selector_index, selector) in selectors.iter().enumerate() {
         let Some(expected) = builtin_selector_variant_key_expectation(selector) else {
@@ -173,14 +173,14 @@ fn validate_builtin_selector_variant_keys(
     Ok(())
 }
 
-fn lower_match_arm_patterns(
+fn lower_match_arm_patterns<'a>(
     source: &str,
-    arms: Vec<MatchVariantPrelude<'_>>,
+    arms: Vec<MatchVariantPrelude<'a>>,
     plan: &DeclarationPlan,
     ctx: SourceContext,
     options: CompileOptions,
     function_origin: Option<FunctionOriginContext>,
-) -> Result<Vec<LoweredMatchArm>, CompileError> {
+) -> Result<Vec<LoweredMatchArm<'a>>, CompileError> {
     let mut out = Vec::with_capacity(arms.len());
     for arm in arms {
         let arm_ctx = match ctx {
