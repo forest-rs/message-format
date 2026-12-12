@@ -171,21 +171,17 @@ fn lower_expression_payload_node_to_part(
     let (line, _) = ctx.location(source, 0);
     match payload {
         crate::compiler::syntax::ast::ExpressionPayloadNode::Var(var) => {
-            let mut full = String::from("$");
-            full.push_str(var.name);
             let dollar_byte = var.name_span.start.saturating_sub(1);
             let (_, column) = ctx.location(source, dollar_byte);
-            let var = crate::compiler::syntax::semantic::parse_prefixed_variable_token(
-                &full, line, column,
-            )?;
+            let var = crate::compiler::syntax::semantic::variable_name(var.name, line, column)?;
             if let Some(plan) = plan {
                 return Ok(part_from_reference(
-                    plan.resolve_reference(&var, excluded),
+                    plan.resolve_reference(var, excluded),
                     var,
                     plan,
                 ));
             }
-            Ok(Part::Var(var))
+            Ok(Part::Var(var.to_string()))
         }
         crate::compiler::syntax::ast::ExpressionPayloadNode::Call(call) => {
             let mut func_spec = crate::compiler::syntax::semantic::parse_function_spec_node(
@@ -196,15 +192,12 @@ fn lower_expression_payload_node_to_part(
             func_spec.origin = function_spec_origin(&call.function, source, context);
             match &call.operand {
                 crate::compiler::syntax::ast::CallOperandNode::Var(var) => {
-                    let mut full = String::from("$");
-                    full.push_str(var.name);
                     let dollar_byte = var.name_span.start.saturating_sub(1);
                     let (_, column) = ctx.location(source, dollar_byte);
-                    let var = crate::compiler::syntax::semantic::parse_prefixed_variable_token(
-                        &full, line, column,
-                    )?;
+                    let var =
+                        crate::compiler::syntax::semantic::variable_name(var.name, line, column)?;
                     let mut call = CallExpr {
-                        operand: Operand::Var(var),
+                        operand: Operand::Var(var.to_string()),
                         func: func_spec,
                         fallback: None,
                     };
@@ -285,7 +278,7 @@ fn materialize_planned_value(
         }
         PlannedValue::Alias { evaluation, .. } => Ok(part_from_reference(
             plan.resolve_reference(evaluation, Some(name)),
-            evaluation.clone(),
+            evaluation,
             plan,
         )),
         PlannedValue::Argument(_) | PlannedValue::Literal(_) | PlannedValue::Unresolved => {
@@ -298,8 +291,7 @@ fn resolve_call(call: &mut CallExpr, plan: Option<&DeclarationPlan>, excluded: O
     if let Some(plan) = plan
         && let Operand::Var(var) = &call.operand
     {
-        let var = var.clone();
-        let reference = plan.resolve_reference(&var, excluded);
+        let reference = plan.resolve_reference(var, excluded);
         if call.fallback.is_none()
             && let Some(name) = reference.fallback.as_deref()
         {
@@ -314,11 +306,11 @@ fn resolve_call(call: &mut CallExpr, plan: Option<&DeclarationPlan>, excluded: O
 
 fn part_from_reference(
     reference: ResolvedReference,
-    original: String,
+    original: &str,
     plan: &DeclarationPlan,
 ) -> Part {
     match reference.value {
-        ResolvedValue::Unchanged => Part::Var(original),
+        ResolvedValue::Unchanged => Part::Var(original.to_string()),
         ResolvedValue::Local(slot) => Part::Local(slot),
         ResolvedValue::Literal(literal) => Part::Literal(literal.value),
         ResolvedValue::Function(mut function) => {
@@ -332,11 +324,11 @@ fn part_from_reference(
 
 fn operand_from_reference(
     reference: ResolvedReference,
-    original: String,
+    original: &str,
     plan: &DeclarationPlan,
 ) -> Operand {
     match reference.value {
-        ResolvedValue::Unchanged => Operand::Var(original),
+        ResolvedValue::Unchanged => Operand::Var(original.to_string()),
         ResolvedValue::Local(slot) => Operand::Local(slot),
         ResolvedValue::Literal(literal) => Operand::Literal {
             value: literal.value,

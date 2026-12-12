@@ -26,9 +26,7 @@ use crate::compiler::syntax::{
         DeclarationKind, DeclarationNode, DeclarationPayloadNode, MatchVariantNode, VariantKeyKind,
         VariantKeyNode,
     },
-    ident::{
-        canonicalize_identifier, is_identifier, is_ignorable_char, strip_boundary_bidi_controls,
-    },
+    ident::{is_identifier, is_ignorable_char, normalized_name, strip_boundary_bidi_controls},
 };
 
 /// Parsed `.input` declaration payload.
@@ -40,7 +38,7 @@ pub(crate) struct InputDeclaration<'a> {
 /// Parsed `.local` declaration payload.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct LocalDeclaration<'a> {
-    pub(crate) name: String,
+    pub(crate) name: &'a str,
     pub(crate) expr: SemanticExpression<'a>,
 }
 
@@ -61,7 +59,7 @@ pub(crate) struct SemanticExpression<'a> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct CanonicalInputDeclaration<'a> {
     pub(crate) canonical: String,
-    pub(crate) source_name: String,
+    pub(crate) source_name: &'a str,
     pub(crate) expr: SemanticExpression<'a>,
 }
 
@@ -103,38 +101,18 @@ pub(crate) struct MatchVariantKeyPrelude<'a> {
     pub(crate) literal: Option<Cow<'a, str>>,
 }
 
-/// Parse a variable token like `$name` into a validated identifier.
-pub(crate) fn parse_prefixed_variable_token(
-    value: &str,
-    line: usize,
-    column: usize,
-) -> Result<String, CompileError> {
-    let trimmed = value.trim();
-    if !trimmed.starts_with('$') {
-        return Err(CompileError::invalid_expr_detail(
-            line,
-            column,
-            "variable starting with '$'",
-            quoted_snippet(trimmed),
-        ));
-    }
-    let ident = strip_boundary_bidi_controls(trimmed[1..].trim()).ok_or_else(|| {
-        CompileError::invalid_var_detail(
-            line,
-            column.saturating_add(1),
-            "valid identifier after '$'",
-            quoted_snippet(trimmed),
-        )
-    })?;
-    if !is_identifier(&canonicalize_identifier(&ident)) {
-        return Err(CompileError::invalid_var_detail(
-            line,
-            column.saturating_add(1),
-            "valid identifier after '$'",
-            quoted_snippet(trimmed),
-        ));
-    }
-    Ok(ident)
+/// Validate the name after a variable's `$`, preserving its source spelling.
+pub(crate) fn variable_name(name: &str, line: usize, column: usize) -> Result<&str, CompileError> {
+    strip_boundary_bidi_controls(name.trim())
+        .filter(|name| is_identifier(&normalized_name(name)))
+        .ok_or_else(|| {
+            CompileError::invalid_var_detail(
+                line,
+                column.saturating_add(1),
+                "valid identifier after '$'",
+                quoted_snippet(&format!("${name}")),
+            )
+        })
 }
 
 /// Parse a function annotation and options from AST function node spans.
@@ -266,11 +244,10 @@ pub(crate) fn validate_declaration_scope(
     ctx: SourceContext,
 ) -> Result<(), CompileError> {
     let mut declared = BTreeSet::new();
-    let mut inputs = BTreeSet::new();
     let all_locals = collect_local_names(&declarations.locals);
 
     for declaration in &declarations.inputs {
-        let var = parse_input_declared_var(source, &declaration.expr.node, ctx)?;
+        let (_, var) = input_names(source, &declaration.expr.node, ctx)?;
         if declared.contains(&var) {
             let (line, col) = ctx.location(source, declaration.expr.node.span.start);
             return Err(CompileError::duplicate_declaration_detail(
@@ -280,28 +257,26 @@ pub(crate) fn validate_declaration_scope(
                 format!("${var} already declared"),
             ));
         }
-        declared.insert(var.clone());
-        inputs.insert(var);
+        declared.insert(var);
     }
 
-    let mut available = inputs;
     for declaration in &declarations.locals {
         let (line, col) = ctx.location(source, declaration.expr.node.span.start);
-        let Some(name) = strip_boundary_bidi_controls(&declaration.name) else {
+        let Some(name) = strip_boundary_bidi_controls(declaration.name) else {
             return Err(CompileError::invalid_expr_detail(
                 line,
                 col,
                 "valid local variable name",
-                quoted_snippet(&declaration.name),
+                quoted_snippet(declaration.name),
             ));
         };
-        let name = canonicalize_identifier(&name);
+        let name = normalized_name(name);
         if !is_identifier(&name) {
             return Err(CompileError::invalid_expr_detail(
                 line,
                 col,
                 "valid local variable name",
-                quoted_snippet(&declaration.name),
+                quoted_snippet(declaration.name),
             ));
         }
         if declared.contains(&name) {
@@ -322,7 +297,7 @@ pub(crate) fn validate_declaration_scope(
                     format!("${name} references itself"),
                 ));
             }
-            if all_locals.contains(&reference) && !available.contains(&reference) {
+            if all_locals.contains(reference.as_str()) && !declared.contains(reference.as_str()) {
                 return Err(CompileError::duplicate_declaration_detail(
                     line,
                     col,
@@ -332,8 +307,7 @@ pub(crate) fn validate_declaration_scope(
             }
         }
 
-        declared.insert(name.clone());
-        available.insert(name);
+        declared.insert(name);
     }
 
     Ok(())
@@ -358,10 +332,10 @@ pub(crate) fn validate_no_implicit_redeclaration(
                 let Some(DeclarationPayloadNode::Input { expr }) = &declaration.payload else {
                     continue;
                 };
-                let Ok(var) = parse_input_declared_var(source, expr, ctx) else {
+                let Ok((_, var)) = input_names(source, expr, ctx) else {
                     continue;
                 };
-                if implicitly_referenced.contains(&var) {
+                if implicitly_referenced.contains(var.as_ref()) {
                     let (line, col) = ctx.location(source, declaration.span.start);
                     return Err(CompileError::duplicate_declaration_detail(
                         line,
@@ -380,13 +354,12 @@ pub(crate) fn validate_no_implicit_redeclaration(
                     continue;
                 };
                 // The local's own name is explicitly declared by this .local, not implicitly.
-                let local_name =
-                    strip_boundary_bidi_controls(name).map(|n| canonicalize_identifier(&n));
+                let local_name = strip_boundary_bidi_controls(name).map(normalized_name);
 
                 let refs = collect_var_refs(expr);
                 for reference in refs {
-                    if local_name.as_ref() != Some(&reference)
-                        && !explicitly_declared.contains(&reference)
+                    if local_name.as_deref() != Some(reference.as_str())
+                        && !explicitly_declared.contains(reference.as_str())
                     {
                         implicitly_referenced.insert(reference);
                     }
@@ -409,10 +382,9 @@ pub(crate) fn canonicalize_declaration_prelude<'a>(
 ) -> Result<CanonicalDeclarationPrelude<'a>, CompileError> {
     let mut inputs = Vec::with_capacity(declarations.inputs.len());
     for declaration in declarations.inputs {
-        let source_name = parse_input_declared_source_name(source, &declaration.expr.node, ctx)?;
-        let canonical = canonicalize_identifier(&source_name);
+        let (source_name, canonical) = input_names(source, &declaration.expr.node, ctx)?;
         inputs.push(CanonicalInputDeclaration {
-            canonical,
+            canonical: canonical.into_owned(),
             source_name,
             expr: declaration.expr,
         });
@@ -421,21 +393,21 @@ pub(crate) fn canonicalize_declaration_prelude<'a>(
     let mut locals = Vec::with_capacity(declarations.locals.len());
     for declaration in declarations.locals {
         let (line, col) = ctx.location(source, declaration.expr.node.span.start);
-        let Some(name) = strip_boundary_bidi_controls(&declaration.name) else {
+        let Some(name) = strip_boundary_bidi_controls(declaration.name) else {
             return Err(CompileError::invalid_expr_detail(
                 line,
                 col,
                 "valid local variable name",
-                quoted_snippet(&declaration.name),
+                quoted_snippet(declaration.name),
             ));
         };
-        let canonical = canonicalize_identifier(&name);
+        let canonical = normalized_name(name).into_owned();
         if !is_identifier(&canonical) {
             return Err(CompileError::invalid_expr_detail(
                 line,
                 col,
                 "valid local variable name",
-                quoted_snippet(&declaration.name),
+                quoted_snippet(declaration.name),
             ));
         }
         locals.push(CanonicalLocalDeclaration {
@@ -500,7 +472,7 @@ pub(crate) fn parse_match_declaration_prelude_from_document<'a>(
                 quoted_snippet(raw_name),
             ));
         };
-        let canonical = canonicalize_identifier(&name);
+        let canonical = normalized_name(name).into_owned();
         if !is_identifier(&canonical) {
             let (line, column) = ctx.location(source, selector.span.start);
             return Err(CompileError::invalid_var_detail(
@@ -617,16 +589,18 @@ fn parse_local_declaration<'a>(
         ));
     }
     Ok(LocalDeclaration {
-        name: name.to_string(),
+        name,
         expr: SemanticExpression { node: expr.clone() },
     })
 }
 
-fn parse_input_declared_source_name(
+/// Preserve the spelling used for argument lookup alongside the NFC name
+/// used for declaration comparisons.
+fn input_names<'a>(
     source: &str,
-    expr: &crate::compiler::syntax::ast::ExpressionNode<'_>,
+    expr: &crate::compiler::syntax::ast::ExpressionNode<'a>,
     ctx: SourceContext,
-) -> Result<String, CompileError> {
+) -> Result<(&'a str, Cow<'a, str>), CompileError> {
     let err = || {
         let (line, col) = ctx.location(source, expr.span.start);
         CompileError::invalid_expr_detail(
@@ -648,58 +622,21 @@ fn parse_input_declared_source_name(
         }
         _ => return Err(err()),
     };
-    let raw = var.name;
-    let Some(value) = strip_boundary_bidi_controls(raw) else {
-        return Err(err());
-    };
-    if !is_identifier(&canonicalize_identifier(&value)) {
-        return Err(err());
-    };
-    let trimmed = raw.trim();
-    let start = trimmed
-        .char_indices()
-        .find(|(_, ch)| {
-            !is_bidi_control(*ch) && !crate::compiler::syntax::charset::is_mf2_whitespace(*ch)
-        })
-        .map_or(0, |(idx, _)| idx);
-    let end = trimmed
-        .char_indices()
-        .rfind(|(_, ch)| {
-            !is_bidi_control(*ch) && !crate::compiler::syntax::charset::is_mf2_whitespace(*ch)
-        })
-        .map_or(0, |(idx, ch)| idx + ch.len_utf8());
-    if end < start {
-        return Err(err());
-    }
-    Ok(trimmed[start..end].to_string())
-}
-
-fn parse_input_declared_var(
-    source: &str,
-    expr: &crate::compiler::syntax::ast::ExpressionNode<'_>,
-    ctx: SourceContext,
-) -> Result<String, CompileError> {
-    let source_name = parse_input_declared_source_name(source, expr, ctx)?;
-    let canonical = canonicalize_identifier(&source_name);
+    let name = strip_boundary_bidi_controls(var.name).ok_or_else(err)?;
+    let canonical = normalized_name(name);
     if !is_identifier(&canonical) {
-        let (line, col) = ctx.location(source, expr.span.start);
-        return Err(CompileError::invalid_expr_detail(
-            line,
-            col,
-            "valid identifier",
-            quoted_snippet(source.get(expr.raw_span.clone()).unwrap_or("")),
-        ));
+        return Err(err());
     }
-    Ok(canonical)
+    Ok((name, canonical))
 }
 
-fn collect_local_names(locals: &[LocalDeclaration<'_>]) -> BTreeSet<String> {
+fn collect_local_names<'a>(locals: &[LocalDeclaration<'a>]) -> BTreeSet<Cow<'a, str>> {
     let mut names = BTreeSet::new();
     for declaration in locals {
-        let Some(name) = strip_boundary_bidi_controls(&declaration.name) else {
+        let Some(name) = strip_boundary_bidi_controls(declaration.name) else {
             continue;
         };
-        let canonical = canonicalize_identifier(&name);
+        let canonical = normalized_name(name);
         if is_identifier(&canonical) {
             names.insert(canonical);
         }
@@ -745,7 +682,7 @@ fn collect_var_ref(raw: &str, out: &mut Vec<String>) {
     let Some(value) = strip_boundary_bidi_controls(raw) else {
         return;
     };
-    let canonical = canonicalize_identifier(&value);
+    let canonical = normalized_name(value).into_owned();
     if is_identifier(&canonical) {
         out.push(canonical);
     }
@@ -762,7 +699,7 @@ fn collect_var_refs_from_function_options(options: &[&str], out: &mut Vec<String
         let Some(value) = strip_boundary_bidi_controls(var.trim()) else {
             continue;
         };
-        let canonical = canonicalize_identifier(&value);
+        let canonical = normalized_name(value).into_owned();
         if is_identifier(&canonical) {
             out.push(canonical);
         }
@@ -839,10 +776,8 @@ fn make_function_option(
     column: usize,
 ) -> Result<FunctionOption, CompileError> {
     let value = if let Some(var_tail) = raw_value.strip_prefix('$') {
-        let mut prefixed = String::from("$");
-        prefixed.push_str(var_tail);
-        let var = parse_prefixed_variable_token(&prefixed, line, column)?;
-        FunctionOptionValue::Var(canonicalize_identifier(&var))
+        let var = variable_name(var_tail, line, column)?;
+        FunctionOptionValue::Var(normalized_name(var).into_owned())
     } else {
         FunctionOptionValue::Literal(parse_literal_text(raw_value, line)?)
     };
@@ -978,7 +913,7 @@ mod tests {
 
     use super::{
         first_duplicate_by, parse_declaration_prelude, parse_document, parse_function_spec_node,
-        parse_match_declaration_prelude_from_document, parse_prefixed_variable_token,
+        parse_match_declaration_prelude_from_document, variable_name,
     };
     use crate::compiler::syntax::ast::ExpressionPayloadNode;
     use crate::compiler::syntax::span::SourceContext;
@@ -1317,8 +1252,21 @@ mod tests {
     }
 
     #[test]
-    fn parse_prefixed_variable_token_rejects_invalid_identifier() {
-        let err = parse_prefixed_variable_token("$-bad", 1, 1).expect_err("must fail");
+    fn names_borrow_the_source_and_compare_in_nfc() {
+        let raw = "\u{2068}cafe\u{301}\u{2069}";
+        let name = variable_name(raw, 1, 1).expect("valid name");
+        assert_eq!(name, "cafe\u{301}");
+        assert_eq!(super::normalized_name(name), "café");
+        assert!(matches!(
+            super::normalized_name("café"),
+            super::Cow::Borrowed(_)
+        ));
+        assert!(variable_name("ca\u{2068}fé", 1, 1).is_err());
+    }
+
+    #[test]
+    fn variable_name_rejects_invalid_identifier() {
+        let err = variable_name("-bad", 1, 1).expect_err("must fail");
         match err {
             crate::compiler::compile::CompileError::InvalidVar {
                 line,

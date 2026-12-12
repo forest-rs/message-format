@@ -166,7 +166,7 @@ pub(super) fn build_declaration_plan(
         let parsed =
             lower_expression_node_to_part(source, &declaration.expr.node, ctx, function_origin);
         let value = parsed.ok().and_then(extract_input_function).map_or_else(
-            || PlannedValue::Argument(declaration.source_name.clone()),
+            || PlannedValue::Argument(declaration.source_name.to_string()),
             PlannedValue::Function,
         );
         entries.insert(
@@ -432,7 +432,7 @@ fn count_references(expression: &ExpressionNode<'_>, counts: &mut BTreeMap<Strin
 }
 
 fn canonical_reference(name: &str) -> Option<String> {
-    strip_boundary_bidi_controls(name).map(|name| canonicalize_identifier(&name))
+    strip_boundary_bidi_controls(name).map(canonicalize_identifier)
 }
 
 fn local_literal_kind(source: &str, expr: &ExpressionNode<'_>) -> Option<OperandLiteralKind> {

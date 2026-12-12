@@ -3,7 +3,8 @@
 
 //! Shared identifier and bidi-control helpers for syntax and semantic passes.
 
-use alloc::string::{String, ToString};
+use alloc::{borrow::Cow, string::String};
+use icu_normalizer::ComposingNormalizer;
 
 /// Returns `true` when `value` is a valid MF2 identifier.
 pub(crate) fn is_identifier(value: &str) -> bool {
@@ -40,16 +41,29 @@ pub(crate) fn is_ignorable_char(ch: char) -> bool {
 
 /// Canonicalize an identifier by stripping bidi controls and applying NFC normalization.
 pub(crate) fn canonicalize_identifier(value: &str) -> String {
-    let stripped = strip_bidi_controls(value);
-    let normalizer = icu_normalizer::ComposingNormalizer::new_nfc();
-    normalizer.normalize(&stripped).to_string()
+    if !value.is_ascii() && value.chars().any(is_bidi_control) {
+        let stripped = strip_bidi_controls(value);
+        return ComposingNormalizer::new_nfc()
+            .normalize(&stripped)
+            .into_owned();
+    }
+    normalized_name(value).into_owned()
+}
+
+/// Names without bidi controls can usually borrow the source unchanged.
+pub(crate) fn normalized_name(value: &str) -> Cow<'_, str> {
+    if value.is_ascii() {
+        Cow::Borrowed(value)
+    } else {
+        ComposingNormalizer::new_nfc().normalize(value)
+    }
 }
 
 /// Trim boundary whitespace/bidi controls and reject embedded bidi controls.
-pub(crate) fn strip_boundary_bidi_controls(value: &str) -> Option<String> {
+pub(crate) fn strip_boundary_bidi_controls(value: &str) -> Option<&str> {
     let stripped = value.trim_matches(is_ignorable_char);
     if stripped.chars().any(is_bidi_control) {
         return None;
     }
-    Some(stripped.to_string())
+    Some(stripped)
 }
