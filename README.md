@@ -18,6 +18,12 @@ The example's `build.rs` tracks two JSON files and compiles each to a separate
 `include_bytes!` and loads them with `Catalog::from_bytes`. Only the build
 script needs the `compile` feature and the JSON adapter.
 
+The build script calls `regional.unexpected_arguments(&parent)` before
+compilation. For example, changing `$name` to `$user` in the regional greeting
+fails the build and reports both message locations. Regional translations may
+omit arguments or whole messages. The check compares argument names only for
+message IDs present in both catalogs.
+
 To check what the application depends on, run
 `cargo tree -p embedded-catalog -e normal,features`.
 

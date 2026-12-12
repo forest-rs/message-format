@@ -5,7 +5,7 @@
 
 use std::{env, error::Error, fs, path::PathBuf, process::ExitCode};
 
-use message_format::compiler::{CompileOptions, compile_resources};
+use message_format::compiler::CatalogBuilder;
 use message_format_resource_json::parse_flat_json_resource;
 
 fn main() -> ExitCode {
@@ -18,17 +18,28 @@ fn main() -> ExitCode {
 
 fn compile_catalogs() -> Result<(), Box<dyn Error>> {
     let out = PathBuf::from(env::var("OUT_DIR")?);
-    for locale in ["fr", "fr-CA"] {
-        let path = format!("messages/{locale}.json");
-        println!("cargo::rerun-if-changed={path}");
-        let source = fs::read_to_string(&path).map_err(|error| format!("{path}: {error}"))?;
-        let input =
-            parse_flat_json_resource(&path, &source).map_err(|error| format!("{path}: {error}"))?;
-        let report = compile_resources([input], CompileOptions::default());
-        let Some(catalog) = report.compiled else {
-            return Err(report.into());
-        };
-        fs::write(out.join(format!("{locale}.mfcat")), catalog.bytes)?;
+    let parent = read_catalog("fr")?;
+    let regional = read_catalog("fr-CA")?;
+    let issues = regional.unexpected_arguments(&parent);
+    if !issues.is_empty() {
+        for issue in issues {
+            eprintln!("{issue}");
+        }
+        return Err("check the argument names in the regional translations".into());
     }
+
+    fs::write(out.join("fr.mfcat"), parent.compile_bytes()?)?;
+    fs::write(out.join("fr-CA.mfcat"), regional.compile_bytes()?)?;
     Ok(())
+}
+
+fn read_catalog(locale: &str) -> Result<CatalogBuilder, Box<dyn Error>> {
+    let path = format!("messages/{locale}.json");
+    println!("cargo::rerun-if-changed={path}");
+    let source = fs::read_to_string(&path).map_err(|error| format!("{path}: {error}"))?;
+    let input =
+        parse_flat_json_resource(&path, &source).map_err(|error| format!("{path}: {error}"))?;
+    let mut builder = CatalogBuilder::new();
+    builder.add_resource_input(input)?;
+    Ok(builder)
 }
