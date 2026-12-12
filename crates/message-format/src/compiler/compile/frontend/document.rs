@@ -50,7 +50,11 @@ pub(super) fn parse_single_message(
         lower_pattern_body(source, ctx, &analyzed, options, source_id)?
     };
     let mut parts = lower_declaration_prelude(&analyzed.declarations, &analyzed.plan)?;
-    parts.append(&mut body);
+    if parts.is_empty() {
+        parts = body;
+    } else {
+        parts.append(&mut body);
+    }
     Ok(Message {
         id: String::from("main"),
         parts,
