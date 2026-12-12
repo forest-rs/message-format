@@ -12,6 +12,7 @@ use alloc::{
     vec::Vec,
 };
 
+use crate::runtime::catalog::{encode_catalog, sort_messages};
 use crate::runtime::schema::{self, FuncEntry, MessageEntry};
 
 use crate::common::text::parse_number_literal;
@@ -31,13 +32,11 @@ use crate::compiler::syntax::literal::{
 };
 use analysis::DeclarationUses;
 mod analysis;
-mod encoder;
 mod error;
 mod frontend;
 mod interning;
 mod lowering;
 
-use encoder::{encode_catalog, sort_messages};
 pub use error::{CompileError, DiagnosticContext};
 use frontend::parse_single_message;
 use interning::{collect_catalog_items, function_dynamic_options};
@@ -807,7 +806,8 @@ fn encode_messages(
         &entries,
         &code,
         &func_entries,
-    )?;
+    )
+    .map_err(CompileError::size_overflow)?;
     Ok(EncodedMessages {
         bytes,
         literal_stats,
