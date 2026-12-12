@@ -23,7 +23,7 @@ use crate::runtime::{
     catalog::{Catalog, read_i32},
     error::{FormatError, HostCallError, MessageFunctionError, Trap},
     schema::decode_opcode_and_next_pc,
-    value::{Args, ResolvedString, StrId, StringDirection, Value},
+    value::{Args, ResolvedString, StrId, Value, ValueDirection},
 };
 
 #[derive(Debug)]
@@ -742,7 +742,7 @@ pub enum FormattedValueKind {
     DateTime,
 }
 
-/// Direction metadata attached to a formatted string.
+/// Direction metadata attached to a formatted value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FormatDirection {
     /// Left-to-right text.
@@ -774,6 +774,7 @@ pub struct FormattedValue<'a> {
     /// if the sink needs to retain it after the callback.
     pub id: Option<&'a str>,
     /// Resolved direction, when known from an explicit option or locale.
+    /// An explicit `u:dir=auto` leaves the direction unknown.
     pub direction: Option<FormatDirection>,
     /// Semantic subfields of the formatted value.
     pub fields: &'a [FormatField<'a>],
@@ -1688,12 +1689,12 @@ fn resolve_optionless_string(
         value.clone()
     } else if let Value::Int(value) = value {
         let text = format_i64(*value);
-        ResolvedString::from_integer(text.as_str(), *value, StringDirection::Unspecified)
+        ResolvedString::from_integer(text.as_str(), *value, ValueDirection::Unspecified)
     } else {
         match ValueView::from_value(value, catalog).map(ValueView::format_display) {
-            Some(Cow::Borrowed(text)) => ResolvedString::plain_borrowed(text),
-            Some(Cow::Owned(text)) => ResolvedString::plain_owned(text),
-            None => ResolvedString::plain_borrowed(""),
+            Some(Cow::Borrowed(text)) => ResolvedString::from_borrowed(text, value.direction()),
+            Some(Cow::Owned(text)) => ResolvedString::from_owned(text, value.direction()),
+            None => ResolvedString::from_borrowed("", value.direction()),
         }
     };
     expr_state.clear_fallback();
@@ -2598,82 +2599,71 @@ fn display_matches_case(value: &impl fmt::Display, case: &str) -> bool {
 }
 
 fn emit_value_ref<S: FormatSink + ?Sized>(sink: &mut S, catalog: &Catalog, value: &Value) {
-    if let Value::String(value) = value {
-        emit_resolved_string(sink, value, None);
-        return;
-    }
     if sink.wants_structured_output() {
-        match value {
-            Value::Formatted(value) => {
-                sink.formatted_value(&FormattedValue {
-                    kind: value.kind,
-                    value: Cow::Borrowed(value.text()),
+        let part = match value {
+            Value::String(text) => Some((FormattedValueKind::String, Cow::Borrowed(text.text()))),
+            Value::Formatted(value) => Some((value.kind, Cow::Borrowed(value.text()))),
+            Value::Number(number) => Some((FormattedValueKind::Number, Cow::Owned(number.text()))),
+            _ => None,
+        };
+        if let Some((kind, text)) = part {
+            value.direction().emit_part(
+                sink,
+                FormattedValue {
+                    kind,
+                    value: text,
                     locale: None,
                     id: None,
                     direction: None,
                     fields: &[],
-                });
-                return;
-            }
-            Value::Number(number) => {
-                sink.formatted_value(&FormattedValue {
-                    kind: FormattedValueKind::Number,
-                    value: Cow::Owned(number.text()),
-                    locale: None,
-                    id: None,
-                    direction: None,
-                    fields: &[],
-                });
-                return;
-            }
-            _ => {}
+                },
+            );
+            return;
         }
     }
-    if let Some(view) = ValueView::from_value(value, catalog) {
-        view.emit_expression(sink);
+    if let Value::String(text) = value {
+        text.direction
+            .emit(sink, |sink| sink.expression(text.text()));
+    } else if let Some(view) = ValueView::from_value(value, catalog) {
+        value
+            .direction()
+            .emit(sink, |sink| view.emit_expression(sink));
     }
 }
 
-pub(crate) fn emit_resolved_string<'a, S: FormatSink + ?Sized>(
-    sink: &mut S,
-    value: &'a ResolvedString,
-    locale: Option<Cow<'a, str>>,
-) {
-    let (opening, direction) = match value.direction {
-        StringDirection::Unspecified => (None, None),
-        StringDirection::Auto => (Some("\u{2068}"), None),
-        StringDirection::Ltr => (Some("\u{2066}"), Some(FormatDirection::LeftToRight)),
-        StringDirection::Rtl => (Some("\u{2067}"), Some(FormatDirection::RightToLeft)),
-    };
-    if let Some(opening) = opening {
+impl ValueDirection {
+    pub(crate) fn emit_part<S: FormatSink + ?Sized>(
+        self,
+        sink: &mut S,
+        mut value: FormattedValue<'_>,
+    ) {
+        value.direction = match self {
+            Self::Unspecified => value.direction,
+            Self::Auto => None,
+            Self::Ltr => Some(FormatDirection::LeftToRight),
+            Self::Rtl => Some(FormatDirection::RightToLeft),
+        };
+        self.emit(sink, |sink| sink.formatted_value(&value));
+    }
+
+    pub(crate) fn emit<S: FormatSink + ?Sized>(self, sink: &mut S, emit: impl FnOnce(&mut S)) {
+        let opening = match self {
+            Self::Unspecified => return emit(sink),
+            Self::Auto => "\u{2068}",
+            Self::Ltr => "\u{2066}",
+            Self::Rtl => "\u{2067}",
+        };
         sink.bidi_isolation(opening);
-    }
-    if sink.wants_structured_output() {
-        sink.formatted_value(&FormattedValue {
-            kind: FormattedValueKind::String,
-            value: Cow::Borrowed(value.text()),
-            locale,
-            id: None,
-            direction,
-            fields: &[],
-        });
-    } else {
-        sink.expression(value.text());
-    }
-    if opening.is_some() {
+        emit(sink);
         sink.bidi_isolation("\u{2069}");
     }
 }
 
-// Keep formatting and all of its sink events intact. In particular, an
-// isolated number must still use the host's locale and number formatting.
 fn with_isolation<S: FormatSink + ?Sized>(sink: &mut S, isolate: bool, emit: impl FnOnce(&mut S)) {
     if isolate {
-        sink.bidi_isolation("\u{2068}");
-    }
-    emit(sink);
-    if isolate {
-        sink.bidi_isolation("\u{2069}");
+        ValueDirection::Auto.emit(sink, emit);
+    } else {
+        emit(sink);
     }
 }
 
@@ -2686,9 +2676,8 @@ fn emit_output_value<H: Host, S: FormatSink + ?Sized>(
     id: Option<&str>,
     isolate: bool,
 ) {
-    // A resolved string with direction metadata already emits its own controls.
-    let isolate = isolate
-        && !matches!(value, Value::String(s) if s.direction != StringDirection::Unspecified);
+    // Explicit isolation is emitted along with the formatted value.
+    let isolate = isolate && value.direction() == ValueDirection::Unspecified;
     with_isolation(sink, isolate, |sink| {
         let mut forwarded = match id {
             Some(id) => SinkForward::identified(sink, id),

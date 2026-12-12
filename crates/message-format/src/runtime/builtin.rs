@@ -53,11 +53,11 @@ use crate::runtime::{
         CurrencyDisplay, CurrencySign, NumberFormatOptions, NumberGrouping, NumberNotation,
         NumberSelection, NumberSignDisplay, NumberStyle, NumberValue, ResolvedCurrencyOptions,
         ResolvedDateTimeOptions, ResolvedFormatted, ResolvedNumber, ResolvedSelect, ResolvedString,
-        StringDirection, Value,
+        Value, ValueDirection,
     },
     vm::{
         ExpressionWriter, FormatDirection, FormatField, FormatSink, FormattedValue,
-        FormattedValueKind, FunctionOptions, Host, emit_resolved_string, format_i64,
+        FormattedValueKind, FunctionOptions, Host, format_i64,
     },
 };
 
@@ -306,7 +306,7 @@ impl PresentationOutput for String {
     }
 }
 
-struct DirectOutput<'a>(&'a mut dyn FormatSink);
+struct DirectOutput<'a>(&'a mut dyn FormatSink, ValueDirection);
 
 struct IcuExpression<'a, W>(&'a W);
 
@@ -322,7 +322,9 @@ impl<W: Writeable> ExpressionWriter for IcuExpression<'_, W> {
 
 impl PresentationOutput for DirectOutput<'_> {
     fn write(&mut self, value: &impl Writeable) {
-        self.0.expression_write(&IcuExpression(value));
+        // Open the isolate only after ICU has successfully prepared the value.
+        self.1
+            .emit(self.0, |sink| sink.expression_write(&IcuExpression(value)));
     }
 }
 
@@ -466,6 +468,19 @@ impl BuiltinHostCatalogIndex {
 
 /// Built-in host implementation for a subset of MF2 default functions.
 ///
+/// # Direction and isolation
+///
+/// Use `u:dir=ltr`, `rtl` or `auto` to isolate the output of a string, number,
+/// percent, currency, date or time expression. For example,
+/// `{$price :currency currency=USD u:dir=ltr}` keeps the formatted amount
+/// together in right-to-left text. A later annotation inherits the direction
+/// unless it overrides it. An invalid direction reports
+/// [`MessageFunctionError::BadOption`] and leaves the inherited direction intact.
+///
+/// [`Host::format_default`] includes the controls in its returned string.
+/// Structured sinks receive them through [`FormatSink::bidi_isolation`],
+/// separately from the value and its fields. Selection uses the original data.
+///
 /// # Currency amounts
 ///
 /// Supply a currency code when annotating a number, for example
@@ -530,14 +545,43 @@ impl BuiltinHost {
         })
     }
 
-    fn write_integer(&mut self, value: i64, sink: &mut dyn FormatSink) -> Result<(), FormatError> {
+    fn default_text<'a>(&mut self, catalog: &Catalog, value: &'a Value) -> Option<Cow<'a, str>> {
+        match value {
+            Value::String(value) => Some(Cow::Borrowed(value.text())),
+            Value::Formatted(value) => Some(Cow::Borrowed(value.text())),
+            Value::Int(_) | Value::Float(_) => {
+                let number = ResolvedNumber::new(
+                    parse_number_value(value, catalog).ok()?,
+                    NumberFormatOptions::DEFAULT,
+                    NumberSelection::None,
+                    false,
+                );
+                render_resolved_number(&self.locale, &mut self.icu_formatters, &number)
+                    .ok()
+                    .map(Cow::Owned)
+            }
+            Value::Number(number) => {
+                render_resolved_number(&self.locale, &mut self.icu_formatters, number)
+                    .ok()
+                    .map(Cow::Owned)
+            }
+            _ => None,
+        }
+    }
+
+    fn write_integer(
+        &mut self,
+        value: i64,
+        sink: &mut dyn FormatSink,
+        direction: ValueDirection,
+    ) -> Result<(), FormatError> {
         let formatter = cached_decimal_formatter(
             &self.locale,
             &mut self.icu_formatters,
             NumberGrouping::Auto,
             None,
         )?;
-        DirectOutput(sink).write(&formatter.format(&Decimal::from(value)));
+        DirectOutput(sink, direction).write(&formatter.format(&Decimal::from(value)));
         Ok(())
     }
 
@@ -558,14 +602,11 @@ impl BuiltinHost {
         if matches!(raw_arg, Value::FunctionFallback(_)) {
             return Err(bad_operand());
         }
-        let options = EffectiveOptions::new(entry, opts, catalog, index, on_error);
-        options.validate_keys()?;
-        validate_builtin_option_values(entry.func, &options)?;
+        let (options, direction) =
+            EffectiveOptions::resolve(entry, opts, catalog, index, raw_arg, on_error)?;
 
-        match entry.func {
-            BuiltinFn::String => Ok(Value::String(format_string(
-                catalog, raw_arg, &options, on_error,
-            ))),
+        let mut result = match entry.func {
+            BuiltinFn::String => Ok(Value::String(format_string(catalog, raw_arg, direction))),
             BuiltinFn::Number | BuiltinFn::Integer => {
                 let integer_only = entry.func == BuiltinFn::Integer;
                 if opts.iter().any(|(key_id, _)| {
@@ -658,7 +699,13 @@ impl BuiltinHost {
                 )?;
                 Ok(resolved_datetime(raw_arg, formatted, presentation))
             }
+        }?;
+        match &mut result {
+            Value::Number(number) => number.direction = direction,
+            Value::Formatted(value) => value.direction = direction,
+            _ => {}
         }
+        Ok(result)
     }
 }
 
@@ -775,7 +822,7 @@ impl Host for BuiltinHost {
             && entry.options.is_empty()
             && let Some(Value::Int(amount)) = args.first()
         {
-            self.write_integer(*amount, sink)
+            self.write_integer(*amount, sink, ValueDirection::Unspecified)
                 .map_err(into_host_call_error)?;
             return Ok(None);
         }
@@ -796,7 +843,7 @@ impl Host for BuiltinHost {
                 PercentDisplay::Standard,
             )
             .map_err(into_host_call_error)?;
-            DirectOutput(sink).write(&formatter.format(&decimal));
+            DirectOutput(sink, ValueDirection::Unspecified).write(&formatter.format(&decimal));
             return Ok(None);
         }
         if !matches!(
@@ -813,9 +860,10 @@ impl Host for BuiltinHost {
         if matches!(raw_arg, Value::FunctionFallback(_)) {
             return Err(into_host_call_error(bad_operand()));
         }
-        let options = EffectiveOptions::new(entry, opts, catalog, index, on_error);
-        options.validate_keys().map_err(into_host_call_error)?;
-        validate_builtin_option_values(entry.func, &options).map_err(into_host_call_error)?;
+        let (options, direction) =
+            EffectiveOptions::resolve(entry, opts, catalog, index, raw_arg, on_error)
+                .map_err(into_host_call_error)?;
+        let mut output = DirectOutput(sink, direction);
         match entry.func {
             BuiltinFn::Currency => {
                 render_currency(
@@ -824,7 +872,7 @@ impl Host for BuiltinHost {
                     &self.locale,
                     &mut self.icu_formatters.currency,
                     &options,
-                    &mut DirectOutput(sink),
+                    &mut output,
                 )
                 .map_err(into_host_call_error)?;
             }
@@ -835,7 +883,7 @@ impl Host for BuiltinHost {
                     &options,
                     &self.locale,
                     &mut self.icu_formatters,
-                    &mut DirectOutput(sink),
+                    &mut output,
                 )
                 .map_err(into_host_call_error)?;
             }
@@ -846,7 +894,7 @@ impl Host for BuiltinHost {
                     &options,
                     &self.locale,
                     &mut self.icu_formatters.time,
-                    &mut DirectOutput(sink),
+                    &mut output,
                 )
                 .map_err(into_host_call_error)?;
             }
@@ -857,7 +905,7 @@ impl Host for BuiltinHost {
                     &options,
                     &self.locale,
                     &mut self.icu_formatters.datetime,
-                    &mut DirectOutput(sink),
+                    &mut output,
                 )
                 .map_err(into_host_call_error)?;
             }
@@ -917,9 +965,9 @@ impl Host for BuiltinHost {
             let Some(raw_arg) = args.first() else {
                 return Err(into_host_call_error(bad_operand()));
             };
-            let options = EffectiveOptions::new(entry, opts, catalog, index, on_error);
-            options.validate_keys().map_err(into_host_call_error)?;
-            validate_builtin_option_values(entry.func, &options).map_err(into_host_call_error)?;
+            let (options, _) =
+                EffectiveOptions::resolve(entry, opts, catalog, index, raw_arg, on_error)
+                    .map_err(into_host_call_error)?;
             let (_, number) =
                 resolve_percent(raw_arg, catalog, &options).map_err(into_host_call_error)?;
             return project_resolved_number(self, index, &number).map_err(into_host_call_error);
@@ -1024,134 +1072,91 @@ impl Host for BuiltinHost {
         _index: &BuiltinHostCatalogIndex,
         value: &Value,
     ) -> Option<String> {
-        match value {
-            Value::Int(_) | Value::Float(_) => {
-                let number = ResolvedNumber::new(
-                    parse_number_value(value, catalog).ok()?,
-                    NumberFormatOptions::DEFAULT,
-                    NumberSelection::None,
-                    false,
-                );
-                render_resolved_number(&self.locale, &mut self.icu_formatters, &number).ok()
-            }
-            Value::Number(number) => {
-                render_resolved_number(&self.locale, &mut self.icu_formatters, number).ok()
-            }
-            Value::Formatted(value) => Some(value.text().to_string()),
-            Value::String(value) => {
-                let controls = if value.direction == StringDirection::Unspecified {
-                    0
-                } else {
-                    "\u{2068}\u{2069}".len()
-                };
-                let mut text = String::with_capacity(value.text().len() + controls);
-                emit_resolved_string(&mut text, value, None);
-                Some(text)
-            }
-            _ => None,
+        let text = self.default_text(catalog, value)?;
+        let direction = value.direction();
+        if direction == ValueDirection::Unspecified {
+            return Some(text.into_owned());
         }
+        let mut output = String::with_capacity(text.len() + "\u{2068}\u{2069}".len());
+        direction.emit(&mut output, |out| out.push_str(&text));
+        Some(output)
     }
 
     fn format_default_to(
         &mut self,
         catalog: &Catalog,
-        index: &BuiltinHostCatalogIndex,
+        _index: &BuiltinHostCatalogIndex,
         value: &Value,
         sink: &mut dyn FormatSink,
     ) -> bool {
-        let structured = sink.wants_structured_output();
-        if let Value::String(value) = value {
-            if !structured && value.direction == StringDirection::Unspecified {
-                sink.expression(value.text());
-                return true;
-            }
-            let locale = structured.then(|| self.locale.write_to_string());
-            emit_resolved_string(sink, value, locale);
-            return true;
-        }
-        if structured {
-            if let Value::Formatted(value) = value {
-                let fields = if let Some(options) = value.datetime {
-                    format_resolved_datetime_parts(
+        if sink.wants_structured_output() {
+            let mut emit = |kind, text: &str, fields: &[FormatField<'_>], direction| {
+                value.direction().emit_part(
+                    sink,
+                    FormattedValue {
+                        kind,
+                        value: Cow::Borrowed(text),
+                        locale: Some(self.locale.write_to_string()),
+                        id: None,
+                        direction,
+                        fields,
+                    },
+                );
+            };
+            match value {
+                Value::String(text) => {
+                    emit(FormattedValueKind::String, text.text(), &[], None);
+                    return true;
+                }
+                Value::Formatted(value) => {
+                    let Ok(fields) = format_resolved_parts(
                         &self.locale,
                         &mut self.icu_formatters,
                         catalog,
                         value,
-                        options,
-                    )
-                } else if let Some(options) = value.currency.as_ref() {
-                    format_resolved_currency_parts(
-                        &self.locale,
-                        &mut self.icu_formatters.currency,
-                        catalog,
-                        value,
-                        options,
-                    )
-                } else if value.selection.is_some()
-                    && let Value::Number(source) = &value.source
-                {
-                    let mut presentation = source.clone();
-                    presentation.format.style = NumberStyle::Percent;
-                    render_resolved_number_inner(
+                    ) else {
+                        return false;
+                    };
+                    emit(value.kind, value.text(), &fields, self.direction);
+                    return true;
+                }
+                Value::Number(number) => {
+                    let Ok(rendered) = render_resolved_number_inner(
                         &self.locale,
                         &mut self.icu_formatters,
-                        &presentation,
+                        number,
                         true,
-                    )
-                    .map(|rendered| rendered.fields)
-                } else {
-                    Ok(Vec::new())
-                };
-                let Ok(fields) = fields else {
-                    return false;
-                };
-                sink.formatted_value(&FormattedValue {
-                    kind: value.kind,
-                    value: Cow::Borrowed(value.text()),
-                    locale: Some(self.locale.write_to_string()),
-                    id: None,
-                    direction: self.direction,
-                    fields: &fields,
-                });
-                return true;
+                    ) else {
+                        return false;
+                    };
+                    emit(
+                        FormattedValueKind::Number,
+                        &rendered.text,
+                        &rendered.fields,
+                        self.direction,
+                    );
+                    return true;
+                }
+                _ => {}
             }
-            if let Value::Number(number) = value {
-                let Ok(rendered) = render_resolved_number_inner(
-                    &self.locale,
-                    &mut self.icu_formatters,
-                    number,
-                    true,
-                ) else {
-                    return false;
-                };
-                sink.formatted_value(&FormattedValue {
-                    kind: FormattedValueKind::Number,
-                    value: Cow::Borrowed(rendered.text.as_str()),
-                    locale: Some(self.locale.write_to_string()),
-                    id: None,
-                    direction: self.direction,
-                    fields: &rendered.fields,
-                });
-                return true;
-            }
-        }
-        if let Value::Formatted(value) = value {
-            sink.expression(value.text());
-            return true;
         }
         if let Value::Int(value) = value {
-            return self.write_integer(*value, sink).is_ok();
+            return self
+                .write_integer(*value, sink, ValueDirection::Unspecified)
+                .is_ok();
         }
         if let Value::Number(number) = value
             && number.format == NumberFormatOptions::DEFAULT
             && let NumberValue::Integer(value) = number.value
         {
-            return self.write_integer(value, sink).is_ok();
+            return self.write_integer(value, sink, number.direction).is_ok();
         }
-        let Some(formatted) = self.format_default(catalog, index, value) else {
+        let Some(formatted) = self.default_text(catalog, value) else {
             return false;
         };
-        sink.expression(&formatted);
+        value
+            .direction()
+            .emit(sink, |sink| sink.expression(&formatted));
         true
     }
 }
@@ -1211,26 +1216,7 @@ fn parse_static_select_mode(
     }
 }
 
-fn format_string(
-    catalog: &Catalog,
-    value: &Value,
-    options: &EffectiveOptions<'_>,
-    on_error: &mut dyn FnMut(MessageFunctionError),
-) -> ResolvedString {
-    let inherited = match value {
-        Value::String(text) => text.direction,
-        _ => StringDirection::Unspecified,
-    };
-    let direction = match options.get(BuiltinOptionKey::UDir).as_deref() {
-        None | Some("inherit") => inherited,
-        Some("ltr") => StringDirection::Ltr,
-        Some("rtl") => StringDirection::Rtl,
-        Some("auto") => StringDirection::Auto,
-        Some(_) => {
-            on_error(MessageFunctionError::BadOption);
-            inherited
-        }
-    };
+fn format_string(catalog: &Catalog, value: &Value, direction: ValueDirection) -> ResolvedString {
     if let Value::Int(value) = value {
         let text = format_i64(*value);
         return ResolvedString::from_integer(text.as_str(), *value, direction);
@@ -1602,6 +1588,28 @@ fn parse_significant_digit_option_or_inherited(
         return Err(bad_option());
     }
     Ok(Some(value))
+}
+
+fn format_resolved_parts(
+    locale: &Locale,
+    cache: &mut IcuFormatterCache,
+    catalog: &Catalog,
+    value: &ResolvedFormatted,
+) -> Result<Vec<FormatField<'static>>, FormatError> {
+    if let Some(options) = value.datetime {
+        format_resolved_datetime_parts(locale, cache, catalog, value, options)
+    } else if let Some(options) = value.currency.as_ref() {
+        format_resolved_currency_parts(locale, &mut cache.currency, catalog, value, options)
+    } else if value.selection.is_some()
+        && let Value::Number(source) = &value.source
+    {
+        let mut presentation = source.clone();
+        presentation.format.style = NumberStyle::Percent;
+        render_resolved_number_inner(locale, cache, &presentation, true)
+            .map(|rendered| rendered.fields)
+    } else {
+        Ok(Vec::new())
+    }
 }
 
 fn render_resolved_number(
@@ -2157,15 +2165,6 @@ fn validate_builtin_option_values(
     func: BuiltinFn,
     options: &EffectiveOptions<'_>,
 ) -> Result<(), FormatError> {
-    // :string resolves the direction itself so a bad option can be ignored
-    // without discarding the operand's direction or text.
-    if func != BuiltinFn::String {
-        validate_enum_option(
-            options,
-            BuiltinOptionKey::UDir,
-            &["ltr", "rtl", "auto", "inherit"],
-        )?;
-    }
     match func {
         BuiltinFn::Number | BuiltinFn::Integer => {}
         BuiltinFn::Date => {
@@ -2928,7 +2927,6 @@ fn format_test_function(
 struct EffectiveOptions<'a> {
     values: [Option<&'a Value>; BUILTIN_OPTION_KEY_COUNT],
     runtime_options: FunctionOptions<'a>,
-    has_invalid_runtime_key: bool,
     catalog: &'a Catalog,
     option_keys_by_str_id: &'a BTreeMap<u32, BuiltinOptionKey>,
 }
@@ -2943,13 +2941,14 @@ impl<'a> EffectiveOptions<'a> {
             .any(|(id, candidate)| *candidate == key && self.runtime_options.was_dynamic(*id))
     }
 
-    fn new(
+    fn resolve(
         entry: &BuiltinEntry,
         runtime: FunctionOptions<'a>,
         catalog: &'a Catalog,
         index: &'a BuiltinHostCatalogIndex,
+        operand: &Value,
         on_error: &mut dyn FnMut(MessageFunctionError),
-    ) -> Self {
+    ) -> Result<(Self, ValueDirection), FormatError> {
         let base = &index.static_options[entry.options.clone()];
         let option_keys_by_str_id = &index.option_keys_by_str_id;
         // Overlay runtime values on the static ones. The last occurrence of
@@ -2958,11 +2957,9 @@ impl<'a> EffectiveOptions<'a> {
         for option in base {
             values[option.key as usize] = Some(&option.value);
         }
-        let mut has_invalid_runtime_key = false;
         for (key_id, value) in runtime.iter() {
             if catalog.pool_string_opt(key_id).is_none() {
-                has_invalid_runtime_key = true;
-                continue;
+                return Err(bad_option());
             }
             let Some(runtime_key) = option_keys_by_str_id.get(&key_id) else {
                 continue;
@@ -2980,20 +2977,24 @@ impl<'a> EffectiveOptions<'a> {
             }
             values[*runtime_key as usize] = Some(value);
         }
-        Self {
+        let options = Self {
             values,
             runtime_options: runtime,
-            has_invalid_runtime_key,
             catalog,
             option_keys_by_str_id,
-        }
-    }
-
-    fn validate_keys(&self) -> Result<(), FormatError> {
-        if self.has_invalid_runtime_key {
-            return Err(bad_option());
-        }
-        Ok(())
+        };
+        validate_builtin_option_values(entry.func, &options)?;
+        let direction = match options.get(BuiltinOptionKey::UDir).as_deref() {
+            None | Some("inherit") => operand.direction(),
+            Some("ltr") => ValueDirection::Ltr,
+            Some("rtl") => ValueDirection::Rtl,
+            Some("auto") => ValueDirection::Auto,
+            Some(_) => {
+                on_error(MessageFunctionError::BadOption);
+                operand.direction()
+            }
+        };
+        Ok((options, direction))
     }
 
     fn get(&self, key: BuiltinOptionKey) -> Option<Cow<'a, str>> {
@@ -4728,6 +4729,38 @@ mod tests {
             .call(0, &[Value::Float(4.2)], FunctionOptions::new(&[]))
             .expect("formatted");
         assert_number_rendered(&mut host, out, "4.20");
+    }
+
+    #[test]
+    fn direction_survives_reannotation_without_entering_the_payload() {
+        let mut host = builtin_host(&[
+            "number u:dir=rtl",
+            "number minimumFractionDigits=2 u:dir=inherit",
+            "currency currency=USD",
+            "currency u:dir=ltr",
+        ]);
+        let mut value = Value::Int(1234);
+        for (id, text, opening) in [
+            (0, "1,234", "\u{2067}"),
+            (1, "1,234.00", "\u{2067}"),
+            (2, "$1,234.00", "\u{2067}"),
+            (3, "$1,234.00", "\u{2066}"),
+        ] {
+            value = host.call(id, &[value], FunctionOptions::new(&[])).unwrap();
+            match &value {
+                Value::Number(number) => assert_eq!(number.text(), "1234"),
+                Value::Formatted(formatted) => assert_eq!(formatted.text(), text),
+                _ => panic!("expected a number or currency"),
+            }
+            let expected = format!("{opening}{text}\u{2069}");
+            assert_eq!(
+                host.host
+                    .format_default(host.catalog, &host.index, &value)
+                    .unwrap(),
+                expected
+            );
+            assert_eq!(host.structured(&value).value, expected);
+        }
     }
 
     #[test]

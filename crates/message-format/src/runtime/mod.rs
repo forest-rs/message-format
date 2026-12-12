@@ -184,10 +184,11 @@
 //! [`UnsupportedOperation::NumericMagnitude`] when checked storage limits
 //! are exceeded.
 //!
-//! `Value::String` carries a resolved string payload and direction metadata.
-//! Use `ResolvedString::text` for semantic text and
-//! [`Host::format_default`] when rendering so direction metadata is applied at
-//! output. Exhaustive `Value` matches must account for this resolved variant.
+//! Resolved strings, numbers and formatted values retain direction across
+//! annotations. Their `text` accessors exclude isolation controls added by
+//! `u:dir`. Render with [`Host::format_default`] to include those controls or
+//! [`Host::format_default_to`] to receive them as [`FormatSink::bidi_isolation`]
+//! events alongside the formatted value.
 //!
 //! Catalog loading now rejects local loads without prior initialization on
 //! every reachable path, and stores that skip a local slot. Exhaustive

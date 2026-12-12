@@ -519,6 +519,46 @@ mod tests {
     }
 
     #[test]
+    fn formatted_direction_preserves_fields_and_overrides_locale() {
+        for (expr, locale, dir, opening) in [
+            ("1234 :number", "en-US", "rtl", "\u{2067}"),
+            ("|2026-11-04| :date", "ar", "ltr", "\u{2066}"),
+            ("1234 :currency currency=USD", "en-US", "auto", "\u{2068}"),
+        ] {
+            let mut case = DifferentialCase {
+                id: "formatted-direction".into(),
+                src: format!("{{{expr} u:id=item}}"),
+                locale: locale.into(),
+                bidi_isolation: "default".into(),
+                params: BTreeMap::from([("dir".into(), serde_json::json!(dir))]),
+            };
+            let plain = observe(&case);
+            assert!(plain.errors.is_empty());
+            let mut expected = plain.parts[0].clone();
+            assert!(expected["parts"].is_array());
+            if dir == "auto" {
+                expected.as_object_mut().unwrap().remove("dir");
+            } else {
+                expected["dir"] = dir.into();
+            }
+            case.src = format!("{{{expr} u:id=item u:dir=$dir}}");
+            let result = observe(&case);
+            assert!(result.errors.is_empty());
+            assert_eq!(
+                result.output.unwrap(),
+                format!("{opening}{}\u{2069}", plain.output.unwrap())
+            );
+            assert_eq!(result.parts.len(), 3);
+            assert_eq!(result.parts[1], expected);
+
+            case.params.insert("dir".into(), serde_json::json!("up"));
+            let invalid = observe(&case);
+            assert_eq!(invalid.errors, ["bad-option"]);
+            assert_eq!(invalid.parts, plain.parts);
+        }
+    }
+
+    #[test]
     fn isolation_surrounds_the_same_parts_and_diagnostics() {
         for src in [
             "Total {$x}",
