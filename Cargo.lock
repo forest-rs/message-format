@@ -1508,6 +1508,7 @@ dependencies = [
  "fixed_decimal",
  "icu_locale_core",
  "message-format",
+ "message-format-resource-json",
 ]
 
 [[package]]

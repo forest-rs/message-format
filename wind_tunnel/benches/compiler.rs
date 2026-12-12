@@ -10,6 +10,7 @@ use core::hint::black_box;
 
 use criterion::{BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
 use message_format::compiler::compile_str;
+use message_format_resource_json::{JsonProfile, parse_json_resource};
 
 mod catalog_fixture;
 use catalog_fixture::{CASES, CatalogFixture};
@@ -99,5 +100,43 @@ fn bench_message_compile(c: &mut Criterion) {
     );
 }
 
-criterion_group!(benches, bench_catalog_compile, bench_message_compile);
+// Measure container parsing separately from MF2 compilation. Numeric suffixes
+// make source order differ from lexicographic key order in the larger files.
+fn bench_json_resource(c: &mut Criterion) {
+    let mut group = c.benchmark_group("parse/json");
+    for count in [8_u64, 1_000, 5_000] {
+        group.throughput(Throughput::Elements(count));
+        for (name, profile, value) in [
+            ("flat", JsonProfile::Flat, r#""Bienvenue {$name}""#),
+            (
+                "chrome",
+                JsonProfile::Chrome,
+                r#"{"message":"Bienvenue {$name}"}"#,
+            ),
+        ] {
+            let mut source = String::from("{");
+            for index in 0..count {
+                if index != 0 {
+                    source.push_str(",\n");
+                }
+                source.push_str(&format!(r#""key{index}":{value}"#));
+            }
+            source.push('}');
+            group.bench_function(BenchmarkId::new(name, count), |b| {
+                b.iter(|| {
+                    parse_json_resource("messages.json", black_box(&source), profile)
+                        .expect("valid messages")
+                });
+            });
+        }
+    }
+    group.finish();
+}
+
+criterion_group!(
+    benches,
+    bench_catalog_compile,
+    bench_message_compile,
+    bench_json_resource
+);
 criterion_main!(benches);
