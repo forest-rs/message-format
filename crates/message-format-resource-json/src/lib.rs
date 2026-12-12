@@ -257,9 +257,14 @@ impl ResourceJsonError {
     fn from_json(source: &str, error: impl fmt::Display + ErrorExt) -> Self {
         Self::InvalidJson {
             detail: error.to_string(),
-            span: error
-                .offset_within(source)
-                .map(|offset| span_to_resource_span(source, offset, offset)),
+            span: error.offset_within(source).map(|mut offset| {
+                // A truncated string can point at the last byte of a multibyte
+                // character. Anchor the diagnostic at the start of that character.
+                while !source.is_char_boundary(offset) {
+                    offset -= 1;
+                }
+                span_to_resource_span(source, offset, offset)
+            }),
         }
     }
 
@@ -462,6 +467,16 @@ mod tests {
             }
             other => panic!("unexpected error: {other:?}"),
         }
+    }
+
+    #[test]
+    fn truncated_json_points_to_the_last_character() {
+        let source = "{\r\n  \"id\": \"é🙂";
+        let error = parse_flat_json_resource("app.json", source).expect_err("unterminated string");
+        let span = error.span().expect("parser location");
+        assert_eq!(&source[span.byte_start..], "🙂");
+        assert_eq!(span.byte_end, span.byte_start);
+        assert_eq!((span.line, span.column), (Some(2), Some(11)));
     }
 
     #[test]
