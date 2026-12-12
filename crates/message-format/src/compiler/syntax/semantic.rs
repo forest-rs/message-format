@@ -93,7 +93,7 @@ pub(crate) struct MatchSelectorPrelude {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct MatchVariantPrelude<'a> {
     pub(crate) keys: Vec<MatchVariantKeyPrelude>,
-    pub(crate) pattern: crate::compiler::syntax::ast::PatternNode<'a>,
+    pub(crate) pattern: &'a crate::compiler::syntax::ast::PatternNode<'a>,
 }
 
 /// Parsed `.match` variant key payload.
@@ -447,20 +447,10 @@ pub(crate) fn canonicalize_declaration_prelude<'a>(
     Ok(CanonicalDeclarationPrelude { inputs, locals })
 }
 
-/// Parse `.match` declaration prelude payload from source, if present.
-#[cfg(test)]
-pub(crate) fn parse_match_declaration_prelude(
-    source: &str,
-    ctx: SourceContext,
-) -> Result<Option<MatchDeclarationPrelude<'_>>, CompileError> {
-    let doc = parse_document(source);
-    parse_match_declaration_prelude_from_document(source, &doc, ctx)
-}
-
 /// Parse `.match` declaration prelude payload from an existing syntax document, if present.
 pub(crate) fn parse_match_declaration_prelude_from_document<'a>(
-    source: &'a str,
-    doc: &crate::compiler::syntax::ast::SyntaxDocument<'a>,
+    source: &str,
+    doc: &'a crate::compiler::syntax::ast::SyntaxDocument<'a>,
     ctx: SourceContext,
 ) -> Result<Option<MatchDeclarationPrelude<'a>>, CompileError> {
     let Some(declaration) = doc
@@ -566,7 +556,7 @@ pub(crate) fn parse_match_declaration_prelude_from_document<'a>(
                 .collect::<Result<Vec<_>, CompileError>>()?;
             Ok(MatchVariantPrelude {
                 keys,
-                pattern: variant.pattern.clone(),
+                pattern: &variant.pattern,
             })
         })
         .collect::<Result<Vec<_>, CompileError>>()?;
@@ -980,8 +970,8 @@ mod tests {
     use alloc::{vec, vec::Vec};
 
     use super::{
-        first_duplicate_by, parse_declaration_prelude, parse_function_spec_node,
-        parse_match_declaration_prelude, parse_prefixed_variable_token,
+        first_duplicate_by, parse_declaration_prelude, parse_document, parse_function_spec_node,
+        parse_match_declaration_prelude_from_document, parse_prefixed_variable_token,
     };
     use crate::compiler::syntax::ast::ExpressionPayloadNode;
     use crate::compiler::syntax::span::SourceContext;
@@ -1086,10 +1076,16 @@ mod tests {
         }
     }
 
+    fn match_error(src: &str) -> crate::compiler::compile::CompileError {
+        parse_match_declaration_prelude_from_document(src, &parse_document(src), line_ctx(1))
+            .expect_err("must fail")
+    }
+
     #[test]
     fn parses_match_declaration_prelude() {
         let src = ".match $n one {{One}} * {{Other}}";
-        let payload = parse_match_declaration_prelude(src, line_ctx(1))
+        let doc = parse_document(src);
+        let payload = parse_match_declaration_prelude_from_document(src, &doc, line_ctx(1))
             .expect("parsed")
             .expect("present");
         assert_eq!(payload.selectors.len(), 1);
@@ -1103,7 +1099,8 @@ mod tests {
     #[test]
     fn match_prelude_decodes_variant_keys() {
         let src = ".match $n |a\\|b| {{Hit}} * {{Other}}";
-        let payload = parse_match_declaration_prelude(src, line_ctx(1))
+        let doc = parse_document(src);
+        let payload = parse_match_declaration_prelude_from_document(src, &doc, line_ctx(1))
             .expect("parsed")
             .expect("present");
         assert_eq!(payload.variants.len(), 2);
@@ -1114,7 +1111,7 @@ mod tests {
     #[test]
     fn malformed_match_head_reports_whitespace_diagnostic() {
         let src = ".match\u{16A0} $x * {{ok}}";
-        let err = parse_match_declaration_prelude(src, line_ctx(1)).expect_err("must fail");
+        let err = match_error(src);
         match err {
             crate::compiler::compile::CompileError::InvalidExpr {
                 line,
@@ -1134,7 +1131,7 @@ mod tests {
     #[test]
     fn dangling_match_key_reports_missing_pattern() {
         let src = ".match $n one {{One}} * {{Other}} .bogus";
-        let err = parse_match_declaration_prelude(src, line_ctx(1)).expect_err("must fail");
+        let err = match_error(src);
         match err {
             crate::compiler::compile::CompileError::InvalidExpr {
                 expected, found, ..
@@ -1149,7 +1146,7 @@ mod tests {
     #[test]
     fn unterminated_variant_pattern_reports_unclosed_diagnostic() {
         let src = ".match $n one {{unterminated";
-        let err = parse_match_declaration_prelude(src, line_ctx(1)).expect_err("must fail");
+        let err = match_error(src);
         match err {
             crate::compiler::compile::CompileError::InvalidExpr {
                 expected, found, ..
@@ -1169,7 +1166,7 @@ mod tests {
     #[test]
     fn match_missing_selector_reports_selector_diagnostic() {
         let src = ".match one {{One}} * {{Other}}";
-        let err = parse_match_declaration_prelude(src, line_ctx(1)).expect_err("must fail");
+        let err = match_error(src);
         match err {
             crate::compiler::compile::CompileError::InvalidExpr { expected, .. } => {
                 assert_eq!(expected, Some("at least one selector variable"));
@@ -1181,7 +1178,7 @@ mod tests {
     #[test]
     fn match_bidi_only_after_head_reports_missing_selector() {
         let src = ".match\u{200E}$x";
-        let err = parse_match_declaration_prelude(src, line_ctx(1)).expect_err("must fail");
+        let err = match_error(src);
         match err {
             crate::compiler::compile::CompileError::InvalidExpr { expected, .. } => {
                 assert_eq!(expected, Some("at least one selector variable"));
@@ -1193,7 +1190,7 @@ mod tests {
     #[test]
     fn match_missing_whitespace_after_selector() {
         let src = ".match $n";
-        let err = parse_match_declaration_prelude(src, line_ctx(1)).expect_err("must fail");
+        let err = match_error(src);
         match err {
             crate::compiler::compile::CompileError::InvalidExpr { expected, .. } => {
                 assert_eq!(expected, Some("whitespace before variant key"));
@@ -1205,7 +1202,7 @@ mod tests {
     #[test]
     fn match_with_no_variants_reports_variant_diagnostic() {
         let src = ".match $n \n";
-        let err = parse_match_declaration_prelude(src, line_ctx(1)).expect_err("must fail");
+        let err = match_error(src);
         match err {
             crate::compiler::compile::CompileError::InvalidExpr { expected, .. } => {
                 assert_eq!(expected, Some("at least one variant"));
@@ -1217,7 +1214,7 @@ mod tests {
     #[test]
     fn match_malformed_key_reports_key_diagnostic_consuming() {
         let src = ".match $n |unterminated";
-        let err = parse_match_declaration_prelude(src, line_ctx(1)).expect_err("must fail");
+        let err = match_error(src);
         match err {
             crate::compiler::compile::CompileError::InvalidVariantKey {
                 expected, found, ..
@@ -1237,7 +1234,7 @@ mod tests {
     #[test]
     fn match_malformed_key_reports_key_diagnostic_non_consuming() {
         let src = ".match $n {";
-        let err = parse_match_declaration_prelude(src, line_ctx(1)).expect_err("must fail");
+        let err = match_error(src);
         match err {
             crate::compiler::compile::CompileError::InvalidVariantKey {
                 expected, found, ..
@@ -1267,7 +1264,7 @@ mod tests {
     #[test]
     fn rejects_duplicate_normalized_variant_keys() {
         let src = ".match $x $y Ḍ̇ * {{one}} Ḍ̇ * {{two}} * * {{other}}";
-        let err = parse_match_declaration_prelude(src, line_ctx(1)).expect_err("must fail");
+        let err = match_error(src);
         assert!(matches!(
             err,
             crate::compiler::compile::CompileError::DuplicateVariant { .. }

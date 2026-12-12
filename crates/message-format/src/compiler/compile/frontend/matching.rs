@@ -19,7 +19,7 @@ pub(super) struct MatchKey {
 #[derive(Clone)]
 pub(super) struct MatchArm<'a> {
     pub(super) keys: Vec<MatchKey>,
-    pub(super) pattern: crate::compiler::syntax::ast::PatternNode<'a>,
+    pub(super) pattern: &'a crate::compiler::syntax::ast::PatternNode<'a>,
 }
 
 #[derive(Clone)]

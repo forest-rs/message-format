@@ -233,7 +233,7 @@ fn lower_match_arm_patterns(
         };
         let parts = lower_pattern_node_to_parts(
             source,
-            &arm.pattern,
+            arm.pattern,
             arm_ctx,
             options,
             function_origin,
