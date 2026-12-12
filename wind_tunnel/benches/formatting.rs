@@ -1589,6 +1589,45 @@ fn bench_runtime_compiled_declarations(c: &mut Criterion) {
         });
     });
 
+    for (label, option) in [
+        ("no_id", ""),
+        ("static_id", " u:id=title"),
+        ("dynamic_id", " u:id=$key"),
+    ] {
+        let source = ".local $s = {hello :stringOPTION} .local $t = {$s :string u:dir=inherit} {{{$s}{$t}{$t}}}"
+            .replace("OPTION", option);
+        let catalog = compile_catalog(&source);
+        let args = catalog
+            .string_id("key")
+            .map(|key| (key, Value::from("title")))
+            .into_iter()
+            .collect::<Vec<_>>();
+        let host = BuiltinHost::new(&locale("en-US")).expect("host");
+        let mut formatter = Formatter::new(&catalog, host).expect("formatter");
+        let message = formatter.resolve("main").expect("message");
+        let mut sink = CountingSink {
+            structured: true,
+            ..CountingSink::default()
+        };
+        formatter
+            .format_to(message, &args, &mut sink, None)
+            .expect("format");
+        assert_eq!(
+            sink.bytes,
+            if option.is_empty() { 15 } else { 30 },
+            "three strings and their inherited IDs"
+        );
+        group.bench_function(format!("structured_string_{label}"), |b| {
+            b.iter(|| {
+                sink.reset();
+                formatter
+                    .format_to(message, black_box(&args), &mut sink, None)
+                    .expect("format");
+                black_box((sink.events, sink.bytes));
+            });
+        });
+    }
+
     let identified_catalog =
         compile_catalog(".local $n = {21 :number u:id=item} {{a={$n} b={$n} c={$n}}}");
     let identified_host = BuiltinHost::new(&locale("en-US")).expect("host");
