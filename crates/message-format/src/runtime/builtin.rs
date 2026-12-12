@@ -50,9 +50,9 @@ use crate::runtime::{
         UnsupportedOperation,
     },
     value::{
-        CurrencyDisplay, CurrencyLayout, CurrencySign, NumberFormatOptions, NumberGrouping,
-        NumberLayout, NumberNotation, NumberSelection, NumberSignDisplay, NumberStyle, NumberValue,
-        ResolvedCurrencyOptions, ResolvedDateTimeOptions, ResolvedFormatted, ResolvedNumber,
+        CurrencyDisplay, CurrencyLayout, CurrencySign, DateTimePart, NumberFormatOptions,
+        NumberGrouping, NumberLayout, NumberNotation, NumberSelection, NumberSignDisplay,
+        NumberStyle, NumberValue, ResolvedCurrencyOptions, ResolvedFormatted, ResolvedNumber,
         ResolvedPresentation, ResolvedSelect, ResolvedString, Value, ValueDirection,
     },
     vm::{
@@ -564,6 +564,11 @@ impl BuiltinHostCatalogIndex {
 ///
 /// # Date and time operands
 ///
+/// A structured sink receives fields from the original rendering, including
+/// localized punctuation and fractional seconds. Repeating a stored value
+/// reuses that presentation. A new annotation such as `{$date :time}` uses
+/// the original operand, even when the stored text shows only the date.
+///
 /// `:date`, `:time` and `:datetime` accept `YYYY-MM-DD` or a date followed by
 /// `T` and `HH:MM`, with optional seconds and a fractional second. Examples
 /// include `2024-05-01` and `2024-05-01T14:30:45.123+07:00`. Date-only
@@ -738,45 +743,18 @@ impl BuiltinHost {
             BuiltinFn::TestFormat => Ok(Value::ResolvedSelect(Box::new(ResolvedSelect::new(
                 format_test_select(raw_arg, catalog, &options, false)?,
             )))),
-            BuiltinFn::Date => {
-                let mut formatted = String::new();
-                let presentation = render_date(
+            BuiltinFn::Date | BuiltinFn::Time | BuiltinFn::DateTime => {
+                let mut output = DateTimeOutput::new(entry.func, opts.needs_fields());
+                render_temporal(
+                    entry.func,
                     raw_arg,
                     catalog,
                     &options,
                     locale,
                     icu_formatters,
-                    &mut formatted,
+                    &mut output,
                 )?;
-                Ok(resolved_datetime(raw_arg, formatted, presentation))
-            }
-            BuiltinFn::Time => {
-                let mut formatted = String::new();
-                let precision = render_time(
-                    raw_arg,
-                    catalog,
-                    &options,
-                    locale,
-                    &mut icu_formatters.time,
-                    &mut formatted,
-                )?;
-                Ok(resolved_datetime(
-                    raw_arg,
-                    formatted,
-                    ResolvedDateTimeOptions::Time(precision.icu()),
-                ))
-            }
-            BuiltinFn::DateTime => {
-                let mut formatted = String::new();
-                let presentation = render_datetime(
-                    raw_arg,
-                    catalog,
-                    &options,
-                    locale,
-                    &mut icu_formatters.datetime,
-                    &mut formatted,
-                )?;
-                Ok(resolved_datetime(raw_arg, formatted, presentation))
+                Ok(resolved_datetime(raw_arg, output))
             }
         }?;
         match &mut result {
@@ -966,35 +944,14 @@ impl Host for BuiltinHost {
                 )
                 .map_err(into_host_call_error)?;
             }
-            BuiltinFn::Date => {
-                render_date(
+            BuiltinFn::Date | BuiltinFn::Time | BuiltinFn::DateTime => {
+                render_temporal(
+                    entry.func,
                     raw_arg,
                     catalog,
                     &options,
                     &self.locale,
                     &mut self.icu_formatters,
-                    &mut output,
-                )
-                .map_err(into_host_call_error)?;
-            }
-            BuiltinFn::Time => {
-                render_time(
-                    raw_arg,
-                    catalog,
-                    &options,
-                    &self.locale,
-                    &mut self.icu_formatters.time,
-                    &mut output,
-                )
-                .map_err(into_host_call_error)?;
-            }
-            BuiltinFn::DateTime => {
-                render_datetime(
-                    raw_arg,
-                    catalog,
-                    &options,
-                    &self.locale,
-                    &mut self.icu_formatters.datetime,
                     &mut output,
                 )
                 .map_err(into_host_call_error)?;
@@ -1201,17 +1158,10 @@ impl Host for BuiltinHost {
                     return true;
                 }
                 Value::Formatted(value) => {
-                    let output = |fields: &[FormatField<'_>]| {
+                    emit_resolved_parts(value, |fields| {
                         emit(value.kind(), value.text(), fields, self.direction);
-                    };
-                    return emit_resolved_parts(
-                        &self.locale,
-                        &mut self.icu_formatters,
-                        catalog,
-                        value,
-                        output,
-                    )
-                    .is_ok();
+                    });
+                    return true;
                 }
                 Value::Number(number) => {
                     return emit_resolved_number(
@@ -1347,15 +1297,15 @@ fn value_text<'a>(catalog: &'a Catalog, value: &'a Value) -> Option<&'a str> {
     }
 }
 
-fn resolved_datetime(value: &Value, formatted: String, options: ResolvedDateTimeOptions) -> Value {
+fn resolved_datetime(value: &Value, output: DateTimeOutput) -> Value {
     let source = match value {
         Value::Formatted(value) => value.source.clone(),
         value => value.clone(),
     };
     Value::Formatted(Box::new(ResolvedFormatted::from_parts(
         source,
-        formatted,
-        ResolvedPresentation::DateTime(options),
+        output.text,
+        ResolvedPresentation::DateTime(output.parts),
     )))
 }
 
@@ -1698,18 +1648,21 @@ fn parse_significant_digit_option_or_inherited(
     Ok(Some(value))
 }
 
-fn emit_resolved_parts(
-    locale: &Locale,
-    cache: &mut IcuFormatterCache,
-    catalog: &Catalog,
-    value: &ResolvedFormatted,
-    emit: impl FnOnce(&[FormatField<'_>]),
-) -> Result<(), FormatError> {
+fn emit_resolved_parts(value: &ResolvedFormatted, emit: impl FnOnce(&[FormatField<'_>])) {
     match &value.presentation {
-        ResolvedPresentation::DateTime(options) => {
-            emit(&format_resolved_datetime_parts(
-                locale, cache, catalog, value, *options,
-            )?);
+        ResolvedPresentation::DateTime(parts) => {
+            let mut fields = BorrowedFields::new();
+            let mut start = 0;
+            for part in parts {
+                fields.push(
+                    FormatFieldKind::LITERAL,
+                    &value.text()[start..part.range.start],
+                );
+                fields.push(part.kind, &value.text()[part.range.clone()]);
+                start = part.range.end;
+            }
+            fields.push(FormatFieldKind::LITERAL, &value.text()[start..]);
+            emit(fields.as_slice());
         }
         ResolvedPresentation::Currency { options, layout } => {
             emit(currency_parts(value.text(), options.display, layout).as_slice());
@@ -1718,7 +1671,6 @@ fn emit_resolved_parts(
             emit_number_parts(value.text(), *layout, emit);
         }
     }
-    Ok(())
 }
 
 fn render_resolved_number(
@@ -3550,25 +3502,6 @@ enum TimePrecisionBucket {
     Second,
 }
 
-impl TimePrecisionBucket {
-    fn icu(self) -> TimePrecision {
-        match self {
-            Self::Hour => TimePrecision::Hour,
-            Self::Minute => TimePrecision::Minute,
-            Self::Second => TimePrecision::Second,
-        }
-    }
-
-    fn from_icu(precision: TimePrecision) -> Result<Self, FormatError> {
-        match precision {
-            TimePrecision::Hour => Ok(Self::Hour),
-            TimePrecision::Minute => Ok(Self::Minute),
-            TimePrecision::Second => Ok(Self::Second),
-            _ => Err(implementation_failure(ImplementationFailure::Host)),
-        }
-    }
-}
-
 /// Resolve the current precision option, accepting the former style aliases.
 fn resolve_time_precision(options: &EffectiveOptions<'_>, datetime: bool) -> TimePrecisionBucket {
     let current_key = if datetime {
@@ -3635,39 +3568,127 @@ impl DateTimeFormatterCache {
     }
 }
 
-#[inline]
-fn render_date(
+struct DateTimeOutput {
+    text: String,
+    parts: Vec<DateTimePart>,
+    field_capacity: Option<usize>,
+}
+
+impl DateTimeOutput {
+    fn new(function: BuiltinFn, structured: bool) -> Self {
+        // Reserve for a typical year, month and day or hour and minute.
+        // Wait until ICU writes so invalid operands allocate no field storage.
+        let field_capacity = structured.then_some(match function {
+            BuiltinFn::Date => 3,
+            BuiltinFn::Time => 2,
+            _ => 6,
+        });
+        Self {
+            text: String::new(),
+            parts: Vec::new(),
+            field_capacity,
+        }
+    }
+}
+
+impl PresentationOutput for DateTimeOutput {
+    fn write(&mut self, value: &impl Writeable) {
+        if let Some(capacity) = self.field_capacity {
+            self.parts.reserve_exact(capacity);
+            value
+                .write_to_parts(&mut PartCollector::new(PartCategory::DateTime, self))
+                .expect("writing to String cannot fail");
+        } else {
+            self.text.write(value);
+        }
+    }
+}
+
+impl FieldWriter for &mut DateTimeOutput {
+    fn push_field(&mut self, kind: FormatFieldKind<'static>, value: &str) -> fmt::Result {
+        let start = self.text.len();
+        self.text.push_str(value);
+        if !value.is_empty() && kind != FormatFieldKind::LITERAL {
+            let end = self.text.len();
+            if let Some(last) = self.parts.last_mut()
+                && last.kind == kind
+                && last.range.end == start
+            {
+                last.range.end = end;
+            } else {
+                self.parts.push(DateTimePart {
+                    kind,
+                    range: start..end,
+                });
+            }
+        }
+        Ok(())
+    }
+}
+
+fn render_temporal(
+    function: BuiltinFn,
     value: &Value,
     catalog: &Catalog,
     options: &EffectiveOptions<'_>,
     locale: &Locale,
     cache: &mut IcuFormatterCache,
     output: &mut impl PresentationOutput,
-) -> Result<ResolvedDateTimeOptions, FormatError> {
+) -> Result<(), FormatError> {
+    if function == BuiltinFn::DateTime {
+        validate_datetime_style_field_exclusivity(options)?;
+    }
     let (datetime, offset) = parse_datetime_operand(value, catalog)?;
-    let length = resolve_date_style(options, false);
-    let fields = match options.get(BuiltinOptionKey::Fields).as_deref() {
-        None | Some("year-month-day") => {
-            let formatter = cached_date_formatter(locale, &mut cache.date, length)?;
-            output.write(&formatter.format(&datetime.date));
-            return Ok(ResolvedDateTimeOptions::Date(length));
+    let (field_set, hour_cycle) = match function {
+        BuiltinFn::Date => {
+            let length = resolve_date_style(options, false);
+            let fields = match options.get(BuiltinOptionKey::Fields).as_deref() {
+                None | Some("year-month-day") => {
+                    let formatter = cached_date_formatter(locale, &mut cache.date, length)?;
+                    output.write(&formatter.format(&datetime.date));
+                    return Ok(());
+                }
+                Some("weekday") => DateFieldSet::E(fieldsets::E::for_length(length)),
+                Some("day-weekday") => DateFieldSet::DE(fieldsets::DE::for_length(length)),
+                Some("month-day") => DateFieldSet::MD(fieldsets::MD::for_length(length)),
+                Some("month-day-weekday") => DateFieldSet::MDE(fieldsets::MDE::for_length(length)),
+                Some("year-month-day-weekday") => {
+                    DateFieldSet::YMDE(fieldsets::YMDE::for_length(length))
+                }
+                Some(_) => return Err(bad_option()),
+            };
+            (CompositeFieldSet::Date(fields), None)
         }
-        Some("weekday") => DateFieldSet::E(fieldsets::E::for_length(length)),
-        Some("day-weekday") => DateFieldSet::DE(fieldsets::DE::for_length(length)),
-        Some("month-day") => DateFieldSet::MD(fieldsets::MD::for_length(length)),
-        Some("month-day-weekday") => DateFieldSet::MDE(fieldsets::MDE::for_length(length)),
-        Some("year-month-day-weekday") => DateFieldSet::YMDE(fieldsets::YMDE::for_length(length)),
-        Some(_) => return Err(bad_option()),
+        BuiltinFn::Time => {
+            let precision = resolve_time_precision(options, false);
+            let formatter = cached_time_formatter(locale, &mut cache.time, precision)?;
+            output.write(&formatter.format(&datetime.time));
+            return Ok(());
+        }
+        BuiltinFn::DateTime if has_datetime_field_options(options) => {
+            resolve_datetime_field_set(options)?
+        }
+        BuiltinFn::DateTime => {
+            let style = resolve_date_style(options, true);
+            let precision = resolve_time_precision(options, true);
+            let formatter =
+                cached_datetime_formatter(locale, &mut cache.datetime, style, precision)?;
+            output.write(&formatter.format(&datetime));
+            return Ok(());
+        }
+        _ => unreachable!("date or time built-in"),
     };
-    render_datetime_fields(
-        datetime,
-        offset,
-        CompositeFieldSet::Date(fields),
-        None,
-        locale,
-        &mut cache.datetime,
-        output,
-    )
+    let formatter =
+        cached_datetime_fields_formatter(locale, &mut cache.datetime, field_set, hour_cycle)?;
+    let zone = TimeZone::UNKNOWN
+        .with_offset(Some(offset))
+        .at_date_time(datetime);
+    output.write(&formatter.format(&ZonedDateTime {
+        date: datetime.date,
+        time: datetime.time,
+        zone,
+    }));
+    Ok(())
 }
 
 fn cached_date_formatter<'a>(
@@ -3686,22 +3707,6 @@ fn cached_date_formatter<'a>(
     Ok(slot.as_ref().expect("date formatter initialized"))
 }
 
-#[inline]
-fn render_time(
-    value: &Value,
-    catalog: &Catalog,
-    options: &EffectiveOptions<'_>,
-    locale: &Locale,
-    cache: &mut TimeFormatterCache,
-    output: &mut impl PresentationOutput,
-) -> Result<TimePrecisionBucket, FormatError> {
-    let (datetime, _) = parse_datetime_operand(value, catalog)?;
-    let precision = resolve_time_precision(options, false);
-    let formatter = cached_time_formatter(locale, cache, precision)?;
-    output.write(&formatter.format(&datetime.time));
-    Ok(precision)
-}
-
 fn cached_time_formatter<'a>(
     locale: &Locale,
     cache: &'a mut TimeFormatterCache,
@@ -3717,59 +3722,6 @@ fn cached_time_formatter<'a>(
         );
     }
     Ok(slot.as_ref().expect("time formatter initialized"))
-}
-
-#[inline]
-fn render_datetime(
-    value: &Value,
-    catalog: &Catalog,
-    options: &EffectiveOptions<'_>,
-    locale: &Locale,
-    cache: &mut DateTimeFormatterCache,
-    output: &mut impl PresentationOutput,
-) -> Result<ResolvedDateTimeOptions, FormatError> {
-    validate_datetime_style_field_exclusivity(options)?;
-    let (datetime, offset) = parse_datetime_operand(value, catalog)?;
-    if has_datetime_field_options(options) {
-        let (field_set, hour_cycle) = resolve_datetime_field_set(options)?;
-        render_datetime_fields(
-            datetime, offset, field_set, hour_cycle, locale, cache, output,
-        )
-    } else {
-        let date_style = resolve_date_style(options, true);
-        let time_precision = resolve_time_precision(options, true);
-        let formatter = cached_datetime_formatter(locale, cache, date_style, time_precision)?;
-        output.write(&formatter.format(&datetime));
-        Ok(ResolvedDateTimeOptions::DateTime {
-            date: date_style,
-            time: time_precision.icu(),
-        })
-    }
-}
-
-fn render_datetime_fields(
-    datetime: DateTime<Iso>,
-    offset: UtcOffset,
-    field_set: CompositeFieldSet,
-    hour_cycle: Option<HourCycle>,
-    locale: &Locale,
-    cache: &mut DateTimeFormatterCache,
-    output: &mut impl PresentationOutput,
-) -> Result<ResolvedDateTimeOptions, FormatError> {
-    let formatter = cached_datetime_fields_formatter(locale, cache, field_set, hour_cycle)?;
-    let zone = TimeZone::UNKNOWN
-        .with_offset(Some(offset))
-        .at_date_time(datetime);
-    let datetime = ZonedDateTime {
-        date: datetime.date,
-        time: datetime.time,
-        zone,
-    };
-    output.write(&formatter.format(&datetime));
-    Ok(ResolvedDateTimeOptions::Fields {
-        field_set,
-        hour_cycle,
-    })
 }
 
 fn cached_datetime_formatter<'a>(
@@ -3820,64 +3772,6 @@ fn cached_datetime_fields_formatter<'a>(
         .as_ref()
         .expect("datetime field formatter initialized")
         .formatter)
-}
-
-fn format_resolved_datetime_parts(
-    locale: &Locale,
-    formatters: &mut IcuFormatterCache,
-    catalog: &Catalog,
-    value: &ResolvedFormatted,
-    options: ResolvedDateTimeOptions,
-) -> Result<Vec<FormatField<'static>>, FormatError> {
-    let (datetime, offset) = parse_datetime_operand(&value.source, catalog)?;
-    match options {
-        ResolvedDateTimeOptions::Date(style) => collect_icu_parts(
-            &cached_date_formatter(locale, &mut formatters.date, style)?.format(&datetime.date),
-            PartCategory::DateTime,
-        ),
-        ResolvedDateTimeOptions::Time(precision) => {
-            let precision = TimePrecisionBucket::from_icu(precision)?;
-            collect_icu_parts(
-                &cached_time_formatter(locale, &mut formatters.time, precision)?
-                    .format(&datetime.time),
-                PartCategory::DateTime,
-            )
-        }
-        ResolvedDateTimeOptions::DateTime {
-            date: style,
-            time: precision,
-        } => {
-            let precision = TimePrecisionBucket::from_icu(precision)?;
-            collect_icu_parts(
-                &cached_datetime_formatter(locale, &mut formatters.datetime, style, precision)?
-                    .format(&datetime),
-                PartCategory::DateTime,
-            )
-        }
-        ResolvedDateTimeOptions::Fields {
-            field_set,
-            hour_cycle,
-        } => {
-            let zone = TimeZone::UNKNOWN
-                .with_offset(Some(offset))
-                .at_date_time(datetime);
-            let datetime = ZonedDateTime {
-                date: datetime.date,
-                time: datetime.time,
-                zone,
-            };
-            collect_icu_parts(
-                &cached_datetime_fields_formatter(
-                    locale,
-                    &mut formatters.datetime,
-                    field_set,
-                    hour_cycle,
-                )?
-                .format(&datetime),
-                PartCategory::DateTime,
-            )
-        }
-    }
 }
 
 #[derive(Clone, Copy)]
@@ -4364,6 +4258,43 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "compile")]
+    #[test]
+    fn reused_dates_keep_their_fields_and_original_time() {
+        let catalog = Catalog::compile_str(
+            ".local $d = {|2026-11-04T12:34:56| :date} {{{$d} / {$d :time} / {$d}}}",
+        )
+        .unwrap();
+        let host = BuiltinHost::new(&"en".parse().unwrap()).unwrap();
+        let mut formatter = crate::runtime::Formatter::new(&catalog, host).unwrap();
+        let message = formatter.resolve("main").unwrap();
+        let mut plain = String::new();
+        formatter.format_to(message, &[], &mut plain, None).unwrap();
+        let mut sink = StructuredSink::default();
+        formatter.format_to(message, &[], &mut sink, None).unwrap();
+        assert_eq!(sink.value, plain);
+        let fields: Vec<_> = sink
+            .fields
+            .iter()
+            .filter(|(kind, _)| kind != "literal")
+            .map(|(kind, text)| (kind.as_str(), text.as_str()))
+            .collect();
+        assert_eq!(
+            fields,
+            [
+                ("month", "Nov"),
+                ("day", "4"),
+                ("year", "2026"),
+                ("hour", "12"),
+                ("minute", "34"),
+                ("dayPeriod", "PM"),
+                ("month", "Nov"),
+                ("day", "4"),
+                ("year", "2026"),
+            ]
+        );
+    }
+
     #[test]
     fn direct_datetime_functions_match_resolved_output() {
         for (function, input) in [
@@ -4416,39 +4347,30 @@ mod tests {
             panic!("expected currency")
         };
         assert_eq!(value.text(), "($1,000.00)");
-        host.host.icu_formatters.currency = None;
-        emit_resolved_parts(
-            &host.host.locale,
-            &mut host.host.icu_formatters,
-            host.catalog,
-            &value,
-            |fields| {
-                let parts: Vec<_> = fields
-                    .iter()
-                    .map(|field| {
-                        let Cow::Borrowed(text) = field.value else {
-                            panic!("currency field should borrow")
-                        };
-                        (field.kind, text)
-                    })
-                    .collect();
-                assert_eq!(
-                    parts,
-                    [
-                        (FormatFieldKind::LITERAL, "("),
-                        (FormatFieldKind::CURRENCY, "$"),
-                        (FormatFieldKind::INTEGER, "1"),
-                        (FormatFieldKind::GROUP, ","),
-                        (FormatFieldKind::INTEGER, "000"),
-                        (FormatFieldKind::DECIMAL, "."),
-                        (FormatFieldKind::FRACTION, "00"),
-                        (FormatFieldKind::LITERAL, ")"),
-                    ]
-                );
-            },
-        )
-        .unwrap();
-        assert!(host.host.icu_formatters.currency.is_none());
+        emit_resolved_parts(&value, |fields| {
+            let parts: Vec<_> = fields
+                .iter()
+                .map(|field| {
+                    let Cow::Borrowed(text) = field.value else {
+                        panic!("currency field should borrow")
+                    };
+                    (field.kind, text)
+                })
+                .collect();
+            assert_eq!(
+                parts,
+                [
+                    (FormatFieldKind::LITERAL, "("),
+                    (FormatFieldKind::CURRENCY, "$"),
+                    (FormatFieldKind::INTEGER, "1"),
+                    (FormatFieldKind::GROUP, ","),
+                    (FormatFieldKind::INTEGER, "000"),
+                    (FormatFieldKind::DECIMAL, "."),
+                    (FormatFieldKind::FRACTION, "00"),
+                    (FormatFieldKind::LITERAL, ")"),
+                ]
+            );
+        });
     }
 
     #[test]
@@ -5802,33 +5724,26 @@ mod tests {
         let Value::Formatted(value) = resolved else {
             panic!("expected a resolved percent");
         };
-        emit_resolved_parts(
-            &host.host.locale,
-            &mut host.host.icu_formatters,
-            host.catalog,
-            &value,
-            |fields| {
-                assert!(
-                    fields
-                        .iter()
-                        .all(|field| matches!(field.value, Cow::Borrowed(_)))
-                );
-                let parts: Vec<_> = fields
+        emit_resolved_parts(&value, |fields| {
+            assert!(
+                fields
                     .iter()
-                    .map(|field| (field.kind, field.value.as_ref()))
-                    .collect();
-                assert_eq!(
-                    parts,
-                    [
-                        (FormatFieldKind::INTEGER, "50"),
-                        (FormatFieldKind::DECIMAL, "."),
-                        (FormatFieldKind::FRACTION, "00"),
-                        (FormatFieldKind::PERCENT_SIGN, "%"),
-                    ]
-                );
-            },
-        )
-        .unwrap();
+                    .all(|field| matches!(field.value, Cow::Borrowed(_)))
+            );
+            let parts: Vec<_> = fields
+                .iter()
+                .map(|field| (field.kind, field.value.as_ref()))
+                .collect();
+            assert_eq!(
+                parts,
+                [
+                    (FormatFieldKind::INTEGER, "50"),
+                    (FormatFieldKind::DECIMAL, "."),
+                    (FormatFieldKind::FRACTION, "00"),
+                    (FormatFieldKind::PERCENT_SIGN, "%"),
+                ]
+            );
+        });
     }
 
     #[test]
@@ -5952,6 +5867,22 @@ mod tests {
             panic!("datetime must produce a resolved formatted value");
         };
         assert_eq!(value.text(), "14:30:45.12");
+        emit_resolved_parts(&value, |fields| {
+            let mut rest = value.text();
+            for field in fields {
+                let Cow::Borrowed(text) = field.value else {
+                    panic!("date fields should borrow")
+                };
+                assert_eq!(text.as_ptr(), rest.as_ptr());
+                rest = rest.strip_prefix(text).unwrap();
+            }
+            assert!(rest.is_empty());
+            assert_eq!(fields[4].kind, FormatFieldKind::SECOND);
+            assert_eq!(fields[5].kind, FormatFieldKind::LITERAL);
+            assert_eq!(fields[5].value, ".");
+            assert_eq!(fields[6].kind, FormatFieldKind::FRACTIONAL_SECOND);
+            assert_eq!(fields[6].value, "12");
+        });
     }
 
     #[test]
@@ -6009,6 +5940,11 @@ mod tests {
         let sink = host.structured(&value);
         let reconstructed: String = sink.fields.iter().map(|(_, text)| text.as_str()).collect();
         assert_eq!(reconstructed, formatted.text());
+        assert!(
+            sink.fields
+                .iter()
+                .any(|(kind, text)| kind == "timeZoneName" && text == "GMT+07:00")
+        );
     }
 
     #[test]

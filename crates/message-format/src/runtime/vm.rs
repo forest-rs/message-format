@@ -143,6 +143,7 @@ enum OptionSource<'a> {
         options: &'a [(u32, usize)],
         values: &'a [StoredValue],
         args: &'a dyn Args,
+        structured: bool,
     },
 }
 
@@ -161,12 +162,26 @@ impl<'a> FunctionOptions<'a> {
         options: &'a [(u32, usize)],
         values: &'a [StoredValue],
         args: &'a dyn Args,
+        structured: bool,
     ) -> Self {
         Self(OptionSource::Stored {
             options,
             values,
             args,
+            structured,
         })
+    }
+
+    // Only the VM knows when a call is exclusively for plain text. Direct
+    // callers can send the resolved value to a structured sink later.
+    pub(crate) fn needs_fields(self) -> bool {
+        !matches!(
+            self.0,
+            OptionSource::Stored {
+                structured: false,
+                ..
+            }
+        )
     }
 
     fn raw_len(self) -> usize {
@@ -183,6 +198,7 @@ impl<'a> FunctionOptions<'a> {
                 options,
                 values,
                 args,
+                ..
             } => {
                 let (key, id) = *options.get(index)?;
                 Some((key, values.get(id)?.value(args)?))
@@ -645,7 +661,8 @@ pub trait FormatSink {
     ///
     /// The default keeps ordinary string formatting on its allocation-free
     /// path. Rich sinks should return `true` and implement the semantic
-    /// callbacks below.
+    /// callbacks below. Keep this preference consistent throughout a
+    /// formatting call so declarations can retain fields for later use.
     fn wants_structured_output(&self) -> bool {
         false
     }
@@ -1975,7 +1992,7 @@ fn handle_call_opcode<H: Host>(
         opcode,
         fn_id,
         operands,
-        FunctionOptions::from_stored(call_options, values, args),
+        FunctionOptions::from_stored(call_options, values, args, structured_output),
         catalog,
         diagnostics,
         expr_state,
