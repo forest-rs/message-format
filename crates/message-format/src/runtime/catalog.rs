@@ -3,7 +3,7 @@
 
 //! Catalog model and decoding APIs.
 
-use alloc::{collections::binary_heap::BinaryHeap, vec, vec::Vec};
+use alloc::{borrow::Cow, collections::binary_heap::BinaryHeap, vec, vec::Vec};
 use core::{cmp::Ordering, ops::Range, str};
 
 pub use crate::runtime::schema::{FuncEntry, MessageEntry};
@@ -40,7 +40,9 @@ pub struct Catalog {
 }
 
 impl Catalog {
-    /// Decode and verify a catalog payload.
+    /// Decode and verify a catalog from a slice, copying its bytes into the catalog.
+    ///
+    /// Use [`Self::from_vec`] when you own the buffer.
     ///
     /// This reader accepts version 1 catalogs, including later minor versions
     /// that use supported instructions. It skips unknown chunks after checking
@@ -48,6 +50,28 @@ impl Catalog {
     /// [`CatalogError::UnknownOpcode`]. A different major version returns
     /// [`CatalogError::UnsupportedVersion`].
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, CatalogError> {
+        Self::decode(Cow::Borrowed(bytes))
+    }
+
+    /// Decode and verify a catalog, taking ownership of the byte buffer.
+    ///
+    /// This performs the same checks as [`Self::from_bytes`] and reuses the
+    /// vector's allocation, including any spare capacity. The catalog still
+    /// allocates its lookup tables.
+    ///
+    /// ```no_run
+    /// use message_format::Catalog;
+    ///
+    /// let bytes = std::fs::read("messages.mfcat")?;
+    /// let catalog = Catalog::from_vec(bytes)?;
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn from_vec(bytes: Vec<u8>) -> Result<Self, CatalogError> {
+        Self::decode(Cow::Owned(bytes))
+    }
+
+    fn decode(payload: Cow<'_, [u8]>) -> Result<Self, CatalogError> {
+        let bytes = payload.as_ref();
         #[cfg(feature = "profiling")]
         profiling::function_scope!();
         if bytes.len() < HEADER_LEN {
@@ -150,9 +174,8 @@ impl Catalog {
         validate_message_table(bytes, &strings, &strings_bytes, &messages)?;
         validate_func_table(&strings, &funcs)?;
 
-        let bytes = bytes.to_vec();
         let catalog = Self {
-            bytes,
+            bytes: payload.into_owned(),
             strings,
             strings_bytes,
             lits_bytes: lits_range,
@@ -1126,6 +1149,16 @@ mod tests {
     }
 
     #[test]
+    fn owned_catalog_keeps_the_input_allocation() {
+        let mut bytes = include_bytes!("testdata/catalog-v1.mfcat").to_vec();
+        bytes.reserve(128);
+        let original = bytes.as_ptr();
+        let catalog = Catalog::from_vec(bytes).expect("valid catalog");
+        assert_eq!(catalog.bytes.as_ptr(), original);
+        assert!(catalog.message_pc("greeting").is_some());
+    }
+
+    #[test]
     fn loads_catalog_written_before_the_shared_encoder() {
         // Fixed output from 287686b. Do not regenerate with the reader under test.
         // {"greeting":"Hello {$name}!","price":"Total {$n :number minimumFractionDigits=2}"}
@@ -1158,13 +1191,12 @@ mod tests {
         Catalog::from_bytes(&bytes).expect("known instructions");
         let mut unsupported = build_catalog(&["main"], "", &[message], &[0xff]);
         unsupported[10..12].copy_from_slice(&1_u16.to_le_bytes());
-        assert_eq!(
-            Catalog::from_bytes(&unsupported).unwrap_err(),
-            CatalogError::UnknownOpcode {
-                pc: 0,
-                opcode: 0xff
-            }
-        );
+        let expected = CatalogError::UnknownOpcode {
+            pc: 0,
+            opcode: 0xff,
+        };
+        assert_eq!(Catalog::from_bytes(&unsupported).unwrap_err(), expected);
+        assert_eq!(Catalog::from_vec(unsupported).unwrap_err(), expected);
     }
 
     #[test]

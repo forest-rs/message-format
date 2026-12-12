@@ -8,7 +8,7 @@
 
 use core::hint::black_box;
 
-use criterion::{BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
+use criterion::{BatchSize, BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
 use message_format::compiler::{
     CompileOptions, MessageResource, ResourceInput, SourceKind, compile_resources,
 };
@@ -84,6 +84,14 @@ fn bench_catalog_load(c: &mut Criterion) {
             ));
             group.bench_function(BenchmarkId::from_parameter(message_count), |b| {
                 b.iter(|| Catalog::from_bytes(black_box(&bytes)).expect("load succeeds"));
+            });
+            group.bench_function(BenchmarkId::new("owned", message_count), |b| {
+                // Prepare an owned buffer outside the timed load, as for a file read.
+                b.iter_batched(
+                    || bytes.clone(),
+                    |input| drop(Catalog::from_vec(input).expect("load succeeds")),
+                    BatchSize::LargeInput,
+                );
             });
         }
         group.finish();

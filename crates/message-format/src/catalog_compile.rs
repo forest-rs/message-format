@@ -15,7 +15,7 @@ impl Catalog {
         #[cfg(feature = "profiling")]
         profiling::function_scope!();
         let bytes = compiler::compile(source, options)?;
-        from_compiler_bytes(&bytes)
+        from_compiler_bytes(bytes)
     }
 
     /// Compile one MF2 message source string with a function manifest and decode it into a loaded catalog.
@@ -27,7 +27,7 @@ impl Catalog {
         #[cfg(feature = "profiling")]
         profiling::function_scope!();
         let bytes = compiler::compile_with_manifest(source, options, manifest)?;
-        from_compiler_bytes(&bytes)
+        from_compiler_bytes(bytes)
     }
 
     /// Compile one MF2 message source string with default options and decode it into a loaded catalog.
@@ -35,7 +35,7 @@ impl Catalog {
         #[cfg(feature = "profiling")]
         profiling::function_scope!();
         let bytes = compiler::compile_str(source)?;
-        from_compiler_bytes(&bytes)
+        from_compiler_bytes(bytes)
     }
 
     /// Compile multiple explicitly keyed MF2 inputs into one loaded catalog and return source-map metadata.
@@ -45,11 +45,7 @@ impl Catalog {
     ) -> Result<(Self, compiler::SourceMap), compiler::BuildError> {
         #[cfg(feature = "profiling")]
         profiling::function_scope!();
-        let compiled = compiler::compile_inputs(inputs, options)
-            .into_result()
-            .map_err(first_build_error)?;
-        let catalog = Self::from_bytes(&compiled.bytes).map_err(wrap_catalog_error)?;
-        Ok((catalog, compiled.source_map))
+        load_report(compiler::compile_inputs(inputs, options))
     }
 
     /// Compile multiple resource/container inputs into one loaded catalog and return source-map metadata.
@@ -59,11 +55,7 @@ impl Catalog {
     ) -> Result<(Self, compiler::SourceMap), compiler::BuildError> {
         #[cfg(feature = "profiling")]
         profiling::function_scope!();
-        let compiled = compiler::compile_resources(inputs, options)
-            .into_result()
-            .map_err(first_build_error)?;
-        let catalog = Self::from_bytes(&compiled.bytes).map_err(wrap_catalog_error)?;
-        Ok((catalog, compiled.source_map))
+        load_report(compiler::compile_resources(inputs, options))
     }
 
     /// Compile multiple explicitly keyed MF2 inputs using a function manifest and return source-map metadata.
@@ -74,11 +66,9 @@ impl Catalog {
     ) -> Result<(Self, compiler::SourceMap), compiler::BuildError> {
         #[cfg(feature = "profiling")]
         profiling::function_scope!();
-        let compiled = compiler::compile_inputs_with_manifest(inputs, options, manifest)
-            .into_result()
-            .map_err(first_build_error)?;
-        let catalog = Self::from_bytes(&compiled.bytes).map_err(wrap_catalog_error)?;
-        Ok((catalog, compiled.source_map))
+        load_report(compiler::compile_inputs_with_manifest(
+            inputs, options, manifest,
+        ))
     }
 
     /// Compile multiple resource/container inputs using a function manifest and return source-map metadata.
@@ -89,11 +79,9 @@ impl Catalog {
     ) -> Result<(Self, compiler::SourceMap), compiler::BuildError> {
         #[cfg(feature = "profiling")]
         profiling::function_scope!();
-        let compiled = compiler::compile_resources_with_manifest(inputs, options, manifest)
-            .into_result()
-            .map_err(first_build_error)?;
-        let catalog = Self::from_bytes(&compiled.bytes).map_err(wrap_catalog_error)?;
-        Ok((catalog, compiled.source_map))
+        load_report(compiler::compile_resources_with_manifest(
+            inputs, options, manifest,
+        ))
     }
 
     /// Compile a file from disk and decode it into a loaded catalog.
@@ -110,20 +98,22 @@ impl Catalog {
     }
 }
 
-fn from_compiler_bytes(bytes: &[u8]) -> Result<Catalog, compiler::CompileError> {
-    Catalog::from_bytes(bytes).map_err(|err| compiler::CompileError::InternalError {
+fn from_compiler_bytes(bytes: Vec<u8>) -> Result<Catalog, compiler::CompileError> {
+    Catalog::from_vec(bytes).map_err(|err| compiler::CompileError::InternalError {
         detail: format!("compiler emitted invalid catalog: {err:?}"),
     })
 }
 
-fn wrap_catalog_error(err: crate::runtime::CatalogError) -> compiler::BuildError {
-    compiler::BuildError {
+fn load_report(
+    report: compiler::CompileReport,
+) -> Result<(Catalog, compiler::SourceMap), compiler::BuildError> {
+    let compiled = report.into_result().map_err(first_build_error)?;
+    let catalog = from_compiler_bytes(compiled.bytes).map_err(|error| compiler::BuildError {
         severity: compiler::DiagnosticSeverity::Error,
         context: None,
-        error: Box::new(compiler::CompileError::InternalError {
-            detail: format!("compiler emitted invalid catalog: {err:?}"),
-        }),
-    }
+        error: Box::new(error),
+    })?;
+    Ok((catalog, compiled.source_map))
 }
 
 fn first_build_error(errors: Vec<compiler::BuildError>) -> compiler::BuildError {
