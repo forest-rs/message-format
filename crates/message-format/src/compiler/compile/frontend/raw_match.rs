@@ -36,7 +36,6 @@ pub(super) fn lower_raw_match_ir(
         ctx,
         id: function_origin.map(|origin| origin.source_id),
     };
-    let candidates = (0..arms.len()).collect::<Vec<_>>();
     let mut checks = Vec::new();
     for selector in &mut selectors {
         let SelectorExpr::Local { slot, func } = selector else {
@@ -52,8 +51,7 @@ pub(super) fn lower_raw_match_ir(
         }
         *selector = SelectorExpr::CheckedLocal { slot, func };
     }
-    let mut dispatch =
-        build_nested_match_ir(&selectors, &mut arms, 0, &candidates, None, &match_source)?;
+    let mut dispatch = build_nested_match_ir(&selectors, &mut arms, 0, None, &match_source)?;
     if checks.is_empty() {
         return Ok(dispatch);
     }
