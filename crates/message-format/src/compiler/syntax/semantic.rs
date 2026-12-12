@@ -14,7 +14,7 @@ use core::{cmp::Ordering, ops::Range};
 
 use icu_normalizer::ComposingNormalizer;
 
-use crate::common::text::{is_bidi_control, strip_bidi_controls};
+use crate::common::text::{is_bidi_control, normalized_name, strip_bidi_controls};
 use crate::compiler::compile::CompileError;
 use crate::compiler::semantic::{FunctionOption, FunctionOptionValue, FunctionSpec};
 use crate::compiler::syntax::literal::parse_literal_text;
@@ -26,7 +26,7 @@ use crate::compiler::syntax::{
         DeclarationKind, DeclarationNode, DeclarationPayloadNode, MatchVariantNode, VariantKeyKind,
         VariantKeyNode,
     },
-    ident::{is_identifier, is_ignorable_char, normalized_name, strip_boundary_bidi_controls},
+    ident::{is_identifier, is_ignorable_char, strip_boundary_bidi_controls},
 };
 
 /// Parsed `.input` declaration payload.

@@ -3,8 +3,21 @@
 
 //! Shared pure string-processing utilities used by both compiler and runtime.
 
-use alloc::string::String;
-use alloc::{format, string::ToString};
+use alloc::{
+    borrow::Cow,
+    format,
+    string::{String, ToString},
+};
+use icu_normalizer::ComposingNormalizer;
+
+/// Compare MF2 names in NFC, borrowing the original spelling when possible.
+pub(crate) fn normalized_name(value: &str) -> Cow<'_, str> {
+    if value.is_ascii() {
+        Cow::Borrowed(value)
+    } else {
+        ComposingNormalizer::new_nfc().normalize(value)
+    }
+}
 
 pub(crate) struct NumberLiteralParts<'a> {
     pub(crate) negative: bool,
