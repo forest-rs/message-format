@@ -65,7 +65,8 @@ const MAX_EXACT_I64_IN_F64: i64 = 9_007_199_254_740_992;
 
 struct PartCollector {
     category: &'static str,
-    active: Vec<Part>,
+    semantic: &'static str,
+    decimal: Option<&'static str>,
     fields: Vec<FormatField<'static>>,
 }
 
@@ -73,7 +74,8 @@ impl PartCollector {
     fn new(category: &'static str) -> Self {
         Self {
             category,
-            active: Vec::new(),
+            semantic: "literal",
+            decimal: None,
             fields: Vec::new(),
         }
     }
@@ -88,23 +90,10 @@ impl fmt::Write for PartCollector {
         if value.is_empty() {
             return Ok(());
         }
-        let semantic = self
-            .active
-            .iter()
-            .rev()
-            .find(|part| part.category == self.category)
-            .map(|part| part.value);
-        let decimal = self
-            .active
-            .iter()
-            .rev()
-            .find(|part| part.category == "decimal")
-            .map(|part| part.value);
-        let kind = match (self.category, semantic, decimal) {
-            ("datetime", Some("second"), Some("fraction")) => "fractionalSecond",
-            ("datetime", Some("second"), Some("decimal")) => "literal",
-            (_, Some(kind), _) => kind,
-            _ => "literal",
+        let kind = match (self.category, self.semantic, self.decimal) {
+            ("datetime", "second", Some("fraction")) => "fractionalSecond",
+            ("datetime", "second", Some("decimal")) => "literal",
+            _ => self.semantic,
         };
         if let Some(last) = self.fields.last_mut()
             && last.kind == kind
@@ -128,9 +117,15 @@ impl PartsWrite for PartCollector {
         part: Part,
         mut write: impl FnMut(&mut Self::SubPartsWrite) -> fmt::Result,
     ) -> fmt::Result {
-        self.active.push(part);
+        // Each nested callback needs only the innermost label in each category.
+        let previous = (self.semantic, self.decimal);
+        if part.category == self.category {
+            self.semantic = part.value;
+        } else if part.category == "decimal" {
+            self.decimal = Some(part.value);
+        }
         let result = write(self);
-        self.active.pop();
+        (self.semantic, self.decimal) = previous;
         result
     }
 }
@@ -3753,6 +3748,40 @@ mod tests {
     };
     use alloc::{boxed::Box, collections::BTreeSet};
     use core::ops::{Deref, DerefMut};
+
+    #[test]
+    fn nested_parts_restore_outer_labels_even_after_a_write_error() {
+        use core::fmt::Write;
+
+        let mut collector = PartCollector::new("datetime");
+        collector
+            .with_part(icu_datetime::parts::SECOND, |sink| {
+                sink.write_str("12")?;
+                sink.with_part(icu_decimal::parts::FRACTION, |sink| {
+                    sink.write_str("3")?;
+                    let result = sink.with_part(icu_decimal::parts::INTEGER, |_| Err(fmt::Error));
+                    assert!(result.is_err());
+                    sink.write_str("4")
+                })?;
+                sink.write_str("5")
+            })
+            .unwrap();
+        collector.write_str("!").unwrap();
+        let fields = collector.finish();
+        let labels: Vec<_> = fields
+            .iter()
+            .map(|field| (field.kind, field.value.as_ref()))
+            .collect();
+        assert_eq!(
+            labels,
+            [
+                ("second", "12"),
+                ("fractionalSecond", "34"),
+                ("second", "5"),
+                ("literal", "!")
+            ]
+        );
+    }
 
     #[derive(Default)]
     struct StructuredSink {
