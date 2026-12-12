@@ -63,13 +63,13 @@
 //!
 //! # Rich Output
 //!
-//! The facade APIs optimize for plain string formatting. They do not expose the
-//! runtime sink interface directly, and markup is intentionally flattened away
-//! in string output.
-//!
-//! When you need structured output, resolved markup options, or recoverable
-//! diagnostics from fallback rendering, use [`runtime::Formatter::format_to`]
-//! directly.
+//! Use [`MessageFormatter::format_by_id`] for a fresh string. For repeated
+//! calls, resolve the message once with [`MessageFormatter::resolve`].
+//! [`MessageFormatter::format_to`] accepts a reusable string or a custom
+//! [`runtime::FormatSink`] for markup. Supply a [`runtime::DiagnosticsSink`]
+//! to distinguish clean output from successful fallback rendering.
+//! See the [recovery example](MessageFormatter::format_to) for a retry
+//! after a missing argument.
 
 extern crate alloc;
 #[cfg(feature = "std")]
@@ -401,6 +401,58 @@ mod tests {
             formatter.format_by_id("farewell", &args).expect("format"),
             "Adeus Ada"
         );
+    }
+
+    #[cfg(feature = "compile")]
+    #[test]
+    fn bundle_streams_markup_and_diagnostics_from_the_matched_catalog() {
+        #[derive(Default)]
+        struct RichText(String);
+        impl runtime::FormatSink for RichText {
+            fn literal(&mut self, text: &str) {
+                self.0.push_str(text);
+            }
+            fn expression(&mut self, text: &str) {
+                self.0.push_str(text);
+            }
+            fn markup_open(&mut self, name: &str, _: &[runtime::FormatOption<'_>]) {
+                self.0.push_str(&alloc::format!("<{name}>"));
+            }
+            fn markup_close(&mut self, name: &str, _: &[runtime::FormatOption<'_>]) {
+                self.0.push_str(&alloc::format!("</{name}>"));
+            }
+        }
+        let bundle = CatalogBundle::new(
+            [
+                LocalizedCatalog::new(locale("fr-CA"), compile_messages(&[("bye", "Salut")])),
+                LocalizedCatalog::new(
+                    locale("fr"),
+                    compile_messages(&[("welcome", "Bonjour {#b}{$name}{/b} {$extra}")]),
+                ),
+            ],
+            &locale("fr-CA"),
+        )
+        .unwrap();
+        let mut formatter = bundle.formatter().unwrap();
+        let welcome = formatter.resolve("welcome").unwrap();
+        let mut args = MessageArgs::new();
+        args.insert("name", "Ada");
+        let mut rich = RichText::default();
+        let mut errors = alloc::vec::Vec::new();
+        formatter
+            .format_to(welcome, &args, &mut rich, Some(&mut errors))
+            .unwrap();
+        assert_eq!(rich.0, "Bonjour <b>Ada</b> {$extra}");
+        assert_eq!(errors, [FormatError::MissingArg("extra".into())]);
+
+        args.insert("extra", "!");
+        let mut text = String::from("FR: ");
+        errors.clear();
+        formatter
+            .format_to(welcome, &args, &mut text, Some(&mut errors))
+            .unwrap();
+        assert_eq!(text, "FR: Bonjour Ada !");
+        assert!(errors.is_empty());
     }
 
     #[cfg(feature = "compile")]

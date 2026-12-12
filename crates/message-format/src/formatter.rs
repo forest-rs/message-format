@@ -50,6 +50,8 @@ impl<'a> MessageFormatter<'a> {
     /// Searches catalogs in the order they were provided and returns a handle
     /// to the first catalog that contains the message. Reuse the returned
     /// handle across repeated formatting calls to avoid per-call lookup.
+    /// Use it only with the formatter that returned it. Handles store a
+    /// catalog slot and entry point and cannot detect a different formatter.
     pub fn resolve(
         &self,
         message_id: &str,
@@ -64,7 +66,7 @@ impl<'a> MessageFormatter<'a> {
     /// Arguments are resolved against the catalog that owns the matched
     /// message. Recoverable diagnostics from fallback rendering are ignored
     /// in this convenience API. Markup is flattened away; use
-    /// [`runtime::MultiFormatter::format_to`] for structured output.
+    /// [`Self::format_to`] for structured output.
     pub fn format(
         &mut self,
         message: runtime::MultiMessageHandle,
@@ -73,32 +75,70 @@ impl<'a> MessageFormatter<'a> {
         #[cfg(feature = "profiling")]
         profiling::function_scope!();
         let mut out = String::new();
-        self.format_into(message, args, &mut out)?;
+        self.format_to(message, args, &mut out, None)?;
         Ok(out)
     }
 
-    /// Format one message into a caller-provided output buffer.
+    /// Append a resolved message to a [`String`] or stream it to a
+    /// [`FormatSink`](runtime::FormatSink) that preserves markup.
     ///
-    /// Recoverable diagnostics from fallback rendering are ignored in this
-    /// convenience API. Use runtime-level sink APIs when diagnostics are needed.
-    fn format_into(
+    /// Use a handle from [`Self::resolve`] on this formatter. Names are
+    /// bound against the catalog that supplies the message, including when
+    /// the message comes from a fallback locale.
+    ///
+    /// Missing arguments and other recoverable errors can produce fallback
+    /// text and `Ok(())`. Supply a `Vec<FormatError>` or a custom
+    /// [`DiagnosticsSink`](runtime::DiagnosticsSink) to inspect them.
+    /// Passing `None` discards these diagnostics. Neither sink is cleared.
+    ///
+    /// # Errors
+    ///
+    /// A fatal execution error stops formatting. Events already delivered
+    /// to either sink remain visible, so discard partial output before retrying.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// # #[cfg(feature = "compile")]
+    /// # {
+    /// use message_format::{Catalog, MessageArgs, runtime::FormatError};
+    ///
+    /// let catalog = Catalog::compile_str("Hello {$name}!").unwrap();
+    /// let mut fmt = catalog.formatter_for_locale(&"en".parse().unwrap()).unwrap();
+    /// let message = fmt.resolve("main").unwrap();
+    /// let mut args = MessageArgs::new();
+    /// let mut out = String::new();
+    /// let mut errors = Vec::new();
+    ///
+    /// fmt.format_to(message, &args, &mut out, Some(&mut errors)).unwrap();
+    /// assert_eq!(out, "Hello {$name}!");
+    /// assert!(matches!(errors.as_slice(), [FormatError::MissingArg(name)] if name == "name"));
+    ///
+    /// args.insert("name", "Ada");
+    /// out.clear();
+    /// errors.clear();
+    /// fmt.format_to(message, &args, &mut out, Some(&mut errors)).unwrap();
+    /// assert_eq!(out, "Hello Ada!");
+    /// assert!(errors.is_empty());
+    /// # }
+    /// ```
+    pub fn format_to<S: runtime::FormatSink + ?Sized>(
         &mut self,
         message: runtime::MultiMessageHandle,
         args: &MessageArgs,
-        out: &mut String,
+        sink: &mut S,
+        diagnostics: Option<&mut dyn runtime::DiagnosticsSink>,
     ) -> Result<(), runtime::FormatError> {
-        out.clear();
         let catalog = self.inner.catalog_for(message)?;
         let resolved = args.resolve(catalog);
-        self.inner.format_to(message, &resolved, out, None)?;
-        Ok(())
+        self.inner.format_to(message, &resolved, sink, diagnostics)
     }
 
     /// Format one message by id.
     ///
     /// Recoverable diagnostics from fallback rendering are ignored in this
     /// convenience API. Markup is flattened away; use
-    /// [`runtime::MultiFormatter::format_to`] for structured output.
+    /// [`Self::format_to`] for structured output.
     pub fn format_by_id(
         &mut self,
         message_id: &str,

@@ -583,7 +583,9 @@ pub trait ExpressionWriter {
 /// Sink for structured formatting output.
 ///
 /// Implement this trait to receive rich formatting events instead of flat string output.
-/// Used with [`Formatter::format_to`](crate::runtime::Formatter::format_to).
+/// Use [`MessageFormatter::format_to`](crate::MessageFormatter::format_to)
+/// with named arguments or [`Formatter::format_to`](crate::runtime::Formatter::format_to)
+/// with a custom host.
 ///
 /// Event ordering matches message execution order. String-oriented sinks usually
 /// concatenate [`Self::literal`] and [`Self::expression`] and either ignore or
@@ -591,9 +593,8 @@ pub trait ExpressionWriter {
 /// [`Self::markup_open`] / [`Self::markup_close`] boundaries and associated
 /// [`FormatOption`] values.
 ///
-/// Markup does not contribute text on its own. The crate-level convenience
-/// string formatting APIs intentionally discard markup and diagnostics; use the
-/// runtime sink path when you need structured output.
+/// A `String` sink appends literal and expression text and ignores markup.
+/// Collect recoverable errors separately with a [`DiagnosticsSink`].
 pub trait FormatSink {
     /// Whether this sink wants semantic formatting events.
     ///
