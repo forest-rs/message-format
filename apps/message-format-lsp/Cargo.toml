@@ -15,7 +15,7 @@ publish = false
 [dependencies]
 env_logger = "0.11"
 log = "0.4"
-lsp-server = "0.7"
+lsp-server = "0.10"
 lsp-types = "0.95"
 message-format = { features = ["compile", "std"], workspace = true }
 message-format-resource-json.workspace = true

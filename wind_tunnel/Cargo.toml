@@ -15,12 +15,12 @@ publish = false
 workspace = true
 
 [dependencies]
-icu_locale_core = { default-features = false, version = "2.3.0" }
+icu_locale_core = { default-features = false, version = "2.4.0" }
 message-format = { features = ["compile", "std"], workspace = true }
 
 [dev-dependencies]
 criterion = "0.8.2"
-fixed_decimal = { default-features = false, version = "0.7.2" }
+fixed_decimal = { default-features = false, version = "0.7.3" }
 message-format-resource-json.workspace = true
 message-format-resource-toml.workspace = true
 
