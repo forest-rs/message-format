@@ -1624,23 +1624,27 @@ fn parse_significant_digit_option_or_inherited(
     Ok(Some(value))
 }
 
-fn format_resolved_parts(
+fn format_resolved_parts<'a>(
     locale: &Locale,
     cache: &mut IcuFormatterCache,
     catalog: &Catalog,
-    value: &ResolvedFormatted,
-) -> Result<Vec<FormatField<'static>>, FormatError> {
+    value: &'a ResolvedFormatted,
+) -> Result<Vec<FormatField<'a>>, FormatError> {
     if let Some(options) = value.datetime {
         format_resolved_datetime_parts(locale, cache, catalog, value, options)
     } else if let Some(options) = value.currency.as_ref() {
         format_resolved_currency_parts(locale, &mut cache.currency, catalog, value, options)
-    } else if value.selection.is_some()
-        && let Value::Number(source) = &value.source
-    {
-        let mut presentation = source.clone();
-        presentation.format.style = NumberStyle::Percent;
-        render_resolved_number_inner(locale, cache, &presentation, true)
-            .map(|rendered| rendered.fields)
+    } else if let Some(number) = &value.selection {
+        // A percent retains its exact presentation. Selection and display can
+        // have different precision, so take the fields from the displayed text.
+        let separators = if matches!(number.value, NumberValue::NonFinite(_))
+            || number.format.notation != NumberNotation::Standard
+        {
+            ('.', ',')
+        } else {
+            localized_number_separators(locale, number.format.numbering_system)?
+        };
+        Ok(split_number_parts(value.text(), separators, Cow::Borrowed))
     } else {
         Ok(Vec::new())
     }
@@ -1681,7 +1685,7 @@ fn render_resolved_number_inner(
             rendered.push('%');
         }
         let fields = if structured {
-            split_number_parts(&rendered, ('.', ','))
+            split_number_parts(&rendered, ('.', ','), |s| Cow::Owned(s.into()))
         } else {
             Vec::new()
         };
@@ -1728,7 +1732,7 @@ fn render_resolved_number_inner(
             rendered.push('%');
         }
         let fields = if structured {
-            split_number_parts(&rendered, ('.', ','))
+            split_number_parts(&rendered, ('.', ','), |s| Cow::Owned(s.into()))
         } else {
             Vec::new()
         };
@@ -1785,6 +1789,7 @@ fn render_resolved_number_inner(
             split_number_parts(
                 &formatted,
                 localized_number_separators(locale, format.numbering_system)?,
+                |s| Cow::Owned(s.into()),
             )
         } else {
             Vec::new()
@@ -1917,15 +1922,18 @@ fn localized_number_separators(
     ))
 }
 
-fn split_number_parts(value: &str, separators: (char, char)) -> Vec<FormatField<'static>> {
+fn split_number_parts<'a, 'b>(
+    value: &'a str,
+    separators: (char, char),
+    field_value: impl Fn(&'a str) -> Cow<'b, str>,
+) -> Vec<FormatField<'b>> {
     let (decimal_separator, group_separator) = separators;
-    let lowercase = value.to_ascii_lowercase();
-    let has_nan = lowercase.contains("nan");
-    let has_infinity = lowercase.contains("inf") || value.contains('∞');
-    let mut fields: Vec<FormatField<'static>> = Vec::new();
+    let mut fields = Vec::new();
+    let mut start = 0;
+    let mut current = None;
     let mut fraction = false;
     let mut exponent = false;
-    for ch in value.chars() {
+    for (index, ch) in value.char_indices() {
         let kind = if ch.is_numeric() {
             if exponent {
                 FormatFieldKind::EXPONENT_INTEGER
@@ -1961,23 +1969,28 @@ fn split_number_parts(value: &str, separators: (char, char)) -> Vec<FormatField<
                 }
                 _ if ch == group_separator => FormatFieldKind::GROUP,
                 '%' | '\u{66a}' => FormatFieldKind::PERCENT_SIGN,
-                _ if has_nan && ch.is_alphabetic() => FormatFieldKind::NAN,
-                _ if has_infinity && (ch.is_alphabetic() || ch == '∞') => {
-                    FormatFieldKind::INFINITY
-                }
+                _ if ch.is_alphabetic() && value.contains("NaN") => FormatFieldKind::NAN,
+                '∞' => FormatFieldKind::INFINITY,
+                _ if ch.is_alphabetic() && value.contains("inf") => FormatFieldKind::INFINITY,
                 _ => FormatFieldKind::LITERAL,
             }
         };
-        if let Some(last) = fields.last_mut()
-            && last.kind == kind
+        if let Some(previous) = current
+            && previous != kind
         {
-            last.value.to_mut().push(ch);
-        } else {
             fields.push(FormatField {
-                kind,
-                value: Cow::Owned(ch.to_string()),
+                kind: previous,
+                value: field_value(&value[start..index]),
             });
+            start = index;
         }
+        current = Some(kind);
+    }
+    if let Some(kind) = current {
+        fields.push(FormatField {
+            kind,
+            value: field_value(&value[start..]),
+        });
     }
     fields
 }
@@ -5426,6 +5439,42 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn percent_fields_borrow_the_displayed_precision() {
+        let mut host = builtin_host(&["percent minimumFractionDigits=2"]);
+        let resolved = host
+            .call(0, &[Value::Float(0.5)], FunctionOptions::new(&[]))
+            .unwrap();
+        let Value::Formatted(value) = resolved else {
+            panic!("expected a resolved percent");
+        };
+        let fields = format_resolved_parts(
+            &host.host.locale,
+            &mut host.host.icu_formatters,
+            host.catalog,
+            &value,
+        )
+        .unwrap();
+        assert!(
+            fields
+                .iter()
+                .all(|field| matches!(field.value, Cow::Borrowed(_)))
+        );
+        let parts: Vec<_> = fields
+            .iter()
+            .map(|field| (field.kind, field.value.as_ref()))
+            .collect();
+        assert_eq!(
+            parts,
+            [
+                (FormatFieldKind::INTEGER, "50"),
+                (FormatFieldKind::DECIMAL, "."),
+                (FormatFieldKind::FRACTION, "00"),
+                (FormatFieldKind::PERCENT_SIGN, "%"),
+            ]
+        );
     }
 
     #[test]
