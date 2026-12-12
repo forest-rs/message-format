@@ -85,6 +85,34 @@ fn wildcard_in_one_selector_position() {
     );
 }
 
+#[test]
+fn wildcard_and_literal_other_are_distinct_in_each_tuple_position() {
+    let source = ".input {$a :string} .input {$b :string} .match $a $b
+        other * {{FIRST}}
+        * |other| {{SECOND}}
+        * * {{DEFAULT}}";
+    for (a, b, expected) in [
+        ("other", "x", "FIRST"),
+        ("x", "other", "SECOND"),
+        ("x", "x", "DEFAULT"),
+    ] {
+        assert_format(
+            source,
+            &[("a", Value::from(a)), ("b", Value::from(b))],
+            expected,
+        );
+    }
+}
+
+#[test]
+fn equivalent_literal_keys_still_collide_in_tuples() {
+    assert_compile_err(
+        ".input {$a :string} .input {$b :string} .match $a $b
+        é * {{FIRST}} |e\u{301}| * {{SECOND}} * * {{DEFAULT}}",
+        is_duplicate_variant,
+    );
+}
+
 /// SEL-12 — Earlier selectors have higher priority; exact on first wins.
 #[test]
 fn first_selector_exact_preferred() {

@@ -77,6 +77,11 @@ pub enum CompileError {
         found: Option<String>,
     },
     /// Duplicate variant key (single-selector) or key tuple (multi-selector).
+    ///
+    /// Each position compares by normalized literal value. Quoting a literal
+    /// does not make it distinct. A wildcard `*` is different from every
+    /// literal, including `other` and the quoted asterisk `|*|`. For example,
+    /// `other *` and `* *` may both occur in a two-selector message.
     DuplicateVariant {
         /// 1-based line number.
         line: usize,
