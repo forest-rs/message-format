@@ -26,8 +26,16 @@ pub(super) fn lower_raw_match_ir(
 ) -> Result<Vec<Part>, CompileError> {
     let mut arms = lower_match_arm_patterns(source, &match_prelude, plan, ctx, function_origin)?;
     let mut selectors = Vec::with_capacity(match_prelude.selectors.len());
+    let mut checks = Vec::new();
     for selector in &match_prelude.selectors {
-        selectors.push(analyze_selector(ctx, &selector.canonical, plan)?);
+        let (slot, func) = resolve_selector(ctx, &selector.canonical, plan)?;
+        if func.name != "string" || !func.options.is_empty() {
+            checks.push(Part::CheckSelector(slot));
+        }
+        selectors.push(SelectorExpr::CheckedLocal {
+            slot,
+            func: Some(func.clone()),
+        });
     }
     validate_match_arms(source, ctx, &selectors, &arms)?;
 
@@ -36,21 +44,6 @@ pub(super) fn lower_raw_match_ir(
         ctx,
         id: function_origin.map(|origin| origin.source_id),
     };
-    let mut checks = Vec::new();
-    for selector in &mut selectors {
-        let SelectorExpr::Local { slot, func } = selector else {
-            continue;
-        };
-        let slot = *slot;
-        let func = func.take();
-        if !func
-            .as_ref()
-            .is_some_and(|func| func.name == "string" && func.options.is_empty())
-        {
-            checks.push(Part::CheckSelector(slot));
-        }
-        *selector = SelectorExpr::CheckedLocal { slot, func };
-    }
     let mut dispatch = build_nested_match_ir(&selectors, &mut arms, 0, &mut match_source)?;
     if checks.is_empty() {
         return Ok(dispatch);
@@ -59,13 +52,13 @@ pub(super) fn lower_raw_match_ir(
     Ok(checks)
 }
 
-fn analyze_selector(
+fn resolve_selector<'a>(
     ctx: SourceContext,
     selector: &str,
-    plan: &DeclarationPlan,
-) -> Result<SelectorExpr, CompileError> {
-    let name = plan.resolved_name(selector);
+    plan: &'a DeclarationPlan,
+) -> Result<(u32, &'a FunctionSpec), CompileError> {
     let Some(function) = plan.function(selector) else {
+        let name = plan.resolved_name(selector);
         let (line, col) = ctx.position();
         return Err(CompileError::missing_selector_annotation_detail(
             line,
@@ -77,10 +70,7 @@ fn analyze_selector(
     let Some(slot) = plan.slot(selector) else {
         return Err(CompileError::internal("annotated selector without storage"));
     };
-    Ok(SelectorExpr::Local {
-        slot,
-        func: Some(function.func.clone()),
-    })
+    Ok((slot, &function.func))
 }
 
 fn validate_match_arms(
