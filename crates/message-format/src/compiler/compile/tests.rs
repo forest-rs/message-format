@@ -568,6 +568,71 @@ fn unused_string_input_is_still_resolved_once() {
 }
 
 #[test]
+fn single_string_cases_branch_to_the_enclosing_fallback() {
+    let bytes = compile_str(concat!(
+        ".input {$x :string} .input {$y :string} .input {$z :string} ",
+        ".match $x $y $z a café yes {{hit}} * * * {{miss}}"
+    ))
+    .unwrap();
+    let catalog = Catalog::from_vec(bytes).unwrap();
+    assert_eq!(
+        opcodes(&catalog)
+            .iter()
+            .filter(|&&op| op == schema::Opcode::JmpIfLocalMiss)
+            .count(),
+        2
+    );
+    let mut formatter = Formatter::new(&catalog, NoopHost).unwrap();
+    for (y, z, expected) in [
+        ("cafe\u{301}", "yes", "hit"),
+        ("tea", "yes", "miss"),
+        ("café", "no", "miss"),
+    ] {
+        let args = [
+            arg(&catalog, "x", Value::from("a")),
+            arg(&catalog, "y", Value::from(y)),
+            arg(&catalog, "z", Value::from(z)),
+        ];
+        assert_eq!(
+            formatter.format_by_id_for_test("main", &args).unwrap(),
+            expected
+        );
+    }
+}
+
+#[test]
+fn single_string_case_distinguishes_null_from_a_missing_argument() {
+    let bytes = compile_str(
+        ".input {$x :string} .input {$y :string} .match $x $y a || {{empty}} * * {{fallback}}",
+    )
+    .unwrap();
+    let catalog = Catalog::from_vec(bytes).unwrap();
+    assert!(opcodes(&catalog).contains(&schema::Opcode::JmpIfLocalMiss));
+    let mut formatter = Formatter::new(&catalog, NoopHost).unwrap();
+    let mut args = vec![arg(&catalog, "x", Value::from("a"))];
+    let mut output = String::new();
+    let mut diagnostics = Vec::new();
+    formatter
+        .format_to(
+            formatter.resolve("main").unwrap(),
+            &args,
+            &mut output,
+            Some(&mut diagnostics),
+        )
+        .unwrap();
+    assert_eq!(output, "fallback");
+    assert_eq!(
+        diagnostics,
+        [crate::runtime::FormatError::MissingArg("y".to_string())]
+    );
+    args.push(arg(&catalog, "y", Value::Null));
+    assert_eq!(
+        formatter.format_by_id_for_test("main", &args).unwrap(),
+        "empty"
+    );
+}
+
+#[test]
 fn string_selector_retries_do_not_repeat_declaration_diagnostics() {
     let source = ".input {$x :number} .input {$y :string} .match $x $y \
                   1 a {{EXACT}} one b {{PLURAL}} * * {{OTHER}}";
