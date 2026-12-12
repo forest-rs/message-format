@@ -1948,6 +1948,50 @@ fn compile_resources_rejects_duplicate_message_ids() {
 }
 
 #[test]
+fn source_ids_remain_stable_after_a_failed_input() {
+    let mut builder = CatalogBuilder::new();
+    let first = builder
+        .register_source("first", SourceKind::Generated)
+        .unwrap();
+    let error = builder
+        .add_resource_input(
+            ResourceInput::new("bad", SourceKind::Generated).message("invalid", "{ $name : }"),
+        )
+        .unwrap_err();
+    let context = error.context.unwrap();
+    assert_eq!(context.source.id, SourceId(1));
+    assert_eq!(context.source.name, "bad");
+    let last = builder
+        .register_source("last", SourceKind::Generated)
+        .unwrap();
+    assert_eq!(last, SourceId(2));
+
+    let message = |id: &str, source_id| {
+        Message::builder(id)
+            .text("ok")
+            .origin(SourceSpan {
+                source_id,
+                byte_start: 0,
+                byte_end: 2,
+                line: Some(1),
+                column: Some(1),
+            })
+            .build()
+    };
+    builder.add_message(message("old", first)).unwrap();
+    builder.add_message(message("new", last)).unwrap();
+    assert!(
+        builder
+            .add_message(message("unknown", SourceId(3)))
+            .is_err()
+    );
+    let map = expect_compiled(builder.compile()).source_map;
+    assert_eq!(map.sources[0].name, "first");
+    assert_eq!(map.sources[2].name, "last");
+    assert_eq!(map.messages.len(), 2);
+}
+
+#[test]
 fn catalog_builder_accepts_structured_messages_without_text_roundtrip() {
     let mut builder = CatalogBuilder::new();
     let source_id = builder
