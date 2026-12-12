@@ -27,7 +27,7 @@ use crate::runtime::{
 };
 
 #[derive(Debug)]
-pub(crate) struct StoredValue {
+pub(super) struct StoredValue {
     value: StoredValueSource,
     id: Option<PartId>,
 }
@@ -1206,25 +1206,68 @@ impl ExprState {
     }
 }
 
-pub(crate) fn run_bytecode<H: Host, S>(
+#[derive(Default)]
+pub(super) struct VmState {
+    pub(super) fuel: Option<u64>,
+    pub(super) values: Vec<StoredValue>,
+    pub(super) stack: Vec<usize>,
+    pub(super) locals: Vec<usize>,
+    call_args: Vec<Value>,
+    call_options: Vec<(u32, usize)>,
+    markup_options: Vec<(u32, Value)>,
+}
+
+impl VmState {
+    pub(super) fn run<H: Host, S: FormatSink + ?Sized>(
+        &mut self,
+        catalog: &Catalog,
+        host: &mut H,
+        index: &H::CatalogIndex,
+        entry_pc: u32,
+        args: &dyn Args,
+        sink: &mut S,
+        diagnostics: Option<&mut dyn DiagnosticsSink>,
+    ) -> Result<(), FormatError> {
+        let result = run_bytecode(
+            self,
+            catalog,
+            host,
+            index,
+            entry_pc,
+            args,
+            sink,
+            diagnostics,
+        );
+        // Drop values even on a trap, retaining the buffers for the next message.
+        self.values.clear();
+        self.stack.clear();
+        self.locals.clear();
+        self.call_args.clear();
+        self.call_options.clear();
+        self.markup_options.clear();
+        result
+    }
+}
+
+fn run_bytecode<H: Host, S: FormatSink + ?Sized>(
+    state: &mut VmState,
     catalog: &Catalog,
     host: &mut H,
     index: &H::CatalogIndex,
     entry_pc: u32,
     args: &dyn Args,
-    fuel: Option<u64>,
-    values: &mut Vec<StoredValue>,
-    stack: &mut Vec<usize>,
-    locals: &mut Vec<usize>,
     sink: &mut S,
     mut diagnostics: Option<&mut dyn DiagnosticsSink>,
-    call_args: &mut Vec<Value>,
-    call_options: &mut Vec<(u32, usize)>,
-    markup_options: &mut Vec<(u32, Value)>,
-) -> Result<(), FormatError>
-where
-    S: FormatSink + ?Sized,
-{
+) -> Result<(), FormatError> {
+    let VmState {
+        fuel,
+        values,
+        stack,
+        locals,
+        call_args,
+        call_options,
+        markup_options,
+    } = state;
     let code = catalog.code();
     let mut pc = entry_pc;
     values.clear();
@@ -1232,7 +1275,7 @@ where
     locals.clear();
     let mut selector: Option<SelectorValue<'_>> = None;
     let mut expr_state = ExprState::default();
-    let mut remaining_fuel = fuel;
+    let mut remaining_fuel = *fuel;
     let mut direct_call_output = false;
     let mut rendered_id = PartIdBuffer::default();
 

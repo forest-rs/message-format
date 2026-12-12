@@ -3,37 +3,15 @@
 
 //! High-level formatting wrappers around the bytecode VM.
 
-use alloc::{boxed::Box, string::ToString, vec::Vec};
+use alloc::{boxed::Box, string::ToString};
 use core::fmt;
 
 use crate::runtime::{
     catalog::Catalog,
     error::{FormatError, Trap},
-    value::{Args, MessageArgs, Value},
-    vm::{DiagnosticsSink, FormatSink, Host, MessageHandle, run_bytecode},
+    value::{Args, MessageArgs},
+    vm::{DiagnosticsSink, FormatSink, Host, MessageHandle, VmState},
 };
-
-#[derive(Default)]
-pub(crate) struct VmState {
-    pub(crate) fuel: Option<u64>,
-    pub(crate) values: Vec<super::vm::StoredValue>,
-    pub(crate) stack: Vec<usize>,
-    pub(crate) locals: Vec<usize>,
-    pub(crate) call_args: Vec<Value>,
-    pub(crate) call_options: Vec<(u32, usize)>,
-    pub(crate) markup_options: Vec<(u32, Value)>,
-}
-
-impl VmState {
-    fn clear_execution(&mut self) {
-        self.values.clear();
-        self.stack.clear();
-        self.locals.clear();
-        self.call_args.clear();
-        self.call_options.clear();
-        self.markup_options.clear();
-    }
-}
 
 /// Formatter executes catalog messages with caller-provided arguments and host functions.
 ///
@@ -126,25 +104,15 @@ impl<'a, H: Host> Formatter<'a, H> {
     ) -> Result<(), FormatError> {
         #[cfg(feature = "profiling")]
         profiling::function_scope!();
-        let result = run_bytecode(
+        self.vm.run(
             self.catalog,
             &mut self.host,
             &self.index,
             message.entry_pc,
             args,
-            self.vm.fuel,
-            &mut self.vm.values,
-            &mut self.vm.stack,
-            &mut self.vm.locals,
             sink,
             diagnostics,
-            &mut self.vm.call_args,
-            &mut self.vm.call_options,
-            &mut self.vm.markup_options,
-        );
-        self.vm.clear_execution();
-        result?;
-        Ok(())
+        )
     }
 }
 
@@ -300,31 +268,22 @@ impl<'a, H: Host> MultiFormatter<'a, H> {
             .catalogs
             .get(message.catalog_idx as usize)
             .ok_or(FormatError::Trap(Trap::InvalidCatalogIndex))?;
-        let result = run_bytecode(
+        self.vm.run(
             catalog,
             &mut self.host,
             index,
             message.entry_pc,
             args,
-            self.vm.fuel,
-            &mut self.vm.values,
-            &mut self.vm.stack,
-            &mut self.vm.locals,
             sink,
             diagnostics,
-            &mut self.vm.call_args,
-            &mut self.vm.call_options,
-            &mut self.vm.markup_options,
-        );
-        self.vm.clear_execution();
-        result?;
-        Ok(())
+        )
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use alloc::{string::String, vec};
+    use crate::runtime::Value;
+    use alloc::{string::String, vec, vec::Vec};
 
     use super::*;
     use crate::runtime::catalog::{MessageEntry, build_catalog};
