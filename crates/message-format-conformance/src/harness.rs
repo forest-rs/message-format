@@ -999,6 +999,18 @@ mod tests {
     }
 
     #[test]
+    fn conflicting_currency_emits_a_single_fallback_part() {
+        let mut test = test_case(
+            ".local $p = {42 :currency currency=USD} {{{$p :currency currency=EUR}}}",
+            Some("{$p}"),
+            Some(&["bad-option"]),
+        );
+        test.exp_parts = Some(serde_json::json!([{"type":"fallback","source":"$p"}]));
+        let (passed, detail) = run_wg_test_result(&test);
+        assert!(passed, "{detail}");
+    }
+
+    #[test]
     fn datetime_parts_retain_the_universal_id() {
         let test = WgTest {
             src: "{|2026-01-01| :date u:id=first}".to_string(),

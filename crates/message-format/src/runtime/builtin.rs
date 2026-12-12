@@ -487,6 +487,15 @@ impl BuiltinHostCatalogIndex {
 }
 
 /// Built-in host implementation for a subset of MF2 default functions.
+///
+/// # Currency amounts
+///
+/// Supply a currency code when annotating a number, for example
+/// `{$price :currency currency=USD}`. Later `:currency` annotations on the
+/// resolved amount can change its display and inherit the code. A conflicting
+/// code produces [`MessageFunctionError::BadOption`] and expression fallback.
+/// Codes are case-insensitive. Convert the amount before passing it to
+/// the formatter if a different currency is required.
 #[derive(Debug)]
 pub struct BuiltinHost {
     locale: Locale,
@@ -2540,7 +2549,13 @@ fn resolve_currency<'a>(
         _ => None,
     };
     let currency = match options.get(BuiltinOptionKey::Currency) {
-        Some(code) => code.parse::<CurrencyType>().map_err(|_| bad_option())?,
+        Some(code) => {
+            let code = code.parse::<CurrencyType>().map_err(|_| bad_option())?;
+            if inherited.is_some_and(|options| options.code != code) {
+                return Err(bad_option());
+            }
+            code
+        }
         None => inherited
             .map(|options| options.code)
             .ok_or_else(bad_operand)?,
