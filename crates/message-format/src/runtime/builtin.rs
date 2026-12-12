@@ -10,7 +10,7 @@ use alloc::{
     vec::Vec,
 };
 use core::str::FromStr;
-use core::{array, fmt};
+use core::{fmt, ops::Range};
 
 use fixed_decimal::{Decimal, Sign, SignedRoundingMode, UnsignedRoundingMode};
 use icu_calendar::{Date, Iso};
@@ -41,7 +41,7 @@ use icu_plurals::{PluralCategory, PluralRules};
 use writeable::{Part, PartsWrite, Writeable};
 
 use crate::common::text::{
-    SignDisplay, format_signed_string, parse_number_literal, strip_bidi_controls,
+    SignDisplay, format_signed_string, is_bidi_control, parse_number_literal, strip_bidi_controls,
 };
 use crate::runtime::{
     catalog::Catalog,
@@ -235,59 +235,22 @@ enum BuiltinOptionKey {
     MaximumSignificantDigits,
     NumberingSystem,
     FractionalSecondDigits,
-    HourCycle,
+    HourCycle, // Keep last for BUILTIN_OPTION_KEY_COUNT.
 }
 
-const BUILTIN_OPTION_KEY_COUNT: usize = 37;
+// Only the temporary runtime lookup table needs a slot for every key.
+const BUILTIN_OPTION_KEY_COUNT: usize = BuiltinOptionKey::HourCycle as usize + 1;
 
-impl BuiltinOptionKey {
-    const fn index(self) -> usize {
-        match self {
-            Self::UDir => 0,
-            Self::UId => 25,
-            Self::MinimumFractionDigits => 1,
-            Self::MaximumFractionDigits => 2,
-            Self::SignDisplay => 3,
-            Self::Currency => 4,
-            Self::Add => 5,
-            Self::Subtract => 6,
-            Self::Fails => 7,
-            Self::DecimalPlaces => 8,
-            Self::Select => 9,
-            Self::Style => 10,
-            Self::Notation => 11,
-            Self::UseGrouping => 12,
-            Self::MinimumIntegerDigits => 13,
-            Self::DateStyle => 14,
-            Self::TimeStyle => 15,
-            Self::Year => 16,
-            Self::Month => 17,
-            Self::Day => 18,
-            Self::Hour => 19,
-            Self::Minute => 20,
-            Self::Second => 21,
-            Self::Weekday => 22,
-            Self::Era => 23,
-            Self::TimeZoneName => 24,
-            Self::Length => 26,
-            Self::DateLength => 27,
-            Self::Precision => 28,
-            Self::TimePrecision => 29,
-            Self::CurrencyDisplay => 30,
-            Self::CurrencySign => 31,
-            Self::MinimumSignificantDigits => 32,
-            Self::MaximumSignificantDigits => 33,
-            Self::NumberingSystem => 34,
-            Self::FractionalSecondDigits => 35,
-            Self::HourCycle => 36,
-        }
-    }
+#[derive(Debug)]
+struct StaticOption {
+    key: BuiltinOptionKey,
+    value: Value,
 }
 
 #[derive(Debug, PartialEq, Eq)]
 struct BuiltinEntry {
     func: BuiltinFn,
-    options: [Option<String>; BUILTIN_OPTION_KEY_COUNT],
+    options: Range<usize>,
     select_mode: BuiltinSelectMode,
 }
 
@@ -402,6 +365,8 @@ struct TimeStyleDateTimeFormatterCache {
 #[derive(Debug)]
 pub struct BuiltinHostCatalogIndex {
     by_id: Vec<Option<BuiltinEntry>>,
+    // Each entry indexes its own contiguous slice of the catalog's options.
+    static_options: Vec<StaticOption>,
     option_keys_by_str_id: BTreeMap<u32, BuiltinOptionKey>,
     /// Cached string pool IDs for plural category names, indexed by `category_index()`.
     category_pool_ids: [Option<u32>; 6],
@@ -422,7 +387,7 @@ impl BuiltinHostCatalogIndex {
             }
         }
 
-        // Build function entries from the FUNC chunk.
+        let mut static_options = Vec::new();
         for idx in 0..catalog.func_count() {
             let fn_id =
                 u16::try_from(idx).map_err(|_| FormatError::Trap(Trap::FunctionIdOverflow))?;
@@ -450,7 +415,7 @@ impl BuiltinHostCatalogIndex {
                 by_id.push(None);
                 continue;
             };
-            let mut options = array::from_fn(|_| None);
+            let start = static_options.len();
             for &(key_str_id, value_str_id) in &entry.static_options {
                 let key = catalog
                     .string(key_str_id)
@@ -458,13 +423,24 @@ impl BuiltinHostCatalogIndex {
                 let value = catalog
                     .string(value_str_id)
                     .map_err(|_| FormatError::Trap(Trap::InvalidOptionValueStringId))?;
-                let normalized_key = strip_bidi_controls(key);
-                let Some(option_key) = parse_builtin_option_key(&normalized_key) else {
+                let key = if key.chars().any(is_bidi_control) {
+                    Cow::Owned(strip_bidi_controls(key))
+                } else {
+                    Cow::Borrowed(key)
+                };
+                let Some(key) = parse_builtin_option_key(&key) else {
                     continue;
                 };
-                options[option_key.index()] = Some(strip_bidi_controls(value));
+                let value = if value.chars().any(is_bidi_control) {
+                    Value::Str(strip_bidi_controls(value))
+                } else {
+                    Value::StrRef(value_str_id)
+                };
+                static_options.push(StaticOption { key, value });
             }
-            let select_mode = parse_static_select_mode(builtin, &options);
+            let options = start..static_options.len();
+            let select_mode =
+                parse_static_select_mode(builtin, &static_options[options.clone()], catalog);
             by_id.push(Some(BuiltinEntry {
                 func: builtin,
                 options,
@@ -480,6 +456,7 @@ impl BuiltinHostCatalogIndex {
 
         Ok(Self {
             by_id,
+            static_options,
             option_keys_by_str_id,
             category_pool_ids,
         })
@@ -573,8 +550,7 @@ impl BuiltinHost {
         if matches!(raw_arg, Value::FunctionFallback(_)) {
             return Err(bad_operand());
         }
-        let options =
-            EffectiveOptions::new(&entry.options, opts, catalog, &index.option_keys_by_str_id);
+        let options = EffectiveOptions::new(entry, opts, catalog, index);
         options.validate_keys()?;
         validate_builtin_option_values(entry.func, &options)?;
 
@@ -751,7 +727,7 @@ impl Host for BuiltinHost {
         };
         if !opts.has_raw_options()
             && matches!(entry.func, BuiltinFn::Number | BuiltinFn::Integer)
-            && entry.options.iter().all(Option::is_none)
+            && entry.options.is_empty()
             && let Some(Value::Int(value)) = args.first()
         {
             return Ok(Value::Number(ResolvedNumber::new(
@@ -790,7 +766,7 @@ impl Host for BuiltinHost {
         };
         if matches!(entry.func, BuiltinFn::Number | BuiltinFn::Integer)
             && !opts.has_raw_options()
-            && entry.options.iter().all(Option::is_none)
+            && entry.options.is_empty()
             && let Some(Value::Int(amount)) = args.first()
         {
             self.write_integer(*amount, sink)
@@ -799,7 +775,7 @@ impl Host for BuiltinHost {
         }
         if entry.func == BuiltinFn::Percent
             && !opts.has_raw_options()
-            && entry.options.iter().all(Option::is_none)
+            && entry.options.is_empty()
             && let Some(Value::Int(amount)) = args.first()
         {
             let mut decimal = Decimal::from(*amount);
@@ -831,8 +807,7 @@ impl Host for BuiltinHost {
         if matches!(raw_arg, Value::FunctionFallback(_)) {
             return Err(into_host_call_error(bad_operand()));
         }
-        let options =
-            EffectiveOptions::new(&entry.options, opts, catalog, &index.option_keys_by_str_id);
+        let options = EffectiveOptions::new(entry, opts, catalog, index);
         options.validate_keys().map_err(into_host_call_error)?;
         validate_builtin_option_values(entry.func, &options).map_err(into_host_call_error)?;
         match entry.func {
@@ -899,9 +874,9 @@ impl Host for BuiltinHost {
         };
         if !opts.has_raw_options()
             && matches!(entry.func, BuiltinFn::Number | BuiltinFn::Integer)
-            && entry.options.iter().enumerate().all(|(option, value)| {
-                value.is_none() || option == BuiltinOptionKey::Select.index()
-            })
+            && index.static_options[entry.options.clone()]
+                .iter()
+                .all(|option| option.key == BuiltinOptionKey::Select)
             && let Some(Value::Int(value)) = args.first()
         {
             let rules = match entry.select_mode {
@@ -936,8 +911,7 @@ impl Host for BuiltinHost {
             let Some(raw_arg) = args.first() else {
                 return Err(into_host_call_error(bad_operand()));
             };
-            let options =
-                EffectiveOptions::new(&entry.options, opts, catalog, &index.option_keys_by_str_id);
+            let options = EffectiveOptions::new(entry, opts, catalog, index);
             options.validate_keys().map_err(into_host_call_error)?;
             validate_builtin_option_values(entry.func, &options).map_err(into_host_call_error)?;
             let (_, number) =
@@ -1209,12 +1183,20 @@ fn plain_text<'a>(catalog: &'a Catalog, value: &'a Value) -> Cow<'a, str> {
 
 fn parse_static_select_mode(
     builtin: BuiltinFn,
-    options: &[Option<String>; BUILTIN_OPTION_KEY_COUNT],
+    options: &[StaticOption],
+    catalog: &Catalog,
 ) -> BuiltinSelectMode {
     if !matches!(builtin, BuiltinFn::Number | BuiltinFn::Integer) {
         return BuiltinSelectMode::None;
     }
-    match options[BuiltinOptionKey::Select.index()].as_deref() {
+    let select = options
+        .iter()
+        .rev()
+        .find(|option| option.key == BuiltinOptionKey::Select);
+    match select
+        .map(|option| plain_text(catalog, &option.value))
+        .as_deref()
+    {
         Some("plural") => BuiltinSelectMode::Plural,
         Some("ordinal") => BuiltinSelectMode::Ordinal,
         Some("exact") => BuiltinSelectMode::Exact,
@@ -2933,10 +2915,7 @@ fn format_test_function(
 
 #[derive(Debug)]
 struct EffectiveOptions<'a> {
-    // `base` carries static per-function options compiled from function strings.
-    // Keys are normalized up front to avoid repeated string comparisons in hot paths.
-    base: &'a [Option<String>; BUILTIN_OPTION_KEY_COUNT],
-    runtime: [Option<&'a Value>; BUILTIN_OPTION_KEY_COUNT],
+    values: [Option<&'a Value>; BUILTIN_OPTION_KEY_COUNT],
     runtime_options: FunctionOptions<'a>,
     has_invalid_runtime_key: bool,
     catalog: &'a Catalog,
@@ -2954,12 +2933,19 @@ impl<'a> EffectiveOptions<'a> {
     }
 
     fn new(
-        base: &'a [Option<String>; BUILTIN_OPTION_KEY_COUNT],
+        entry: &BuiltinEntry,
         runtime: FunctionOptions<'a>,
         catalog: &'a Catalog,
-        option_keys_by_str_id: &'a BTreeMap<u32, BuiltinOptionKey>,
+        index: &'a BuiltinHostCatalogIndex,
     ) -> Self {
-        let mut runtime_values = array::from_fn(|_| None);
+        let base = &index.static_options[entry.options.clone()];
+        let option_keys_by_str_id = &index.option_keys_by_str_id;
+        // Overlay runtime values on the static ones. The last occurrence of
+        // a normalized key wins, including keys containing bidi controls.
+        let mut values = [None; BUILTIN_OPTION_KEY_COUNT];
+        for option in base {
+            values[option.key as usize] = Some(&option.value);
+        }
         let mut has_invalid_runtime_key = false;
         for (key_id, value) in runtime.iter() {
             if catalog.pool_string_opt(key_id).is_none() {
@@ -2969,11 +2955,10 @@ impl<'a> EffectiveOptions<'a> {
             let Some(runtime_key) = option_keys_by_str_id.get(&key_id) else {
                 continue;
             };
-            runtime_values[runtime_key.index()] = Some(value);
+            values[*runtime_key as usize] = Some(value);
         }
         Self {
-            base,
-            runtime: runtime_values,
+            values,
             runtime_options: runtime,
             has_invalid_runtime_key,
             catalog,
@@ -2989,21 +2974,12 @@ impl<'a> EffectiveOptions<'a> {
     }
 
     fn get(&self, key: BuiltinOptionKey) -> Option<Cow<'a, str>> {
-        if let Some(value) = self.runtime[key.index()] {
-            return Some(match value {
-                Value::Str(value) => Cow::Borrowed(value.as_str()),
-                Value::StrRef(id) => {
-                    let value = self.catalog.pool_string_opt(*id)?;
-                    Cow::Borrowed(value)
-                }
-                Value::LitRef { off, len } => {
-                    let value = self.catalog.literal_opt(*off, *len)?;
-                    Cow::Borrowed(value)
-                }
-                _ => Cow::Owned(plain_text(self.catalog, value).into_owned()),
-            });
-        }
-        self.base[key.index()].as_deref().map(Cow::Borrowed)
+        let value = self.values[key as usize]?;
+        Some(match value {
+            Value::StrRef(id) => Cow::Borrowed(self.catalog.pool_string_opt(*id)?),
+            Value::LitRef { off, len } => Cow::Borrowed(self.catalog.literal_opt(*off, *len)?),
+            _ => plain_text(self.catalog, value),
+        })
     }
 }
 
@@ -4632,6 +4608,21 @@ mod tests {
             )
             .expect("formatted");
         assert_string_resolved(out, "abc");
+    }
+
+    #[test]
+    fn normalized_options_are_scoped_to_one_function_and_last_wins() {
+        let mut host = builtin_host(&[
+            "number minimumFractionDigits=1 \u{2068}minimumFractionDigits\u{2069}=\u{200e}3",
+            "number",
+            "number minimumFractionDigits=2",
+        ]);
+        for (id, expected) in [(0, "4.200"), (1, "4.2"), (2, "4.20")] {
+            let out = host
+                .call(id, &[Value::Float(4.2)], FunctionOptions::new(&[]))
+                .expect("formatted");
+            assert_number_rendered(&mut host, out, expected);
+        }
     }
 
     #[test]
