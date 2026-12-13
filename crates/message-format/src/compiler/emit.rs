@@ -13,34 +13,49 @@ use alloc::{borrow::Cow, string::String};
 
 use crate::compiler::syntax::ident::is_ignorable_char;
 
-/// Escape plain text for embedding in an MF2 pattern.
+/// Turn plain text into a standalone MF2 message.
 ///
-/// Takes an arbitrary plain string and returns valid MF2 `text` source by
-/// escaping `\` as `\\`, `{` as `\{`, and `}` as `\}`. The pipe character `|`
-/// is a valid `text-char` and is not escaped.
+/// When the first significant character is a dot, quote the whole pattern
+/// so it cannot be parsed as a declaration. This emits only literal text,
+/// even with default bidirectional isolation. Use [`escape_fragment`] when
+/// appending to a pattern or inserting text between placeholders.
 ///
-/// If the first non-whitespace/non-bidi character is `.`, an empty literal
-/// `{||}` is prepended to disambiguate the result from a complex-message
-/// declaration prelude. Whitespace and bidi controls are MF2 `s`
-/// (`%x09 %x0A %x0D %x20 %x3000`) and bidi marks
-/// (`%x061C %x200E %x200F %x2066–2069`), matching the parser's
-/// `skip_optional_whitespace`.
-///
-/// Returns [`Cow::Borrowed`] when no escaping is needed, avoiding allocation on
-/// the common path.
+/// ```
+/// use message_format::compiler::escape_text;
+/// assert_eq!(escape_text(".{note}"), r"{{.\{note\}}}");
+/// ```
 pub fn escape_text(value: &str) -> Cow<'_, str> {
-    let needs_prefix = value.chars().find(|&ch| !is_ignorable_char(ch)) == Some('.');
+    let quote = value.chars().find(|&ch| !is_ignorable_char(ch)) == Some('.');
+    escape(value, quote)
+}
+
+/// Escape plain text inside an MF2 pattern, leaving leading dots alone.
+///
+/// Escapes braces and backslashes. Returns borrowed text when no escaping
+/// is needed. When building an entire message from plain text, use
+/// [`escape_text`] to disambiguate a leading dot.
+///
+/// ```
+/// use message_format::compiler::escape_fragment;
+/// let suffix = escape_fragment(". Use {braces}.");
+/// assert_eq!(format!("{{$name}}{suffix}"), r"{$name}. Use \{braces\}.");
+/// ```
+pub fn escape_fragment(value: &str) -> Cow<'_, str> {
+    escape(value, false)
+}
+
+fn escape(value: &str, quote: bool) -> Cow<'_, str> {
     let interior_extra: usize = value
         .chars()
         .filter(|ch| matches!(ch, '\\' | '{' | '}'))
         .count();
-    let extra = if needs_prefix { 4 } else { 0 } + interior_extra;
+    let extra = if quote { 4 } else { 0 } + interior_extra;
     if extra == 0 {
         return Cow::Borrowed(value);
     }
     let mut out = String::with_capacity(value.len() + extra);
-    if needs_prefix {
-        out.push_str("{||}");
+    if quote {
+        out.push_str("{{");
     }
     for ch in value.chars() {
         match ch {
@@ -49,6 +64,9 @@ pub fn escape_text(value: &str) -> Cow<'_, str> {
             '}' => out.push_str(r"\}"),
             _ => out.push(ch),
         }
+    }
+    if quote {
+        out.push_str("}}");
     }
     Cow::Owned(out)
 }
@@ -100,12 +118,12 @@ mod tests {
 
     #[test]
     fn escape_text_leading_dot_simple() {
-        assert_eq!(escape_text(".hello"), "{||}.hello");
+        assert_eq!(escape_text(".hello"), "{{.hello}}");
     }
 
     #[test]
     fn escape_text_leading_dot_alone() {
-        assert_eq!(escape_text("."), "{||}.");
+        assert_eq!(escape_text("."), "{{.}}");
     }
 
     #[test]
@@ -115,37 +133,37 @@ mod tests {
 
     #[test]
     fn escape_text_leading_dot_with_brace() {
-        assert_eq!(escape_text(".a{b"), r"{||}.a\{b");
+        assert_eq!(escape_text(".a{b"), r"{{.a\{b}}");
     }
 
     #[test]
     fn escape_text_leading_dot_then_newline() {
-        assert_eq!(escape_text(".\n"), "{||}.\n");
+        assert_eq!(escape_text(".\n"), "{{.\n}}");
     }
 
     #[test]
     fn escape_text_leading_space_dot() {
-        assert_eq!(escape_text(" .foo"), "{||} .foo");
+        assert_eq!(escape_text(" .foo"), "{{ .foo}}");
     }
 
     #[test]
     fn escape_text_leading_tab_dot() {
-        assert_eq!(escape_text("\t.foo"), "{||}\t.foo");
+        assert_eq!(escape_text("\t.foo"), "{{\t.foo}}");
     }
 
     #[test]
     fn escape_text_leading_ideographic_space_dot() {
-        assert_eq!(escape_text("\u{3000}.baz"), "{||}\u{3000}.baz");
+        assert_eq!(escape_text("\u{3000}.baz"), "{{\u{3000}.baz}}");
     }
 
     #[test]
     fn escape_text_leading_bidi_mark_dot() {
-        assert_eq!(escape_text("\u{200E}.bar"), "{||}\u{200E}.bar");
+        assert_eq!(escape_text("\u{200E}.bar"), "{{\u{200E}.bar}}");
     }
 
     #[test]
     fn escape_text_mixed_ws_bidi_before_dot() {
-        assert_eq!(escape_text(" \u{200E}.foo"), "{||} \u{200E}.foo");
+        assert_eq!(escape_text(" \u{200E}.foo"), "{{ \u{200E}.foo}}");
     }
 
     #[test]
@@ -161,6 +179,16 @@ mod tests {
     #[test]
     fn escape_text_bidi_only_passthrough() {
         assert_eq!(escape_text("\u{200E}\u{200F}"), "\u{200E}\u{200F}");
+    }
+
+    #[test]
+    fn leading_dot_fragment_composes_with_a_larger_pattern() {
+        let fragment = escape_fragment(".{a}");
+        assert_eq!(
+            format_simple_main(&alloc::format!("prefix{fragment}")),
+            "prefix.{a}"
+        );
+        assert!(matches!(escape_fragment(".abc"), Cow::Borrowed(_)));
     }
 
     #[test]
