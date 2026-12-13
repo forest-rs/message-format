@@ -23,8 +23,8 @@ use crate::compiler::syntax::parser::parse_document;
 use crate::compiler::syntax::span::{SourceContext, byte_to_line_col, quoted_snippet};
 use crate::compiler::syntax::{
     ast::{
-        DeclarationKind, DeclarationNode, DeclarationPayloadNode, MatchVariantNode, VariantKeyKind,
-        VariantKeyNode,
+        DeclarationKind, DeclarationNode, DeclarationPayloadNode, MatchVariantNode, OptionNode,
+        OptionValue, VariantKeyKind, VariantKeyNode,
     },
     ident::{is_identifier, is_ignorable_char, strip_boundary_bidi_controls},
 };
@@ -658,11 +658,11 @@ fn collect_var_refs_from_node(
         }
         crate::compiler::syntax::ast::ExpressionPayloadNode::Call(call) => {
             collect_var_ref(call.operand.name, out);
-            collect_var_refs_from_function_options(&call.function.options, out);
+            collect_var_refs_from_function_options(&call.function.structured_options, out);
         }
         crate::compiler::syntax::ast::ExpressionPayloadNode::Literal(literal) => {
             if let Some(function) = &literal.function {
-                collect_var_refs_from_function_options(&function.options, out);
+                collect_var_refs_from_function_options(&function.structured_options, out);
             }
         }
         crate::compiler::syntax::ast::ExpressionPayloadNode::Markup(_) => {}
@@ -679,20 +679,10 @@ fn collect_var_ref(raw: &str, out: &mut Vec<String>) {
     }
 }
 
-fn collect_var_refs_from_function_options(options: &[&str], out: &mut Vec<String>) {
-    for token in options.iter().map(|it| it.trim()) {
-        let Some((_, value)) = token.split_once('=') else {
-            continue;
-        };
-        let Some(var) = value.strip_prefix('$') else {
-            continue;
-        };
-        let Some(value) = strip_boundary_bidi_controls(var.trim()) else {
-            continue;
-        };
-        let canonical = normalized_name(value).into_owned();
-        if is_identifier(&canonical) {
-            out.push(canonical);
+fn collect_var_refs_from_function_options(options: &[OptionNode<'_>], out: &mut Vec<String>) {
+    for option in options {
+        if let OptionValue::Variable(name) = option.value {
+            collect_var_ref(name, out);
         }
     }
 }
