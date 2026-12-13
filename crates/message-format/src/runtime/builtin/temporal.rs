@@ -59,6 +59,7 @@ pub(super) struct TimeStyleDateTimeFormatterCache {
     pub(super) second: Option<DateTimeFormatter<fieldsets::YMDT>>,
 }
 
+#[inline]
 pub(super) fn resolve(
     host: &mut BuiltinHost,
     function: BuiltinFn,

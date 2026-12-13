@@ -33,6 +33,7 @@ pub(super) struct CachedCurrencyFormatter {
     formatter: CurrencyFormatter<DecimalFormatter>,
 }
 
+#[inline]
 pub(super) fn resolve(
     host: &mut BuiltinHost,
     value: &Value,

@@ -52,6 +52,7 @@ pub(super) struct CachedPercentFormatter {
 }
 
 impl BuiltinHost {
+    #[inline]
     pub(super) fn write_integer(
         &mut self,
         value: i64,
@@ -68,6 +69,7 @@ impl BuiltinHost {
         Ok(())
     }
 
+    #[inline]
     pub(super) fn write_integer_percent(
         &mut self,
         amount: i64,

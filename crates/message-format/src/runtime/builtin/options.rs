@@ -147,6 +147,7 @@ impl<'a> EffectiveOptions<'a> {
         Ok(direction.or_inherit(operand))
     }
 
+    #[inline]
     pub(super) fn get(&self, key: BuiltinOptionKey) -> Option<Cow<'a, str>> {
         let value = self.values[key as usize]?;
         Some(match value {
