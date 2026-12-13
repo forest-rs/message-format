@@ -938,6 +938,7 @@ dependencies = [
  "icu_locale_core",
  "icu_normalizer",
  "icu_plurals",
+ "icu_provider",
  "profiling",
  "serde",
  "toml",

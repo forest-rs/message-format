@@ -14,6 +14,7 @@ description = "Compile and format message-format catalogs."
 [features]
 default = ["std"]
 std = []
+sync = ["dep:icu_provider"]
 compile = [
     "dep:hashbrown",
     "dep:serde",
@@ -51,6 +52,7 @@ icu_normalizer = { default-features = false, features = [
 icu_plurals = { default-features = false, features = [
     "compiled_data",
 ], version = "2.4.0" }
+icu_provider = { default-features = false, features = ["sync"], optional = true, version = "2.4.0" }
 writeable = { default-features = false, version = "0.6.4" }
 
 # compile (optional)

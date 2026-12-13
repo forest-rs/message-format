@@ -77,6 +77,14 @@
 //! # }
 //! ```
 //!
+//! # Threads
+//!
+//! [`Catalog`] is always `Send + Sync`. Enable `sync` to move a
+//! [`MessageFormatter`] between threads or keep one in a shared pool.
+//! This opts into ICU4X's atomic reference counting and works without `std`
+//! on targets with pointer-sized atomics. Formatting requires mutable access,
+//! so use one formatter per worker for concurrent requests.
+//!
 //! # Rich Output
 //!
 //! Use [`MessageFormatter::format_by_id`] for best-effort text or
@@ -95,6 +103,9 @@ extern crate alloc;
 extern crate std;
 
 pub use icu_locale_core::Locale;
+// The dependency selects ICU4X's thread-safe data representation.
+#[cfg(feature = "sync")]
+use icu_provider as _;
 
 pub mod runtime;
 
@@ -112,6 +123,14 @@ pub use args::MessageArgs;
 pub use catalog::{CatalogBundle, CatalogSet, CatalogSetError, LocalizedCatalog, LookupError};
 pub use formatter::{MessageFormatter, PreparedMessage};
 pub use runtime::Catalog;
+
+#[cfg(all(test, feature = "sync"))]
+#[test]
+fn sync_enables_thread_safe_formatters() {
+    fn assert_send_sync<T: Send + Sync>() {}
+    assert_send_sync::<runtime::BuiltinHost>();
+    assert_send_sync::<MessageFormatter<'static>>();
+}
 
 #[cfg(test)]
 mod tests {
