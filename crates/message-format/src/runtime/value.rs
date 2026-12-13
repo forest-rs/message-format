@@ -547,7 +547,10 @@ impl<'a> MessageArgs<'a> {
         name: &str,
         value: impl Into<Value>,
     ) -> Result<Option<Value>, ArgNameError> {
-        let key = self.lookup(name)?;
+        let key = self
+            .catalog
+            .argument_id(name)
+            .ok_or_else(|| ArgNameError { name: name.into() })?;
         Ok(self.insert_id(key, value.into()))
     }
 
@@ -583,23 +586,44 @@ impl<'a> MessageArgs<'a> {
     pub fn into_vec(self) -> Vec<(StrId, Value)> {
         self.values
     }
+}
 
-    fn lookup(&self, name: &str) -> Result<StrId, ArgNameError> {
+impl Catalog {
+    // Resolve all canonically equivalent spellings to the same pool entry.
+    pub(crate) fn argument_id(&self, name: &str) -> Option<StrId> {
         let normalized = normalized_name(name);
-        if let Some(id) = self.catalog.string_id(&normalized) {
-            return Ok(id);
+        if let Some(id) = self.string_id(&normalized) {
+            return Some(id);
         }
         // The compiler preserves the original spelling of source variables.
         let nfc = ComposingNormalizer::new_nfc();
-        (0..self.catalog.string_count())
-            .find_map(|index| {
-                let id = StrId::try_from(index).ok()?;
-                let candidate = self.catalog.pool_string_opt(id)?;
-                (!candidate.is_ascii()
-                    && nfc.normalize_iter(candidate.chars()).eq(normalized.chars()))
+        (0..self.string_count()).find_map(|index| {
+            let id = StrId::try_from(index).ok()?;
+            let candidate = self.pool_string_opt(id)?;
+            (!candidate.is_ascii() && nfc.normalize_iter(candidate.chars()).eq(normalized.chars()))
                 .then_some(id)
-            })
-            .ok_or_else(|| ArgNameError { name: name.into() })
+        })
+    }
+
+    // Compare just the supplied names when an exact ID misses. This also
+    // covers different spellings of one variable within the same message.
+    pub(crate) fn equivalent_argument<'a>(
+        &self,
+        key: StrId,
+        mut values: impl Iterator<Item = (StrId, &'a Value)>,
+    ) -> Option<&'a Value> {
+        let name = self.pool_string_opt(key)?;
+        let ascii = name.is_ascii();
+        let nfc = ComposingNormalizer::new_nfc();
+        values.find_map(|(id, value)| {
+            let candidate = self.pool_string_opt(id)?;
+            if ascii && candidate.is_ascii() {
+                return None;
+            }
+            nfc.normalize_iter(name.chars())
+                .eq(nfc.normalize_iter(candidate.chars()))
+                .then_some(value)
+        })
     }
 }
 
@@ -642,18 +666,8 @@ impl Args for MessageArgs<'_> {
         if let Some(value) = Args::get_ref(self.values.as_slice(), key) {
             return Some(value);
         }
-        let name = self.catalog.pool_string_opt(key)?;
-        let ascii = name.is_ascii();
-        let nfc = ComposingNormalizer::new_nfc();
-        self.values.iter().find_map(|(id, value)| {
-            let candidate = self.catalog.pool_string_opt(*id)?;
-            if ascii && candidate.is_ascii() {
-                return None;
-            }
-            nfc.normalize_iter(name.chars())
-                .eq(nfc.normalize_iter(candidate.chars()))
-                .then_some(value)
-        })
+        self.catalog
+            .equivalent_argument(key, self.values.iter().map(|(id, value)| (*id, value)))
     }
 }
 

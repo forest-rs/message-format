@@ -80,7 +80,8 @@
 //! Use [`MessageFormatter::format_by_id`] for best-effort text or
 //! [`MessageFormatter::format_by_id_strict`] when a formatting diagnostic
 //! should trigger your own fallback. For repeated calls, resolve the message
-//! once with [`MessageFormatter::resolve`].
+//! once with [`MessageFormatter::resolve`]. If the argument names are also
+//! fixed, [`MessageFormatter::prepare`] lets you supply just the values.
 //! [`MessageFormatter::format_to`] accepts a reusable string or a custom
 //! [`runtime::FormatSink`] for markup. Supply a [`runtime::DiagnosticsSink`]
 //! to distinguish clean output from successful fallback rendering.
@@ -107,7 +108,7 @@ mod common;
 mod formatter;
 pub use args::MessageArgs;
 pub use catalog::{CatalogBundle, LocalizedCatalog, LookupError};
-pub use formatter::MessageFormatter;
+pub use formatter::{MessageFormatter, PreparedMessage};
 pub use runtime::Catalog;
 
 #[cfg(test)]

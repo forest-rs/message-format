@@ -7,6 +7,9 @@ use icu_locale_core::Locale;
 
 use crate::{Catalog, MessageArgs, runtime};
 
+mod prepared;
+pub use prepared::PreparedMessage;
+
 #[derive(Default)]
 struct FirstDiagnostic(Option<runtime::FormatError>);
 
@@ -14,6 +17,15 @@ impl runtime::DiagnosticsSink for FirstDiagnostic {
     fn record(&mut self, error: runtime::FormatError) {
         self.0.get_or_insert(error);
     }
+}
+
+fn strict_text(
+    render: impl FnOnce(&mut String, &mut FirstDiagnostic) -> Result<(), runtime::FormatError>,
+) -> Result<String, runtime::FormatError> {
+    let mut out = String::new();
+    let mut first = FirstDiagnostic::default();
+    render(&mut out, &mut first)?;
+    first.0.map_or(Ok(out), Err)
 }
 
 /// Reusable formatter that resolves messages across one or more catalogs.
@@ -119,7 +131,8 @@ impl<'a> MessageFormatter<'a> {
     /// Searches catalogs in the order they were provided and returns a handle
     /// to the first catalog that contains the message. Reuse the returned
     /// handle across repeated formatting calls to avoid per-call lookup.
-    /// Use it only with the formatter that returned it. Handles store a
+    /// To also bind the argument names once, use [`Self::prepare`].
+    /// Use the handle only with the formatter that returned it. Handles store a
     /// catalog slot and entry point and cannot detect a different formatter.
     pub fn resolve(
         &self,
@@ -160,10 +173,7 @@ impl<'a> MessageFormatter<'a> {
         message: runtime::MultiMessageHandle,
         args: &MessageArgs,
     ) -> Result<String, runtime::FormatError> {
-        let mut out = String::new();
-        let mut first = FirstDiagnostic::default();
-        self.format_to(message, args, &mut out, Some(&mut first))?;
-        first.0.map_or(Ok(out), Err)
+        strict_text(|out, first| self.format_to(message, args, out, Some(first)))
     }
 
     /// Append a resolved message to a [`String`] or stream it to a

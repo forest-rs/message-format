@@ -274,7 +274,8 @@ pub enum Trap {
     InvalidLocalSlot,
     /// An internal execution-value index was outside the value arena.
     InvalidValueIndex,
-    /// A multi-formatter catalog slot index was out of range.
+    /// A catalog slot is out of range or holds a different catalog than
+    /// the one used to prepare a message.
     InvalidCatalogIndex,
 }
 
