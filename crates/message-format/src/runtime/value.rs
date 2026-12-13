@@ -142,11 +142,12 @@ pub(crate) struct CurrencyLayout {
 }
 
 /// Currency options retained across annotations of a resolved currency value.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ResolvedCurrencyOptions {
     pub(crate) code: CurrencyType,
     pub(crate) display: CurrencyDisplay,
     pub(crate) sign: CurrencySign,
+    pub(crate) fraction_digits: Option<u8>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

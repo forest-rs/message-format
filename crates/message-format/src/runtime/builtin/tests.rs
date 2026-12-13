@@ -579,6 +579,71 @@ fn currency_preserves_localized_signs_and_zero_fraction_currencies() {
 }
 
 #[test]
+fn currency_precision_uses_the_original_amount_and_resets_to_currency_defaults() {
+    let mut host = builtin_host(&[
+        "currency currency=EUR fractionDigits=0",
+        "currency",
+        "currency fractionDigits=3",
+        "currency fractionDigits=auto",
+    ]);
+    let amount = host
+        .call(0, &[Value::from("999.9945")], FunctionOptions::new(&[]))
+        .unwrap();
+    let integer = host.structured(&amount);
+    assert_eq!(integer.value, "€1,000");
+    assert!(!integer.fields.iter().any(|(kind, _)| kind == "fraction"));
+    for (id, expected) in [
+        (1, "€1,000"),
+        (2, "€999.995"),
+        (3, "€999.99"),
+        (1, "€1,000"),
+    ] {
+        let result = host
+            .call(
+                id,
+                core::slice::from_ref(&amount),
+                FunctionOptions::new(&[]),
+            )
+            .unwrap();
+        assert_eq!(host.structured(&result).value, expected);
+    }
+}
+
+#[test]
+fn currency_precision_controls_plural_selection_and_accepts_dynamic_digits() {
+    let mut host = builtin_host_with_funcs(
+        &["currency currency=USD currencyDisplay=name"],
+        &["fractionDigits"],
+    );
+    let digits = host.catalog.string_id("fractionDigits").unwrap();
+    for (value, expected) in [(0, "1 US dollar"), (2, "1.00 US dollars")] {
+        let result = host
+            .call(
+                0,
+                &[Value::Int(1)],
+                FunctionOptions::new(&[(digits, Value::Int(value))]),
+            )
+            .unwrap();
+        assert_eq!(host.structured(&result).value, expected);
+    }
+    for invalid in ["-1", "+1", "01", "1.5", "bogus", "100"] {
+        let mut errors = Vec::new();
+        let result = Host::call(
+            &mut host.host,
+            &host.catalog,
+            &host.index,
+            0,
+            &[Value::Int(1)],
+            FunctionOptions::new(&[(digits, Value::from(invalid))]),
+            &mut |error| errors.push(error),
+        )
+        .unwrap();
+        assert_eq!(errors, [MessageFunctionError::BadOption]);
+        assert_eq!(host.structured(&result).value, "1.00 US dollars");
+    }
+}
+
+#[test]
 fn direct_currency_matches_resolved_output() {
     #[derive(Default)]
     struct ExpressionEvents(Vec<String>);
@@ -605,6 +670,8 @@ fn direct_currency_matches_resolved_output() {
             "currency currency=EUR currencyDisplay=never",
             "currency currency=USD currencySign=accounting",
             "currency currency=JPY currencyDisplay=code",
+            "currency currency=JPY fractionDigits=3",
+            "currency currency=USD fractionDigits=0 currencySign=accounting",
         ] {
             let mut host = builtin_host(&[function]);
             host.host = BuiltinHost::new(&tag.parse().expect("locale")).expect("host");
