@@ -70,7 +70,7 @@ fn run_case(case: &Case) -> Result<(), String> {
             let parsed = locale
                 .parse::<Locale>()
                 .map_err(|err| format!("invalid locale {locale}: {err:?}"))?;
-            let host = message_format::runtime::BuiltinHost::new(&parsed)
+            let host = message_format::runtime::BuiltinHost::for_conformance(&parsed)
                 .map_err(|err| format!("builtin host failed: {err:?}"))?;
             let mut formatter = Formatter::new(&catalog, host)
                 .map_err(|err| format!("formatter failed: {err:?}"))?;
@@ -475,7 +475,7 @@ fn run_wg_test_result(test: &WgTest) -> (bool, String) {
                     return (false, format!("init-error:locale:{locale}"));
                 }
             };
-            let host = match message_format::runtime::BuiltinHost::new(&parsed) {
+            let host = match message_format::runtime::BuiltinHost::for_conformance(&parsed) {
                 Ok(host) => host,
                 Err(error) => {
                     return (false, format!("init-error:builtin-host:{error:?}"));

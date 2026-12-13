@@ -168,8 +168,10 @@ pub enum UnsupportedOperation {
 pub enum ImplementationFailure {
     /// A host-provided function failed for implementation-defined reasons.
     Host,
+    #[cfg(any(test, feature = "conformance"))]
     /// The builtin `test:select` function was instructed to fail.
     TestSelect,
+    #[cfg(any(test, feature = "conformance"))]
     /// The builtin `test:format` function was instructed to fail.
     TestFormat,
 }
@@ -444,7 +446,9 @@ impl fmt::Display for ImplementationFailure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Host => f.write_str("implementation-defined host function failure"),
+            #[cfg(any(test, feature = "conformance"))]
             Self::TestSelect => f.write_str("test:select failed"),
+            #[cfg(any(test, feature = "conformance"))]
             Self::TestFormat => f.write_str("test:format failed"),
         }
     }

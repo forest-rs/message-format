@@ -51,13 +51,16 @@ use crate::runtime::{
         CurrencyDisplay, CurrencyLayout, CurrencySign, DateTimePart, NumberFormatOptions,
         NumberGrouping, NumberLayout, NumberNotation, NumberSelection, NumberSignDisplay,
         NumberStyle, NumberValue, ResolvedCurrencyOptions, ResolvedFormatted, ResolvedNumber,
-        ResolvedPresentation, ResolvedSelect, ResolvedString, Value, ValueDirection,
+        ResolvedPresentation, ResolvedString, Value, ValueDirection,
     },
     vm::{
         ExpressionWriter, FormatDirection, FormatField, FormatFieldKind, FormatSink,
         FormattedValue, FormattedValueKind, FunctionOptions, Host, format_i64,
     },
 };
+
+#[cfg(any(test, feature = "conformance"))]
+mod conformance;
 
 const MAX_EXACT_I64_IN_F64: i64 = 9_007_199_254_740_992;
 
@@ -283,9 +286,8 @@ enum BuiltinFn {
     Percent,
     Currency,
     Offset,
-    TestSelect,
-    TestFunction,
-    TestFormat,
+    #[cfg(any(test, feature = "conformance"))]
+    Test(conformance::TestFn),
     Date,
     Time,
     DateTime,
@@ -301,7 +303,9 @@ enum BuiltinOptionKey {
     Currency,
     Add,
     Subtract,
+    #[cfg(any(test, feature = "conformance"))]
     Fails,
+    #[cfg(any(test, feature = "conformance"))]
     DecimalPlaces,
     Select,
     Style,
@@ -478,7 +482,7 @@ impl BuiltinHostCatalogIndex {
             .ok_or(HostCallError::UnknownFunction { fn_id })
     }
 
-    fn new(catalog: &Catalog) -> Result<Self, FormatError> {
+    fn new(catalog: &Catalog, host: &BuiltinHost) -> Result<Self, FormatError> {
         let mut by_id = Vec::with_capacity(catalog.func_count());
         let mut static_options = Vec::new();
         for idx in 0..catalog.func_count() {
@@ -490,21 +494,7 @@ impl BuiltinHostCatalogIndex {
             let func_name = catalog
                 .string(entry.name_str_id)
                 .map_err(|_| FormatError::Trap(Trap::InvalidFunctionNameStringId))?;
-            let Some(builtin) = (match func_name {
-                "string" => Some(BuiltinFn::String),
-                "number" => Some(BuiltinFn::Number),
-                "integer" => Some(BuiltinFn::Integer),
-                "percent" => Some(BuiltinFn::Percent),
-                "currency" => Some(BuiltinFn::Currency),
-                "offset" => Some(BuiltinFn::Offset),
-                "test:select" => Some(BuiltinFn::TestSelect),
-                "test:function" => Some(BuiltinFn::TestFunction),
-                "test:format" => Some(BuiltinFn::TestFormat),
-                "date" => Some(BuiltinFn::Date),
-                "time" => Some(BuiltinFn::Time),
-                "datetime" => Some(BuiltinFn::DateTime),
-                _ => None,
-            }) else {
+            let Some(builtin) = host.lookup(func_name) else {
                 by_id.push(None);
                 continue;
             };
@@ -622,10 +612,15 @@ pub struct BuiltinHost {
     cardinal_rules: PluralRules,
     ordinal_rules: PluralRules,
     icu_formatters: IcuFormatterCache,
+    #[cfg(any(test, feature = "conformance"))]
+    conformance: bool,
 }
 
 impl BuiltinHost {
     /// Build a host for a given locale.
+    ///
+    /// The WG suite's `test:*` functions remain unknown to this host even if
+    /// another workspace dependency enables the `conformance` feature.
     ///
     /// Returns:
     /// - `FormatError::Trap(Trap::UnsupportedLocale)` when ICU plural rules are unavailable.
@@ -648,7 +643,38 @@ impl BuiltinHost {
             cardinal_rules,
             ordinal_rules,
             icu_formatters: IcuFormatterCache::default(),
+            #[cfg(any(test, feature = "conformance"))]
+            conformance: false,
         })
+    }
+
+    #[cfg(any(test, feature = "conformance"))]
+    /// Build a host for the `MessageFormat` working group's test fixtures.
+    ///
+    /// The `conformance` feature exposes this constructor. It adds
+    /// `test:select`, `test:function` and `test:format` to the standard
+    /// functions. Use [`Self::new`] for application catalogs.
+    pub fn for_conformance(locale: &Locale) -> Result<Self, FormatError> {
+        let mut host = Self::new(locale)?;
+        host.conformance = true;
+        Ok(host)
+    }
+
+    fn lookup(&self, name: &str) -> Option<BuiltinFn> {
+        match name {
+            "string" => Some(BuiltinFn::String),
+            "number" => Some(BuiltinFn::Number),
+            "integer" => Some(BuiltinFn::Integer),
+            "percent" => Some(BuiltinFn::Percent),
+            "currency" => Some(BuiltinFn::Currency),
+            "offset" => Some(BuiltinFn::Offset),
+            "date" => Some(BuiltinFn::Date),
+            "time" => Some(BuiltinFn::Time),
+            "datetime" => Some(BuiltinFn::DateTime),
+            #[cfg(any(test, feature = "conformance"))]
+            _ if self.conformance => conformance::TestFn::parse(name).map(BuiltinFn::Test),
+            _ => None,
+        }
     }
 
     fn default_text<'a>(&mut self, catalog: &Catalog, value: &'a Value) -> Option<Cow<'a, str>> {
@@ -784,16 +810,8 @@ impl BuiltinHost {
                 )
             }
             BuiltinFn::Offset => Value::Number(resolve_offset(raw_arg, catalog, &options)?),
-            BuiltinFn::TestSelect => Value::ResolvedSelect(Box::new(ResolvedSelect::new(
-                format_test_select(raw_arg, catalog, &options, selecting)?,
-            ))),
-            BuiltinFn::TestFunction => format_test_function(raw_arg, catalog, &options)?,
-            BuiltinFn::TestFormat if selecting => {
-                return Err(implementation_failure(ImplementationFailure::TestFormat));
-            }
-            BuiltinFn::TestFormat => Value::ResolvedSelect(Box::new(ResolvedSelect::new(
-                format_test_select(raw_arg, catalog, &options, false)?,
-            ))),
+            #[cfg(any(test, feature = "conformance"))]
+            BuiltinFn::Test(function) => function.apply(raw_arg, &options, selecting)?,
             BuiltinFn::Date | BuiltinFn::Time | BuiltinFn::DateTime => {
                 let mut output = DateTimeOutput::new(entry.func, opts.needs_fields());
                 let operand = render_temporal(self, entry.func, raw_arg, &options, &mut output)?;
@@ -846,7 +864,7 @@ impl Host for BuiltinHost {
     type CatalogIndex = BuiltinHostCatalogIndex;
 
     fn index(&mut self, catalog: &Catalog) -> Result<BuiltinHostCatalogIndex, FormatError> {
-        BuiltinHostCatalogIndex::new(catalog)
+        BuiltinHostCatalogIndex::new(catalog, self)
     }
 
     fn function_is_known(
@@ -1175,6 +1193,7 @@ fn plain_text<'a>(catalog: &'a Catalog, value: &'a Value) -> Cow<'a, str> {
             .unwrap_or_else(|| Cow::Owned(format!("{off}:{len}"))),
         Value::Number(number) => Cow::Owned(number.text()),
         Value::Formatted(value) => Cow::Borrowed(value.text()),
+        #[cfg(any(test, feature = "conformance"))]
         Value::ResolvedSelect(value) => Cow::Borrowed(value.text()),
     }
 }
@@ -1238,6 +1257,7 @@ fn value_text<'a>(catalog: &'a Catalog, value: &'a Value) -> Option<&'a str> {
         Value::Str(value) => Some(value),
         Value::StrRef(id) => catalog.pool_string_opt(*id),
         Value::LitRef { off, len } => catalog.literal_opt(*off, *len),
+        #[cfg(any(test, feature = "conformance"))]
         Value::ResolvedSelect(value) => Some(value.text()),
         Value::String(value) => Some(value.text()),
         Value::Formatted(value) => value_text(catalog, &value.source),
@@ -2227,7 +2247,9 @@ fn parse_builtin_option_key(value: &str) -> Option<BuiltinOptionKey> {
         "currency" => BuiltinOptionKey::Currency,
         "add" => BuiltinOptionKey::Add,
         "subtract" => BuiltinOptionKey::Subtract,
+        #[cfg(any(test, feature = "conformance"))]
         "fails" => BuiltinOptionKey::Fails,
+        #[cfg(any(test, feature = "conformance"))]
         "decimalPlaces" => BuiltinOptionKey::DecimalPlaces,
         "select" => BuiltinOptionKey::Select,
         "style" => BuiltinOptionKey::Style,
@@ -2305,10 +2327,9 @@ fn validate_builtin_option_values(
         | BuiltinFn::Integer
         | BuiltinFn::String
         | BuiltinFn::Percent
-        | BuiltinFn::Offset
-        | BuiltinFn::TestSelect
-        | BuiltinFn::TestFunction
-        | BuiltinFn::TestFormat => {}
+        | BuiltinFn::Offset => {}
+        #[cfg(any(test, feature = "conformance"))]
+        BuiltinFn::Test(_) => {}
     }
     Ok(())
 }
@@ -2493,18 +2514,6 @@ fn apply_minimum_integer_digits(value: String, min: Option<usize>) -> String {
         out.push_str(suffix);
     }
     out
-}
-
-fn numeric_operand(value: &Value, catalog: &Catalog) -> Result<f64, FormatError> {
-    let value = numeric_source(value);
-    match value {
-        Value::Int(v) => exact_i64_to_f64(*v),
-        Value::Float(v) => Ok(*v),
-        Value::Number(number) => number.text().parse::<f64>().map_err(|_| bad_operand()),
-        _ => value_text(catalog, value)
-            .and_then(parse_number_literal)
-            .ok_or_else(bad_operand),
-    }
 }
 
 fn multiply_decimal_by_100(value: &str) -> Result<String, FormatError> {
@@ -2977,55 +2986,6 @@ fn decimal_scaled_integer(value: &Decimal) -> Result<(i128, u32), FormatError> {
         magnitude
     };
     Ok((signed, scale))
-}
-
-fn format_test_select(
-    value: &Value,
-    catalog: &Catalog,
-    options: &EffectiveOptions<'_>,
-    selecting: bool,
-) -> Result<String, FormatError> {
-    if selecting
-        && options
-            .get(BuiltinOptionKey::Fails)
-            .is_some_and(|it| it == "select")
-    {
-        return Err(implementation_failure(ImplementationFailure::TestSelect));
-    }
-    // Preserve only an explicitly resolved test-select value. Raw strings
-    // still follow the ordinary numeric conversion path below.
-    if options.get(BuiltinOptionKey::DecimalPlaces).is_none()
-        && let Value::ResolvedSelect(value) = value
-    {
-        return Ok(value.text().to_string());
-    }
-    let number = numeric_operand(value, catalog)?;
-    if let Some(raw) = options.get(BuiltinOptionKey::DecimalPlaces) {
-        let dp = raw.parse::<usize>().map_err(|_| bad_option())?;
-        if dp > 3 {
-            return Err(bad_option());
-        }
-        Ok(format!("{number:.dp$}"))
-    } else {
-        Ok(number.to_string())
-    }
-}
-
-fn format_test_function(
-    value: &Value,
-    catalog: &Catalog,
-    options: &EffectiveOptions<'_>,
-) -> Result<Value, FormatError> {
-    if options
-        .get(BuiltinOptionKey::Fails)
-        .is_some_and(|it| it == "format")
-    {
-        if numeric_operand(value, catalog).is_ok() {
-            return Err(bad_option());
-        }
-        return Err(bad_operand());
-    }
-    Ok(Value::Str(plain_text(catalog, value).into_owned()))
 }
 
 #[derive(Debug)]
@@ -3683,16 +3643,6 @@ fn time_field_set(precision: TimePrecisionBucket) -> fieldsets::T {
 
 fn datetime_field_set(date_style: Length, time_precision: TimePrecisionBucket) -> fieldsets::YMDT {
     date_field_set(date_style).with_time(icu_time_precision(time_precision))
-}
-
-fn exact_i64_to_f64(value: i64) -> Result<f64, FormatError> {
-    // Math-heavy builtin paths still use f64 internally. Reject integers that
-    // would lose precision instead of silently rounding through the cast.
-    if value.unsigned_abs() <= MAX_EXACT_I64_IN_F64 as u64 {
-        Ok(value as f64)
-    } else {
-        Err(bad_operand())
-    }
 }
 
 fn truncate_decimal_text(value: &str) -> Option<String> {
@@ -4383,8 +4333,34 @@ mod tests {
     }
 
     #[test]
+    fn test_functions_require_an_explicit_conformance_host() {
+        let ordinary = builtin_host(&[
+            "test:select",
+            "test:function",
+            "test:format",
+            "test:undefined",
+        ]);
+        let mut suite = BuiltinHost::for_conformance(&ordinary.host.locale).unwrap();
+        let index = suite.index(ordinary.catalog).unwrap();
+        for id in 0..4 {
+            assert_eq!(
+                ordinary
+                    .host
+                    .function_is_known(ordinary.catalog, &ordinary.index, id),
+                Some(false)
+            );
+            assert_eq!(
+                suite.function_is_known(ordinary.catalog, &index, id),
+                Some(id < 3)
+            );
+        }
+    }
+
+    #[test]
     fn test_select_preserves_only_explicitly_resolved_precision() {
         let mut host = builtin_host(&["test:select decimalPlaces=1", "test:select"]);
+        host.host = BuiltinHost::for_conformance(&host.host.locale).unwrap();
+        host.index = host.host.index(host.catalog).unwrap();
         let resolved = host
             .call(0, &[Value::Int(1)], FunctionOptions::new(&[]))
             .expect("resolved selector");

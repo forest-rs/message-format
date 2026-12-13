@@ -2211,6 +2211,7 @@ enum ValueView<'a> {
     Text(&'a str),
     ExactText(&'a str),
     Fallback(&'a str),
+    #[cfg(any(test, feature = "conformance"))]
     ResolvedSelect(&'a str),
     Formatted(&'a str),
     Number(&'a ResolvedNumber),
@@ -2229,6 +2230,7 @@ impl<'a> ValueView<'a> {
             Value::Fallback(id) => catalog.pool_string_opt(*id).map(Self::Fallback),
             Value::FunctionFallback(id) => catalog.pool_string_opt(*id).map(Self::Fallback),
             Value::LitRef { off, len } => catalog.literal_opt(*off, *len).map(Self::Text),
+            #[cfg(any(test, feature = "conformance"))]
             Value::ResolvedSelect(value) => Some(Self::ResolvedSelect(value.text())),
             Value::Formatted(value) => Some(Self::Formatted(value.text())),
             Value::Number(value) => Some(Self::Number(value)),
@@ -2246,6 +2248,7 @@ impl<'a> ValueView<'a> {
             Self::Float(v) => sink.expression(&v.to_string()),
             Self::Text(v) | Self::ExactText(v) => emit_string_expression(sink, v),
             Self::Fallback(v) => emit_fallback(sink, v),
+            #[cfg(any(test, feature = "conformance"))]
             Self::ResolvedSelect(v) => sink.expression(v),
             Self::Formatted(v) => sink.expression(v),
             Self::Number(v) => match &v.value {
@@ -2266,11 +2269,11 @@ impl<'a> ValueView<'a> {
         let number: &dyn fmt::Display = match self {
             Self::Null => return Some(""),
             Self::Bool(v) => return Some(if v { "true" } else { "false" }),
-            Self::Text(v)
-            | Self::ExactText(v)
-            | Self::Fallback(v)
-            | Self::ResolvedSelect(v)
-            | Self::Formatted(v) => return Some(v),
+            Self::Text(v) | Self::ExactText(v) | Self::Fallback(v) | Self::Formatted(v) => {
+                return Some(v);
+            }
+            #[cfg(any(test, feature = "conformance"))]
+            Self::ResolvedSelect(v) => return Some(v),
             Self::Int(ref v) => v,
             Self::Float(ref v) => v,
             Self::Number(v) => match &v.value {
@@ -2300,6 +2303,7 @@ impl<'a> ValueView<'a> {
             Self::Float(value) => string_value_matches_case(&value.to_string(), case),
             Self::Text(value) => string_value_matches_case(value, case),
             Self::ExactText(value) => string_key_match(value, case),
+            #[cfg(any(test, feature = "conformance"))]
             Self::ResolvedSelect(value) => value == case,
             Self::Number(number) if number.selection == NumberSelection::Invalid => false,
             Self::Number(number) => match &number.value {
@@ -2328,6 +2332,7 @@ impl<'a> ValueView<'a> {
             Self::Text(v) => v.is_empty(),
             Self::ExactText(v) => v.is_empty(),
             Self::Fallback(v) => v.is_empty(),
+            #[cfg(any(test, feature = "conformance"))]
             Self::ResolvedSelect(v) => v == "0",
             Self::Formatted(v) => v.is_empty(),
             Self::Number(v) => match &v.value {

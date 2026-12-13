@@ -20,6 +20,7 @@ compile = [
     "dep:toml",
 ]
 profiling = ["dep:profiling"]
+conformance = []
 
 [dependencies]
 # always-on (runtime)

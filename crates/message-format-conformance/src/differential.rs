@@ -92,7 +92,7 @@ pub fn observe(case: &DifferentialCase) -> DifferentialObservation {
         Ok(locale) => locale,
         Err(error) => return internal_observation(case, format!("locale:{error:?}")),
     };
-    let host = match message_format::runtime::BuiltinHost::new(&locale) {
+    let host = match message_format::runtime::BuiltinHost::for_conformance(&locale) {
         Ok(host) => host,
         Err(error) => return internal_observation(case, format!("host:{error:?}")),
     };
