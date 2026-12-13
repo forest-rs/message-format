@@ -9,7 +9,7 @@ use core::ops::Range;
 use crate::common::text::is_bidi_control;
 use crate::compiler::compile::CompileError;
 use crate::compiler::syntax::ast::{
-    AttributeNode, CallExpressionNode, DeclarationKind, DeclarationNode, DeclarationPayloadNode,
+    CallExpressionNode, DeclarationKind, DeclarationNode, DeclarationPayloadNode,
     ExpressionDiagnosticHint, ExpressionNode, ExpressionPayloadNode, FunctionSpecNode,
     LiteralExpressionNode, MarkupKind, MarkupNode, MatchParseError, MatchVariantNode, OptionNode,
     OptionValue, PatternNode, PatternSegmentNode, SyntaxDocument, VarExpressionNode,
@@ -397,7 +397,6 @@ impl<'a> Parser<'a> {
         let name = self.parse_identifier()?;
         let name_span = name_start..self.pos;
 
-        let mut attributes = Vec::new();
         let mut options = Vec::new();
 
         loop {
@@ -405,10 +404,7 @@ impl<'a> Parser<'a> {
             if !self.skip_whitespace() {
                 break;
             }
-            if self.peek() == Some('@')
-                && let Some(attr) = self.parse_attribute()
-            {
-                attributes.push(attr);
+            if self.peek() == Some('@') && self.consume_attribute().is_some() {
                 continue;
             }
             if let Some(option) = self.try_parse_option() {
@@ -428,7 +424,6 @@ impl<'a> Parser<'a> {
             name,
             name_span,
             options,
-            attributes,
         })
     }
 
@@ -458,36 +453,38 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// Parse attribute: `"@" identifier [[s] "=" [s] literal]`.
-    ///
-    /// Per ABNF, attribute values are literals only (not variables).
-    fn parse_attribute(&mut self) -> Option<AttributeNode<'a>> {
-        let start = self.pos;
+    /// Check the attribute grammar and advance past it. Attributes do not
+    /// participate in function resolution or markup options.
+    fn consume_attribute(&mut self) -> Option<()> {
         if !self.eat('@') {
             return None;
         }
-        let name = self.parse_identifier()?;
+        self.parse_identifier()?;
         let saved = self.pos;
         self.skip_optional_whitespace();
-        let value = if self.eat('=') {
+        if self.eat('=') {
             self.skip_optional_whitespace();
-            let lit = self.parse_literal()?;
-            Some(OptionValue::Literal(lit))
+            self.parse_literal()?;
         } else {
             self.pos = saved;
-            None
-        };
-        Some(AttributeNode {
-            name,
-            value,
-            span: start..self.pos,
-        })
+        }
+        Some(())
+    }
+
+    fn consume_trailing_attributes(&mut self) {
+        while self.peek() == Some('@') {
+            let saved = self.pos;
+            if self.consume_attribute().is_none() {
+                self.pos = saved;
+                break;
+            }
+            self.skip_optional_whitespace();
+        }
     }
 
     /// Parse markup: `"#" identifier ...` or `"/" identifier ...`.
     /// Called after `{` and optional whitespace when `#` or `/` is seen.
     fn parse_markup(&mut self) -> Option<ExpressionPayloadNode<'a>> {
-        let start = self.pos;
         let is_close = self.eat('/');
         let is_open = !is_close && self.eat('#');
         if !is_close && !is_open {
@@ -496,17 +493,13 @@ impl<'a> Parser<'a> {
         let identifier = self.parse_identifier()?;
 
         let mut options = Vec::new();
-        let mut attributes = Vec::new();
 
         loop {
             let saved = self.pos;
             if !self.skip_whitespace() {
                 break;
             }
-            if self.peek() == Some('@')
-                && let Some(attr) = self.parse_attribute()
-            {
-                attributes.push(attr);
+            if self.peek() == Some('@') && self.consume_attribute().is_some() {
                 continue;
             }
             if let Some(opt) = self.try_parse_option() {
@@ -531,8 +524,6 @@ impl<'a> Parser<'a> {
             kind,
             identifier,
             options,
-            attributes,
-            span: start..self.pos,
         }))
     }
 
@@ -617,14 +608,8 @@ impl<'a> Parser<'a> {
                 if self.peek() == Some(':') {
                     if let Some(function) = self.parse_annotation() {
                         self.skip_optional_whitespace();
-                        // Consume trailing attributes at expression level
-                        while self.peek() == Some('@') {
-                            if let Some(attr) = self.parse_attribute() {
-                                let _ = attr;
-                                self.skip_optional_whitespace();
-                            } else {
-                                break;
-                            }
+                        while self.peek() == Some('@') && self.consume_attribute().is_some() {
+                            self.skip_optional_whitespace();
                         }
 
                         // After annotation + attributes, validate next is `}`
@@ -684,15 +669,8 @@ impl<'a> Parser<'a> {
                 }
 
                 // Consume trailing attributes (ABNF: *(s attribute) — requires preceding space)
-                if had_ws_after_var && self.peek() == Some('@') {
-                    while self.peek() == Some('@') {
-                        let saved = self.pos;
-                        if self.parse_attribute().is_none() {
-                            self.pos = saved;
-                            break;
-                        }
-                        self.skip_optional_whitespace();
-                    }
+                if had_ws_after_var {
+                    self.consume_trailing_attributes();
                 }
 
                 // After operand + annotation + attributes, next must be `}`
@@ -731,14 +709,7 @@ impl<'a> Parser<'a> {
                 if let Some(function) = self.parse_annotation() {
                     self.skip_optional_whitespace();
                     // Consume trailing attributes (must be preceded by whitespace)
-                    while self.peek() == Some('@') {
-                        let saved = self.pos;
-                        if self.parse_attribute().is_none() {
-                            self.pos = saved;
-                            break;
-                        }
-                        self.skip_optional_whitespace();
-                    }
+                    self.consume_trailing_attributes();
                     // After annotation + attributes, validate next is `}`
                     self.skip_optional_whitespace();
                     if self.peek() != Some('}') && !self.at_end() {
@@ -792,15 +763,8 @@ impl<'a> Parser<'a> {
             }
 
             // Consume trailing attributes (ABNF: *(s attribute) — requires preceding space)
-            if had_ws_after_literal && self.peek() == Some('@') {
-                while self.peek() == Some('@') {
-                    let saved = self.pos;
-                    if self.parse_attribute().is_none() {
-                        self.pos = saved;
-                        break;
-                    }
-                    self.skip_optional_whitespace();
-                }
+            if had_ws_after_literal {
+                self.consume_trailing_attributes();
             }
 
             // After operand + optional attributes, next must be `}`

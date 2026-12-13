@@ -4680,6 +4680,16 @@ fn optionless_string_input_is_resolved_without_the_host() {
 // ─── Attribute values (mf-1m8f) ──────────────────────────────────────
 
 #[test]
+fn attributes_stay_out_of_function_and_markup_options() {
+    for (with, without) in [
+        ("{$x :f a=1 @tag=|text| b=2 @flag}", "{$x :f a=1 b=2}"),
+        ("{#tag @flag k=$x @label=|a| /}", "{#tag k=$x /}"),
+    ] {
+        assert_eq!(compile_str(with).unwrap(), compile_str(without).unwrap());
+    }
+}
+
+#[test]
 fn attribute_with_literal_value_succeeds() {
     compile_str("{ $x :string @locale=en }").expect("literal attribute value");
 }

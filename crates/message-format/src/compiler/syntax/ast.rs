@@ -181,7 +181,6 @@ pub(crate) struct FunctionSpecNode<'a> {
     pub(crate) name: &'a str,
     /// A bare identifier is retained for a missing-equals diagnostic in source order.
     pub(crate) options: Vec<Result<OptionNode<'a>, &'a str>>,
-    pub(crate) attributes: Vec<AttributeNode<'a>>,
 }
 
 /// A parsed option: `key = value`.
@@ -192,19 +191,11 @@ pub(crate) struct OptionNode<'a> {
     pub(crate) span: Range<usize>,
 }
 
-/// Option or attribute value.
+/// Option value.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum OptionValue<'a> {
     Literal(&'a str),
     Variable(&'a str),
-}
-
-/// A parsed attribute: `@key` or `@key = value`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct AttributeNode<'a> {
-    pub(crate) name: &'a str,
-    pub(crate) value: Option<OptionValue<'a>>,
-    pub(crate) span: Range<usize>,
 }
 
 /// Markup expression: `{#tag ...}`, `{/tag ...}`, `{#tag ... /}`.
@@ -213,8 +204,6 @@ pub(crate) struct MarkupNode<'a> {
     pub(crate) kind: MarkupKind,
     pub(crate) identifier: &'a str,
     pub(crate) options: Vec<OptionNode<'a>>,
-    pub(crate) attributes: Vec<AttributeNode<'a>>,
-    pub(crate) span: Range<usize>,
 }
 
 /// Markup kind.

@@ -1253,7 +1253,6 @@ mod tests {
             name: "number",
             name_span: 0..6,
             options: vec![Err("minimumFractionDigits")],
-            attributes: Vec::new(),
         };
         let err = parse_function_spec_node(source, &function, SourceContext::START)
             .expect_err("must fail");
