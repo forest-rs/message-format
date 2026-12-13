@@ -20,7 +20,7 @@ use super::*;
 pub(super) fn lower_pattern_node_to_parts(
     source: &str,
     pattern: &PatternNode<'_>,
-    ctx: SourceContext,
+    mut ctx: SourceContext,
     source_id: SourceId,
     plan: Option<&DeclarationPlan>,
 ) -> Result<Vec<Part>, CompileError> {
@@ -51,6 +51,10 @@ pub(super) fn lower_pattern_node_to_parts(
                 }
             }
             PatternSegmentNode::Expression(expr) => {
+                // Expressions are in source order. Start each lookup here so
+                // operands and annotations never rescan the pattern prefix.
+                ctx.advance_to(source, expr.span.start)
+                    .expect("expression start");
                 let part = lower_expression(source, expr, ctx, source_id, plan)?;
                 parts.push(part);
             }

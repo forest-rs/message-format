@@ -268,6 +268,7 @@ fn structured_optionless_string_selector_resolves_literal_exactly() {
 fn manifest_errors_use_document_coordinates_in_patterns() {
     let manifest = custom_select_manifest(custom_select_schema());
     for (source, expected) in [
+        ("🙂 {$x} {1}\né {$n :bad}", (2, 7)),
         (
             ".input {$x :custom:select}\n.match $x\na {{🙂 {$n :bad}}}\n* {{fallback}}",
             (3, 11),
@@ -3697,6 +3698,15 @@ fn local_declaration_is_evaluated_once_and_selected_through_the_host() {
     assert_eq!(output, "hit called called");
     assert_eq!(calls.get(), 1);
     assert_eq!(selects.get(), 1);
+}
+
+#[test]
+fn invalid_literal_reports_its_expression_line() {
+    let err = compile_str("hello {$n}\n{|a\\q|}").expect_err("invalid escape");
+    assert!(
+        matches!(err, CompileError::InvalidExpr { line: 2, .. }),
+        "{err:?}"
+    );
 }
 
 #[test]
