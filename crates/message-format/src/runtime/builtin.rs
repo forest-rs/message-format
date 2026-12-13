@@ -38,9 +38,9 @@ mod options;
 mod temporal;
 
 use number::{
-    CATEGORY_NAMES, CachedDecimalFormatter, CachedPercentFormatter, category_index, category_name,
-    emit_number_parts, emit_resolved_number, project_resolved_number, render_resolved_number,
-    resolve_number, resolve_offset, resolve_percent,
+    CATEGORY_NAMES, CachedDecimalFormatter, CachedPercentFormatter, emit_number_parts,
+    emit_resolved_number, project_resolved_number, render_resolved_number, resolve_number,
+    resolve_offset, resolve_percent,
 };
 use options::{BuiltinOptionKey, EffectiveOptions};
 
@@ -347,8 +347,8 @@ pub struct BuiltinHostCatalogIndex {
     by_id: Vec<Option<BuiltinEntry>>,
     // Each entry indexes its own contiguous slice of the catalog's options.
     static_options: Vec<StaticOption>,
-    /// Cached string pool IDs for plural category names, indexed by `category_index()`.
-    category_pool_ids: [Option<u32>; 6],
+    /// Pool IDs in the same order as `CATEGORY_NAMES`.
+    category_pool_ids: [Option<u32>; CATEGORY_NAMES.len()],
 }
 
 impl BuiltinHostCatalogIndex {
@@ -414,16 +414,10 @@ impl BuiltinHostCatalogIndex {
             }));
         }
 
-        // Pre-cache plural category string pool IDs for zero-alloc selection.
-        let mut category_pool_ids = [None; 6];
-        for (i, name) in CATEGORY_NAMES.iter().enumerate() {
-            category_pool_ids[i] = catalog.string_id(name);
-        }
-
         Ok(Self {
             by_id,
             static_options,
-            category_pool_ids,
+            category_pool_ids: CATEGORY_NAMES.map(|name| catalog.string_id(name)),
         })
     }
 }
@@ -811,13 +805,7 @@ impl Host for BuiltinHost {
                 BuiltinSelectMode::None | BuiltinSelectMode::Exact => None,
             };
             if let Some(rules) = rules {
-                let category = rules.category_for(*value);
-                return Ok(
-                    index.category_pool_ids[category_index(category)].map_or_else(
-                        || Value::from(category_name(category).to_string()),
-                        Value::StrRef,
-                    ),
-                );
+                return Ok(index.category_value(rules.category_for(*value)));
             }
         }
         if reject_dynamic_select(catalog, opts, on_error) {
