@@ -6,7 +6,6 @@
 use alloc::{
     borrow::Cow,
     boxed::Box,
-    format,
     string::{String, ToString},
     vec::Vec,
 };
@@ -2711,27 +2710,19 @@ fn string_key_match(value: &str, key: &str) -> bool {
 }
 
 fn string_value_matches_case(value: &str, case: &str) -> bool {
-    if value == case || truncated_numeric_match(value, case) || percent_one_match(value, case) {
+    let matches = |value: &str| {
+        value == case || truncated_numeric_match(value, case) || percent_one_match(value, case)
+    };
+    if matches(value) {
         return true;
     }
-    let stripped = strip_bidi_isolates(value);
-    stripped.as_ref() == case
-        || truncated_numeric_match(stripped.as_ref(), case)
-        || percent_one_match(stripped.as_ref(), case)
-}
-
-fn strip_bidi_isolates(value: &str) -> Cow<'_, str> {
-    if !value.contains(['\u{2066}', '\u{2067}', '\u{2068}', '\u{2069}']) {
-        return Cow::Borrowed(value);
+    // Only retry when removing an isolation control actually changes the text.
+    const ISOLATES: [char; 4] = ['\u{2066}', '\u{2067}', '\u{2068}', '\u{2069}'];
+    if value.is_ascii() || !value.contains(ISOLATES) {
+        return false;
     }
-    // The common case has no isolates. Keep that path borrowed so selector
-    // matching does not allocate just to confirm there is nothing to strip.
-    Cow::Owned(
-        value
-            .chars()
-            .filter(|ch| !matches!(ch, '\u{2066}' | '\u{2067}' | '\u{2068}' | '\u{2069}'))
-            .collect(),
-    )
+    let stripped: String = value.chars().filter(|ch| !ISOLATES.contains(ch)).collect();
+    matches(&stripped)
 }
 
 pub(crate) struct IntText {
@@ -2787,52 +2778,18 @@ fn percent_one_match(value: &str, case: &str) -> bool {
 }
 
 fn truncated_numeric_match(value: &str, case: &str) -> bool {
-    if !is_integer_literal(case) {
+    let digits = case.strip_prefix('-').unwrap_or(case);
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
         return false;
     }
-    let Some(truncated) = truncate_decimal_string(value) else {
-        return false;
-    };
-    truncated == case
-}
-
-fn is_integer_literal(value: &str) -> bool {
-    let mut chars = value.chars();
-    let Some(first) = chars.next() else {
-        return false;
-    };
-    if first == '-' {
-        return chars.next().is_some_and(|ch| ch.is_ascii_digit())
-            && chars.all(|ch| ch.is_ascii_digit());
-    }
-    first.is_ascii_digit() && chars.all(|ch| ch.is_ascii_digit())
-}
-
-fn truncate_decimal_string(value: &str) -> Option<String> {
-    let trimmed = value.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    if trimmed.contains('e') || trimmed.contains('E') {
-        return None;
-    }
-
-    let (sign, rest) = if let Some(stripped) = trimmed.strip_prefix('-') {
-        ("-", stripped)
-    } else if let Some(stripped) = trimmed.strip_prefix('+') {
-        ("", stripped)
+    let value = value.trim();
+    let value = if case.starts_with('-') {
+        value
     } else {
-        ("", trimmed)
+        value.strip_prefix('+').unwrap_or(value)
     };
-    if rest.is_empty() {
-        return None;
-    }
-
-    let integer = rest.split('.').next()?;
-    if integer.is_empty() || !integer.chars().all(|ch| ch.is_ascii_digit()) {
-        return None;
-    }
-    Some(format!("{sign}{integer}"))
+    let integer = value.split_once('.').map_or(value, |(integer, _)| integer);
+    integer == case && !value.contains(['e', 'E'])
 }
 
 fn is_falsey(value: &Value<'_>, catalog: &Catalog) -> bool {
@@ -2900,7 +2857,7 @@ fn bad_pc_from_pos(pos: usize) -> Result<u32, FormatError> {
 
 #[cfg(test)]
 mod tests {
-    use alloc::{string::String, vec, vec::Vec};
+    use alloc::{format, string::String, vec, vec::Vec};
     use core::str::FromStr;
 
     use super::*;
@@ -3960,14 +3917,6 @@ mod tests {
     }
 
     #[test]
-    fn strip_bidi_isolates_borrows_when_no_isolates_exist() {
-        assert!(matches!(
-            strip_bidi_isolates("plain"),
-            Cow::Borrowed("plain")
-        ));
-    }
-
-    #[test]
     fn int_case_matching_handles_negative_numbers_without_string_roundtrip() {
         assert!(int_matches_case(-42, "-42"));
         assert!(!int_matches_case(-42, "42"));
@@ -4002,6 +3951,13 @@ mod tests {
     #[test]
     fn truncated_numeric_match_handles_integer_like_strings() {
         assert!(truncated_numeric_match("1.0", "1"));
+        assert!(truncated_numeric_match(" +123.4 ", "123"));
+        assert!(truncated_numeric_match("-0.5", "-0"));
+        assert!(string_value_matches_case("\u{2068}+123.4\u{2069}", "123"));
+        assert!(!truncated_numeric_match("001.4", "1"));
+        assert!(!truncated_numeric_match("+-1.0", "-1"));
+        assert!(!truncated_numeric_match("1.0e3", "1"));
+        assert!(!truncated_numeric_match("not.a.number", "not"));
         assert!(truncated_numeric_match("-42.9", "-42"));
         assert!(!truncated_numeric_match("1.5", "1.5"));
     }

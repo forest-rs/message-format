@@ -5,11 +5,11 @@
 
 use alloc::{borrow::Cow, boxed::Box, format, string::String, string::ToString, vec::Vec};
 use core::fmt::Write as _;
-use core::{fmt, ops::Range};
+use core::{fmt, num::NonZeroU32, ops::Range};
 
 use icu_locale::{Direction, LocaleDirectionality};
 use icu_locale_core::Locale;
-use icu_plurals::PluralRules;
+use icu_plurals::{PluralRuleType, PluralRules};
 use writeable::{Part, PartsWrite, Writeable};
 
 use crate::common::text::{is_bidi_control, strip_bidi_controls};
@@ -286,17 +286,10 @@ struct StaticOption {
 struct BuiltinEntry {
     func: BuiltinFn,
     options: Range<usize>,
-    select_mode: BuiltinSelectMode,
+    // The only cases where an integer can skip general option resolution.
+    integer_plural: Option<PluralRuleType>,
     // None preserves an invalid literal until the call can report bad-option.
     direction: Option<ValueDirection>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum BuiltinSelectMode {
-    None,
-    Exact,
-    Plural,
-    Ordinal,
 }
 
 #[derive(Debug, Default)]
@@ -347,8 +340,9 @@ pub struct BuiltinHostCatalogIndex {
     by_id: Vec<Option<BuiltinEntry>>,
     // Each entry indexes its own contiguous slice of the catalog's options.
     static_options: Vec<StaticOption>,
-    /// Pool IDs in the same order as `CATEGORY_NAMES`.
-    category_pool_ids: [Option<u32>; CATEGORY_NAMES.len()],
+    // Store one-based IDs so a missing category takes no extra space.
+    // The pool count is a u32, so even the last ID fits after adding one.
+    category_pool_ids: [Option<NonZeroU32>; CATEGORY_NAMES.len()],
 }
 
 impl BuiltinHostCatalogIndex {
@@ -361,6 +355,7 @@ impl BuiltinHostCatalogIndex {
 
     fn new(catalog: &Catalog, host: &BuiltinHost) -> Result<Self, FormatError> {
         let mut by_id = Vec::with_capacity(catalog.func_count());
+        let mut has_numeric_selector = false;
         let mut static_options = Vec::new();
         for idx in 0..catalog.func_count() {
             let fn_id =
@@ -375,6 +370,10 @@ impl BuiltinHostCatalogIndex {
                 by_id.push(None);
                 continue;
             };
+            has_numeric_selector |= matches!(
+                builtin,
+                BuiltinFn::Number | BuiltinFn::Integer | BuiltinFn::Offset | BuiltinFn::Percent
+            );
             let start = static_options.len();
             let mut direction = Some(ValueDirection::Unspecified);
             for &(key_str_id, value_str_id) in &entry.static_options {
@@ -404,12 +403,12 @@ impl BuiltinHostCatalogIndex {
                 static_options.push(StaticOption { key, value });
             }
             let options = start..static_options.len();
-            let select_mode =
-                parse_static_select_mode(builtin, &static_options[options.clone()], catalog);
+            let integer_plural =
+                integer_plural_rule(builtin, &static_options[options.clone()], catalog);
             by_id.push(Some(BuiltinEntry {
                 func: builtin,
                 options,
-                select_mode,
+                integer_plural,
                 direction,
             }));
         }
@@ -417,7 +416,11 @@ impl BuiltinHostCatalogIndex {
         Ok(Self {
             by_id,
             static_options,
-            category_pool_ids: CATEGORY_NAMES.map(|name| catalog.string_id(name)),
+            category_pool_ids: if has_numeric_selector {
+                CATEGORY_NAMES.map(|name| NonZeroU32::new(catalog.string_id(name)? + 1))
+            } else {
+                [None; CATEGORY_NAMES.len()]
+            },
         })
     }
 }
@@ -487,8 +490,8 @@ impl BuiltinHostCatalogIndex {
 pub struct BuiltinHost {
     locale: Locale,
     direction: Option<FormatDirection>,
-    cardinal_rules: PluralRules,
-    ordinal_rules: PluralRules,
+    cardinal_rules: Option<PluralRules>,
+    ordinal_rules: Option<PluralRules>,
     icu_formatters: IcuFormatterCache,
     #[cfg(any(test, feature = "conformance"))]
     conformance: bool,
@@ -500,15 +503,14 @@ impl BuiltinHost {
     /// The WG suite's `test:*` functions remain unknown to this host even if
     /// another workspace dependency enables the `conformance` feature.
     ///
-    /// Returns:
-    /// - `FormatError::Trap(Trap::UnsupportedLocale)` when ICU plural rules are unavailable.
+    /// Cardinal and ordinal rules load independently on first selection.
+    /// Formatting a number or matching an exact value needs neither. If ICU
+    /// cannot supply the rules, selection reports [`ImplementationFailure::Host`]
+    /// through [`MessageFunctionError::Implementation`]. Construction does
+    /// not validate plural data.
     pub fn new(locale: &Locale) -> Result<Self, FormatError> {
         #[cfg(feature = "profiling")]
         profiling::function_scope!();
-        let cardinal_rules = PluralRules::try_new_cardinal(locale.into())
-            .map_err(|_| FormatError::Trap(Trap::UnsupportedLocale))?;
-        let ordinal_rules = PluralRules::try_new_ordinal(locale.into())
-            .map_err(|_| FormatError::Trap(Trap::UnsupportedLocale))?;
         let direction = match LocaleDirectionality::new_common().get(&locale.id) {
             Some(Direction::LeftToRight) => Some(FormatDirection::LeftToRight),
             Some(Direction::RightToLeft) => Some(FormatDirection::RightToLeft),
@@ -518,8 +520,8 @@ impl BuiltinHost {
         Ok(Self {
             locale: locale.clone(),
             direction,
-            cardinal_rules,
-            ordinal_rules,
+            cardinal_rules: None,
+            ordinal_rules: None,
             icu_formatters: IcuFormatterCache::default(),
             #[cfg(any(test, feature = "conformance"))]
             conformance: false,
@@ -536,6 +538,23 @@ impl BuiltinHost {
         let mut host = Self::new(locale)?;
         host.conformance = true;
         Ok(host)
+    }
+
+    #[inline]
+    fn plural_rules(&mut self, kind: PluralRuleType) -> Result<&PluralRules, FormatError> {
+        let slot = if kind == PluralRuleType::Ordinal {
+            &mut self.ordinal_rules
+        } else {
+            &mut self.cardinal_rules
+        };
+        match slot {
+            Some(rules) => Ok(rules),
+            None => {
+                let rules = PluralRules::try_new((&self.locale).into(), kind.into())
+                    .map_err(|_| implementation_failure(ImplementationFailure::Host))?;
+                Ok(slot.insert(rules))
+            }
+        }
     }
 
     fn lookup(&self, name: &str) -> Option<BuiltinFn> {
@@ -809,22 +828,13 @@ impl Host for BuiltinHost {
         on_error: &mut dyn FnMut(MessageFunctionError),
     ) -> Result<OwnedValue, HostCallError> {
         let entry = index.entry(fn_id)?;
-        if !opts.has_raw_options()
-            && matches!(entry.func, BuiltinFn::Number | BuiltinFn::Integer)
+        if let Some(kind) = entry.integer_plural
             && entry.direction.is_some()
-            && index.static_options[entry.options.clone()]
-                .iter()
-                .all(|option| option.key == BuiltinOptionKey::Select)
+            && !opts.has_raw_options()
             && let Some(Value::Int(value)) = args.first()
         {
-            let rules = match entry.select_mode {
-                BuiltinSelectMode::Plural => Some(&self.cardinal_rules),
-                BuiltinSelectMode::Ordinal => Some(&self.ordinal_rules),
-                BuiltinSelectMode::None | BuiltinSelectMode::Exact => None,
-            };
-            if let Some(rules) = rules {
-                return Ok(index.category_value(rules.category_for(*value)));
-            }
+            let rules = self.plural_rules(kind).map_err(into_host_call_error)?;
+            return Ok(index.category_value(rules.category_for(*value)));
         }
         if reject_dynamic_select(catalog, opts, on_error) {
             return Ok(Value::Null);
@@ -1045,26 +1055,24 @@ impl ValueDirection {
     }
 }
 
-fn parse_static_select_mode(
+fn integer_plural_rule(
     builtin: BuiltinFn,
     options: &[StaticOption],
     catalog: &Catalog,
-) -> BuiltinSelectMode {
+) -> Option<PluralRuleType> {
     if !matches!(builtin, BuiltinFn::Number | BuiltinFn::Integer) {
-        return BuiltinSelectMode::None;
+        return None;
     }
-    let select = options
-        .iter()
-        .rev()
-        .find(|option| option.key == BuiltinOptionKey::Select);
-    match select
-        .map(|option| plain_text(catalog, &option.value))
-        .as_deref()
-    {
-        Some("plural") => BuiltinSelectMode::Plural,
-        Some("ordinal") => BuiltinSelectMode::Ordinal,
-        Some("exact") => BuiltinSelectMode::Exact,
-        _ => BuiltinSelectMode::None,
+    match options {
+        [] => Some(PluralRuleType::Cardinal),
+        [option] if option.key == BuiltinOptionKey::Select => {
+            match plain_text(catalog, &option.value).as_ref() {
+                "plural" => Some(PluralRuleType::Cardinal),
+                "ordinal" => Some(PluralRuleType::Ordinal),
+                _ => None,
+            }
+        }
+        _ => None,
     }
 }
 

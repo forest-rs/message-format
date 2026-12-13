@@ -1555,12 +1555,38 @@ fn number_select_ordinal_returns_ordinal_category() {
 }
 
 #[test]
-fn number_call_select_static_plural_returns_pool_ref() {
-    let mut host = builtin_host(&["number select=plural"]);
+fn plural_rules_load_only_for_the_requested_selection() {
+    let mut host = builtin_host(&["number", "integer select=exact", "integer select=ordinal"]);
+    let args = &[Value::Int(2)];
+    let opts = FunctionOptions::new(&[]);
+    let stored = host.call(0, args, opts).unwrap();
+    let exact = host.call_select(1, args, opts).unwrap();
+    assert!(matches!(exact, Value::Number(_)));
+    assert!(host.host.cardinal_rules.is_none());
+    assert!(host.host.ordinal_rules.is_none());
+
+    let ordinal = host.call_select(2, args, opts).unwrap();
+    assert_selector_result(&host.catalog, ordinal, "two");
+    assert!(host.host.ordinal_rules.is_some());
+    assert!(host.host.cardinal_rules.is_none());
+
+    let cardinal = host.project_select(0, &stored).unwrap();
+    assert_selector_result(&host.catalog, cardinal, "other");
+    assert!(host.host.cardinal_rules.is_some());
+    let direct = host.call_select(0, args, opts).unwrap();
+    assert_selector_result(&host.catalog, direct, "other");
+}
+
+#[test]
+fn only_numeric_selectors_cache_plural_category_ids() {
+    let strings = builtin_host_with_funcs(&["string"], &["one"]);
+    assert!(strings.index.category_pool_ids.iter().all(Option::is_none));
+
+    let mut host = builtin_host_with_funcs(&["number select=plural"], &["one"]);
     let out = host
         .call_select(0, &[Value::Int(1)], FunctionOptions::new(&[]))
         .expect("formatted");
-    assert_selector_result(&host.catalog, out, "one");
+    assert!(matches!(out, Value::StrRef(id) if Some(id) == host.catalog.string_id("one")));
 }
 
 #[test]

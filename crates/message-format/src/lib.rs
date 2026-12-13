@@ -422,6 +422,30 @@ mod tests {
 
     #[cfg(feature = "compile")]
     #[test]
+    fn source_fallback_uses_requested_plural_rules() {
+        let source =
+            Catalog::compile_str(".input {$n :number} .match $n one {{singular}} * {{other}}")
+                .unwrap();
+        let mut args = MessageArgs::new();
+        args.insert("n", 1);
+        for (tag, expected) in [
+            ("en-US", "singular"),
+            ("ja-JP", "other"),
+            ("und", "other"),
+            ("qaa", "other"),
+        ] {
+            let mut fmt = MessageFormatter::from_lookup(&locale(tag), |_| None, Some(&source))
+                .expect("formatter");
+            assert_eq!(
+                fmt.format_by_id_strict("main", &args).unwrap(),
+                expected,
+                "{tag}"
+            );
+        }
+    }
+
+    #[cfg(feature = "compile")]
+    #[test]
     fn borrowed_lookup_keeps_requested_number_format_on_source_fallback() {
         let source = Catalog::compile_str("Price {$amount :number}").unwrap();
         let mut fmt =
@@ -624,9 +648,9 @@ mod tests {
         // though the catalog itself has no locale.
         let catalog = Catalog::compile_str("{ $n }").expect("compile");
 
-        let candidates = runtime::locale_fallback_candidates(&locale("fr"));
-        let mut formatter =
-            MessageFormatter::new(core::iter::once(&catalog), &candidates).expect("formatter");
+        let mut formatter = catalog
+            .formatter_for_locale(&locale("fr"))
+            .expect("formatter");
 
         let mut args = MessageArgs::new();
         args.insert("n", 1_000_000.5);
