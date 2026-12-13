@@ -26,7 +26,7 @@ use crate::compiler::syntax::{
         DeclarationKind, DeclarationNode, DeclarationPayloadNode, MatchVariantNode, OptionNode,
         OptionValue, VariantKeyKind, VariantKeyNode,
     },
-    ident::{is_identifier, is_ignorable_char, strip_boundary_bidi_controls},
+    ident::{is_identifier, strip_boundary_bidi_controls},
 };
 
 /// Parsed `.input` declaration payload.
@@ -139,12 +139,7 @@ pub(crate) fn parse_function_spec_node(
             quoted_snippet(func),
         ));
     }
-    let option_tokens = function
-        .options
-        .iter()
-        .map(|token| token.trim_matches(is_ignorable_char))
-        .collect::<Vec<_>>();
-    let options = parse_options_tail(func, option_tokens, line, column)?;
+    let options = lower_function_options(&function.options, line, column)?;
     Ok(FunctionSpec {
         name: func.to_string(),
         options,
@@ -658,11 +653,11 @@ fn collect_var_refs_from_node(
         }
         crate::compiler::syntax::ast::ExpressionPayloadNode::Call(call) => {
             collect_var_ref(call.operand.name, out);
-            collect_var_refs_from_function_options(&call.function.structured_options, out);
+            collect_var_refs_from_function_options(&call.function.options, out);
         }
         crate::compiler::syntax::ast::ExpressionPayloadNode::Literal(literal) => {
             if let Some(function) = &literal.function {
-                collect_var_refs_from_function_options(&function.structured_options, out);
+                collect_var_refs_from_function_options(&function.options, out);
             }
         }
         crate::compiler::syntax::ast::ExpressionPayloadNode::Markup(_) => {}
@@ -679,8 +674,11 @@ fn collect_var_ref(raw: &str, out: &mut Vec<String>) {
     }
 }
 
-fn collect_var_refs_from_function_options(options: &[OptionNode<'_>], out: &mut Vec<String>) {
-    for option in options {
+fn collect_var_refs_from_function_options(
+    options: &[Result<OptionNode<'_>, &str>],
+    out: &mut Vec<String>,
+) {
+    for option in options.iter().flatten() {
         if let OptionValue::Variable(name) = option.value {
             collect_var_ref(name, out);
         }
@@ -707,36 +705,23 @@ fn decode_quoted_literal(value: &str, line: usize) -> Result<String, CompileErro
     Ok(out)
 }
 
-fn parse_options_tail(
-    _func: &str,
-    tokens: Vec<&str>,
+fn lower_function_options(
+    options: &[Result<OptionNode<'_>, &str>],
     line: usize,
     column: usize,
 ) -> Result<Vec<FunctionOption>, CompileError> {
-    let mut filtered = Vec::new();
+    let mut lowered = Vec::with_capacity(options.len());
     let mut seen_keys = BTreeSet::new();
-    for token in &tokens {
-        if token.starts_with('@') {
-            continue;
-        }
-        let Some((key, value)) = token.split_once('=') else {
-            return Err(CompileError::invalid_expr_detail(
+    for option in options {
+        let option = option.as_ref().map_err(|bare| {
+            CompileError::invalid_expr_detail(
                 line,
                 column,
                 "option token 'key=value' or attribute '@name'",
-                quoted_snippet(token),
-            ));
-        };
-        let key = key.trim_matches(is_ignorable_char);
-        let value = value.trim_matches(is_ignorable_char);
-        if key.is_empty() || value.is_empty() {
-            return Err(CompileError::invalid_expr_detail(
-                line,
-                column,
-                "option token 'key=value'",
-                quoted_snippet(token),
-            ));
-        }
+                quoted_snippet(bare),
+            )
+        })?;
+        let key = option.name;
         if !seen_keys.insert(key) {
             return Err(CompileError::duplicate_option_name_detail(
                 line,
@@ -745,27 +730,21 @@ fn parse_options_tail(
                 format!("duplicate option {}", quoted_snippet(key)),
             ));
         }
-        filtered.push(make_function_option(key, value, line, column)?);
+        let value = match option.value {
+            OptionValue::Variable(name) => {
+                let name = variable_name(name, line, column)?;
+                FunctionOptionValue::Var(normalized_name(name).into_owned())
+            }
+            OptionValue::Literal(value) => {
+                FunctionOptionValue::Literal(parse_literal_text(value, line)?)
+            }
+        };
+        lowered.push(FunctionOption {
+            key: key.to_string(),
+            value,
+        });
     }
-    Ok(filtered)
-}
-
-fn make_function_option(
-    key: &str,
-    raw_value: &str,
-    line: usize,
-    column: usize,
-) -> Result<FunctionOption, CompileError> {
-    let value = if let Some(var_tail) = raw_value.strip_prefix('$') {
-        let var = variable_name(var_tail, line, column)?;
-        FunctionOptionValue::Var(normalized_name(var).into_owned())
-    } else {
-        FunctionOptionValue::Literal(parse_literal_text(raw_value, line)?)
-    };
-    Ok(FunctionOption {
-        key: key.to_string(),
-        value,
-    })
+    Ok(lowered)
 }
 
 fn is_function_name(value: &str) -> bool {
@@ -1270,13 +1249,10 @@ mod tests {
     #[test]
     fn parse_function_spec_node_reports_missing_equals_for_known_function() {
         let source = "number minimumFractionDigits";
-        let option_spans = core::iter::once(7..source.len()).collect();
         let function = crate::compiler::syntax::ast::FunctionSpecNode {
             name: "number",
             name_span: 0..6,
-            options: vec!["minimumFractionDigits"],
-            option_spans,
-            structured_options: Vec::new(),
+            options: vec![Err("minimumFractionDigits")],
             attributes: Vec::new(),
         };
         let err = parse_function_spec_node(source, &function, SourceContext::START)

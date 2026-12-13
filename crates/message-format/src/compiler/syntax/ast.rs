@@ -174,14 +174,13 @@ pub(crate) struct LiteralExpressionNode<'a> {
     pub(crate) function: Option<FunctionSpecNode<'a>>,
 }
 
-/// Parsed function name and option token spans.
+/// Parsed function annotation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct FunctionSpecNode<'a> {
     pub(crate) name_span: Range<usize>,
     pub(crate) name: &'a str,
-    pub(crate) option_spans: Vec<Range<usize>>,
-    pub(crate) options: Vec<&'a str>,
-    pub(crate) structured_options: Vec<OptionNode<'a>>,
+    /// A bare identifier is retained for a missing-equals diagnostic in source order.
+    pub(crate) options: Vec<Result<OptionNode<'a>, &'a str>>,
     pub(crate) attributes: Vec<AttributeNode<'a>>,
 }
 

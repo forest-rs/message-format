@@ -303,10 +303,10 @@ fn lower_function(
 ) -> Result<FunctionSpec, CompileError> {
     let mut spec = semantic::parse_function_spec_node(source, function, ctx)?;
     let start = function.name_span.start.saturating_sub(1);
-    let end = function
-        .option_spans
-        .last()
-        .map_or(function.name_span.end, |span| span.end);
+    let end = match function.options.last() {
+        Some(Ok(option)) => option.span.end,
+        _ => function.name_span.end,
+    };
     let (line, column) = ctx.location(source, start);
     spec.origin = Some(SourceSpan {
         source_id,

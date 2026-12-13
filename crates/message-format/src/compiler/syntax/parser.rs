@@ -397,10 +397,8 @@ impl<'a> Parser<'a> {
         let name = self.parse_identifier()?;
         let name_span = name_start..self.pos;
 
-        let mut structured_options = Vec::new();
         let mut attributes = Vec::new();
-        let mut flat_options = Vec::new();
-        let mut flat_option_spans = Vec::new();
+        let mut options = Vec::new();
 
         loop {
             let saved = self.pos;
@@ -413,23 +411,12 @@ impl<'a> Parser<'a> {
                 attributes.push(attr);
                 continue;
             }
-            if let Some(opt) = self.try_parse_option() {
-                // Also build flat representation for backward compat
-                let flat = &self.src[opt.span.clone()];
-                flat_options.push(flat);
-                flat_option_spans.push(opt.span.clone());
-                structured_options.push(opt);
+            if let Some(option) = self.try_parse_option() {
+                options.push(Ok(option));
                 continue;
             }
-            // Try to capture a bare identifier as a flat option token
-            // (for backward-compat error reporting via semantic.rs)
-            let bare_start = self.pos;
-            if let Some(_ident) = self.parse_identifier() {
-                // Bare identifier without `=` — capture as flat option for error reporting
-                let bare_end = self.pos;
-                let flat = &self.src[bare_start..bare_end];
-                flat_options.push(flat);
-                flat_option_spans.push(bare_start..bare_end);
+            if let Some(bare) = self.parse_identifier() {
+                options.push(Err(bare));
                 continue;
             }
             // Not an option or attribute — backtrack whitespace
@@ -440,9 +427,7 @@ impl<'a> Parser<'a> {
         Some(FunctionSpecNode {
             name,
             name_span,
-            options: flat_options,
-            option_spans: flat_option_spans,
-            structured_options,
+            options,
             attributes,
         })
     }
@@ -467,14 +452,9 @@ impl<'a> Parser<'a> {
 
     fn parse_option_value(&mut self) -> Option<OptionValue<'a>> {
         if self.peek() == Some('$') {
-            let var_start = self.pos;
-            let var = self.parse_variable()?;
-            // Return the variable name (without $)
-            let _ = var_start; // keep for potential span use
-            Some(OptionValue::Variable(var))
+            self.parse_variable().map(OptionValue::Variable)
         } else {
-            let lit = self.parse_literal()?;
-            Some(OptionValue::Literal(lit))
+            self.parse_literal().map(OptionValue::Literal)
         }
     }
 
