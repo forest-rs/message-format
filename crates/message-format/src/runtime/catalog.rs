@@ -589,14 +589,46 @@ fn verify_code(
 ) -> Result<(), CatalogError> {
     use bitvec::prelude::*;
 
-    let mut valid_pcs = bitvec![0; code.len()];
+    let mut inline = bitarr![0; 512];
+    let mut extended;
+    let valid_pcs = if code.len() <= inline.len() {
+        &mut inline[..code.len()]
+    } else {
+        extended = bitvec![0; code.len()];
+        extended.as_mut_bitslice()
+    };
     let mut expr_fallback_pending = false;
+    let mut instructions = 0_usize;
     let mut has_jumps = false;
+    let mut out_of_bounds = false;
+    let mut output_only = true;
+    let mut ends_in_halt = false;
     let mut pc = 0_u32;
     while (pc as usize) < code.len() {
         valid_pcs.set(pc as usize, true);
         let decoded = vm::decode(code, pc)?;
-        has_jumps |= decoded.jump_target().is_some();
+        instructions += 1;
+        if let Some(target) = decoded.jump_target() {
+            has_jumps = true;
+            if let Ok(index) = usize::try_from(target)
+                && index < code.len()
+            {
+                valid_pcs.set(index, true);
+            } else {
+                out_of_bounds = true;
+            }
+        }
+        output_only &= matches!(
+            decoded.opcode,
+            Opcode::OutSlice
+                | Opcode::OutArg
+                | Opcode::OutArgIsolated
+                | Opcode::OutExpr
+                | Opcode::OutExprIsolated
+                | Opcode::OutLit
+                | Opcode::Halt
+        );
+        ends_in_halt = decoded.opcode == Opcode::Halt;
         validate_instruction_operands(code, decoded, string_count, literals, func_count)?;
 
         match decoded.opcode {
@@ -620,37 +652,24 @@ fn verify_code(
         return Err(CatalogError::InvalidExprFallbackSequence { pc });
     }
 
-    let is_boundary = |pc: i64| {
-        usize::try_from(pc)
-            .ok()
-            .and_then(|index| valid_pcs.get(index))
-            .as_deref()
-            == Some(&true)
-    };
-
-    // Check every jump, including ones unreachable from a message entry.
-    if has_jumps {
-        pc = 0;
-        while (pc as usize) < code.len() {
-            let decoded = vm::decode(code, pc)?;
-            if let Some(target) = decoded.jump_target()
-                && !is_boundary(target)
-            {
-                return Err(CatalogError::BadJump {
-                    from_pc: pc,
-                    to_pc: target,
-                });
-            }
-            pc = decoded.next_pc;
-        }
+    // Every instruction set one distinct bit. A jump into an operand
+    // adds an extra bit, even when no entry can reach that jump.
+    if out_of_bounds || (has_jumps && valid_pcs.count_ones() != instructions) {
+        return find_bad_jump(code, valid_pcs);
     }
 
     for message in messages {
-        if !is_boundary(i64::from(message.entry_pc)) {
+        if valid_pcs.get(message.entry_pc as usize).as_deref() != Some(&true) {
             return Err(CatalogError::BadPc {
                 pc: message.entry_pc,
             });
         }
+    }
+
+    // With only stateless output instructions every entry reaches a halt
+    // without touching the stack, selectors or locals.
+    if output_only && ends_in_halt {
+        return Ok(());
     }
 
     // All entry points start with the same empty state. Once every target
@@ -663,6 +682,38 @@ fn verify_code(
     }
 
     Ok(())
+}
+
+// Recover the precise source and target only for malformed bytecode.
+#[cold]
+fn find_bad_jump(
+    code: &[u8],
+    boundaries: &mut bitvec::slice::BitSlice,
+) -> Result<(), CatalogError> {
+    boundaries.fill(false);
+    let mut pc = 0;
+    while (pc as usize) < code.len() {
+        boundaries.set(pc as usize, true);
+        pc = vm::decode(code, pc)?.next_pc;
+    }
+    pc = 0;
+    while (pc as usize) < code.len() {
+        let decoded = vm::decode(code, pc)?;
+        if let Some(target) = decoded.jump_target()
+            && usize::try_from(target)
+                .ok()
+                .and_then(|i| boundaries.get(i))
+                .as_deref()
+                != Some(&true)
+        {
+            return Err(CatalogError::BadJump {
+                from_pc: pc,
+                to_pc: target,
+            });
+        }
+        pc = decoded.next_pc;
+    }
+    unreachable!("the target set contains a non-boundary")
 }
 
 fn validate_instruction_operands(
@@ -1354,6 +1405,43 @@ mod tests {
         let code = TestOps::new().load_arg(0).out_val().halt().build();
         verifier.verify(&code, 0).unwrap();
         assert_eq!(verifier.heap.capacity(), 0);
+    }
+
+    #[test]
+    fn output_only_code_still_checks_entries_and_termination() {
+        let code = TestOps::new().out_slice(0, 1).halt().build();
+        let check = |code: &[u8], entry_pc| {
+            let entry = MessageEntry {
+                name_str_id: 0,
+                entry_pc,
+            };
+            verify_code(code, &[entry], 1, Some("x"), 0)
+        };
+        assert_eq!(check(&code, 1), Err(CatalogError::BadPc { pc: 1 }));
+        // The operand ends with a zero byte, but it is not a Halt.
+        assert_eq!(
+            check(&code[..9], 0),
+            Err(CatalogError::UnterminatedEntry { entry_pc: 0 })
+        );
+        assert_eq!(check(&code, 9), Ok(()));
+    }
+
+    #[test]
+    fn duplicate_targets_cannot_hide_a_jump_into_an_operand() {
+        let code = TestOps::new()
+            .jmp_rel(10)
+            .jmp_rel(5)
+            .jmp_rel(1)
+            .out_slice(0, 1)
+            .halt()
+            .build();
+        assert_eq!(
+            verify_code(&code, &[], 1, Some("x"), 0),
+            Err(CatalogError::BadJump {
+                from_pc: 10,
+                to_pc: 16
+            })
+        );
     }
 
     #[test]
