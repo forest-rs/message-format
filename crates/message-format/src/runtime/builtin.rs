@@ -694,12 +694,7 @@ impl BuiltinHost {
         selecting: bool,
         on_error: &mut dyn FnMut(MessageFunctionError),
     ) -> Result<Value, FormatError> {
-        let Some(raw_arg) = args.first() else {
-            return Err(bad_operand());
-        };
-        if matches!(raw_arg, Value::FunctionFallback(_)) {
-            return Err(bad_operand());
-        }
+        let raw_arg = operand(args)?;
         let options = EffectiveOptions::new(entry, opts, catalog, index, on_error);
         let direction = options.validate_and_resolve_direction(entry, raw_arg, on_error)?;
 
@@ -734,26 +729,15 @@ impl BuiltinHost {
             }
             BuiltinFn::Currency => {
                 let mut output = CurrencyOutput::default();
-                let currency = render_currency(
+                let currency = render_currency(self, raw_arg, &options, &mut output)?;
+                Ok(formatted(
                     raw_arg,
-                    catalog,
-                    &self.locale,
-                    &mut self.icu_formatters.currency,
-                    &options,
-                    &mut output,
-                )?;
-                let source = match raw_arg {
-                    Value::Formatted(value) => value.source.clone(),
-                    value => value.clone(),
-                };
-                Ok(Value::Formatted(Box::new(ResolvedFormatted::from_parts(
-                    source,
                     output.text,
                     ResolvedPresentation::Currency {
                         options: currency,
                         layout: output.layout,
                     },
-                ))))
+                ))
             }
             BuiltinFn::Offset => Ok(Value::Number(resolve_offset(raw_arg, catalog, &options)?)),
             BuiltinFn::TestSelect => Ok(Value::ResolvedSelect(Box::new(ResolvedSelect::new(
@@ -768,16 +752,15 @@ impl BuiltinHost {
             )))),
             BuiltinFn::Date | BuiltinFn::Time | BuiltinFn::DateTime => {
                 let mut output = DateTimeOutput::new(entry.func, opts.needs_fields());
-                let operand = resolve_temporal_operand(entry.func, raw_arg, catalog, &options)?;
-                render_temporal(
-                    entry.func,
-                    operand,
-                    &options,
-                    &self.locale,
-                    &mut self.icu_formatters,
-                    &mut output,
-                )?;
-                Ok(resolved_datetime(raw_arg, output, operand))
+                let operand = render_temporal(self, entry.func, raw_arg, &options, &mut output)?;
+                Ok(formatted(
+                    raw_arg,
+                    output.text,
+                    ResolvedPresentation::DateTime {
+                        operand,
+                        parts: output.parts,
+                    },
+                ))
             }
         }?;
         match &mut result {
@@ -934,43 +917,17 @@ impl Host for BuiltinHost {
                 .call(catalog, index, fn_id, args, opts, on_error)
                 .map(Some);
         }
-        let Some(raw_arg) = args.first() else {
-            return Err(into_host_call_error(bad_operand()));
-        };
-        if matches!(raw_arg, Value::FunctionFallback(_)) {
-            return Err(into_host_call_error(bad_operand()));
-        }
+        let raw_arg = operand(args).map_err(into_host_call_error)?;
         let options = EffectiveOptions::new(entry, opts, catalog, index, on_error);
         let direction = options
             .validate_and_resolve_direction(entry, raw_arg, on_error)
             .map_err(into_host_call_error)?;
         let mut output = DirectOutput(sink, direction);
-        match entry.func {
-            BuiltinFn::Currency => {
-                render_currency(
-                    raw_arg,
-                    catalog,
-                    &self.locale,
-                    &mut self.icu_formatters.currency,
-                    &options,
-                    &mut output,
-                )
+        if entry.func == BuiltinFn::Currency {
+            render_currency(self, raw_arg, &options, &mut output).map_err(into_host_call_error)?;
+        } else {
+            render_temporal(self, entry.func, raw_arg, &options, &mut output)
                 .map_err(into_host_call_error)?;
-            }
-            BuiltinFn::Date | BuiltinFn::Time | BuiltinFn::DateTime => {
-                let operand = resolve_temporal_operand(entry.func, raw_arg, catalog, &options)
-                    .map_err(into_host_call_error)?;
-                render_temporal(
-                    entry.func,
-                    operand,
-                    &options,
-                    &self.locale,
-                    &mut self.icu_formatters,
-                    &mut output,
-                )
-                .map_err(into_host_call_error)?;
-            }
-            _ => unreachable!("direct output only handles rendering functions"),
         }
         Ok(None)
     }
@@ -1278,22 +1235,23 @@ fn value_text<'a>(catalog: &'a Catalog, value: &'a Value) -> Option<&'a str> {
     }
 }
 
-fn resolved_datetime(
-    value: &Value,
-    output: DateTimeOutput,
-    operand: (DateTime<Iso>, UtcOffset),
-) -> Value {
+fn operand(args: &[Value]) -> Result<&Value, FormatError> {
+    match args.first() {
+        None | Some(Value::FunctionFallback(_)) => Err(bad_operand()),
+        Some(value) => Ok(value),
+    }
+}
+
+/// Retain the original operand when reannotating a stored presentation.
+fn formatted(value: &Value, text: String, presentation: ResolvedPresentation) -> Value {
     let source = match value {
-        Value::Formatted(value) => value.source.clone(),
-        value => value.clone(),
+        Value::Formatted(value) => &value.source,
+        value => value,
     };
     Value::Formatted(Box::new(ResolvedFormatted::from_parts(
-        source,
-        output.text,
-        ResolvedPresentation::DateTime {
-            operand,
-            parts: output.parts,
-        },
+        source.clone(),
+        text,
+        presentation,
     )))
 }
 
@@ -2583,15 +2541,14 @@ fn multiply_decimal_by_100(value: &str) -> Result<String, FormatError> {
 
 #[inline]
 fn render_currency(
+    host: &mut BuiltinHost,
     value: &Value,
-    catalog: &Catalog,
-    locale: &Locale,
-    cache: &mut Option<CachedCurrencyFormatter>,
     options: &EffectiveOptions<'_>,
     output: &mut impl PresentationOutput,
 ) -> Result<ResolvedCurrencyOptions, FormatError> {
-    let (number, resolved) = resolve_currency(value, catalog, options)?;
-    let formatter = cached_currency_formatter(locale, cache, &resolved)?;
+    let (number, resolved) = resolve_currency(value, options.catalog, options)?;
+    let formatter =
+        cached_currency_formatter(&host.locale, &mut host.icu_formatters.currency, &resolved)?;
     output.write(&formatter.format_fixed_decimal(&number));
     Ok(resolved)
 }
@@ -3534,13 +3491,15 @@ impl FieldWriter for &mut DateTimeOutput {
 }
 
 fn render_temporal(
+    host: &mut BuiltinHost,
     function: BuiltinFn,
-    (datetime, offset): (DateTime<Iso>, UtcOffset),
+    value: &Value,
     options: &EffectiveOptions<'_>,
-    locale: &Locale,
-    cache: &mut IcuFormatterCache,
     output: &mut impl PresentationOutput,
-) -> Result<(), FormatError> {
+) -> Result<(DateTime<Iso>, UtcOffset), FormatError> {
+    let (datetime, offset) = resolve_temporal_operand(function, value, options.catalog, options)?;
+    let locale = &host.locale;
+    let cache = &mut host.icu_formatters;
     let (field_set, hour_cycle) = match function {
         BuiltinFn::Date => {
             let length = resolve_date_style(options, false);
@@ -3548,7 +3507,7 @@ fn render_temporal(
                 None | Some("year-month-day") => {
                     let formatter = cached_date_formatter(locale, &mut cache.date, length)?;
                     output.write(&formatter.format(&datetime.date));
-                    return Ok(());
+                    return Ok((datetime, offset));
                 }
                 Some("weekday") => DateFieldSet::E(fieldsets::E::for_length(length)),
                 Some("day-weekday") => DateFieldSet::DE(fieldsets::DE::for_length(length)),
@@ -3565,7 +3524,7 @@ fn render_temporal(
             let precision = resolve_time_precision(options, false);
             let formatter = cached_time_formatter(locale, &mut cache.time, precision)?;
             output.write(&formatter.format(&datetime.time));
-            return Ok(());
+            return Ok((datetime, offset));
         }
         BuiltinFn::DateTime if has_datetime_field_options(options) => {
             resolve_datetime_field_set(options)?
@@ -3576,7 +3535,7 @@ fn render_temporal(
             let formatter =
                 cached_datetime_formatter(locale, &mut cache.datetime, style, precision)?;
             output.write(&formatter.format(&datetime));
-            return Ok(());
+            return Ok((datetime, offset));
         }
         _ => unreachable!("date or time built-in"),
     };
@@ -3590,7 +3549,7 @@ fn render_temporal(
         time: datetime.time,
         zone,
     }));
-    Ok(())
+    Ok((datetime, offset))
 }
 
 fn cached_date_formatter<'a>(
