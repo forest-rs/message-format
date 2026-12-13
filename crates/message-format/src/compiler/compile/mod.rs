@@ -27,8 +27,7 @@ use crate::compiler::semantic::{
 };
 use crate::compiler::syntax::ident::{canonicalize_identifier, is_identifier};
 use crate::compiler::syntax::literal::{
-    decode_text_fragment, ensure_well_formed_quoted_pattern_body, parse_literal_text,
-    validate_balanced_braces,
+    decode_text_fragment, parse_literal_text, validate_balanced_braces,
 };
 use analysis::DeclarationUses;
 mod analysis;

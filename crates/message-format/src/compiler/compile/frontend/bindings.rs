@@ -6,7 +6,6 @@ use alloc::string::String;
 use super::*;
 
 use super::lower_expression_node_to_part;
-use super::pattern::FunctionOriginContext;
 use crate::common::text::{normalized_name, parse_number_literal};
 use crate::compiler::syntax::ast::{
     DeclarationPayloadNode, ExpressionNode, ExpressionPayloadNode, PatternNode, PatternSegmentNode,
@@ -123,12 +122,11 @@ pub(super) fn build_declaration_plan(
     declarations: &crate::compiler::syntax::semantic::CanonicalDeclarationPrelude<'_>,
     doc: &SyntaxDocument<'_>,
     ctx: SourceContext,
-    function_origin: Option<FunctionOriginContext>,
+    source_id: SourceId,
 ) -> Result<DeclarationPlan, CompileError> {
     let mut entries = BTreeMap::new();
     for declaration in &declarations.inputs {
-        let parsed =
-            lower_expression_node_to_part(source, &declaration.expr.node, ctx, function_origin);
+        let parsed = lower_expression_node_to_part(source, &declaration.expr.node, ctx, source_id);
         let value = parsed.ok().and_then(extract_input_function).map_or_else(
             || PlannedValue::Argument(declaration.source_name.to_string()),
             PlannedValue::Function,
@@ -144,8 +142,7 @@ pub(super) fn build_declaration_plan(
     }
 
     for declaration in &declarations.locals {
-        let parsed =
-            lower_expression_node_to_part(source, &declaration.expr.node, ctx, function_origin)?;
+        let parsed = lower_expression_node_to_part(source, &declaration.expr.node, ctx, source_id)?;
         let value = plan_local_value(source, &declaration.expr.node, parsed, &entries);
         entries.insert(
             declaration.canonical.clone(),
@@ -157,7 +154,7 @@ pub(super) fn build_declaration_plan(
         );
     }
 
-    for (name, references) in declaration_reference_counts(source, declarations, doc) {
+    for (name, references) in declaration_reference_counts(declarations, doc) {
         if let Some(entry) = entries.get_mut(&name) {
             entry.references = references;
         }
@@ -314,7 +311,6 @@ fn is_numeric_consumer_of(expression: &ExpressionNode<'_>, producer: &str) -> bo
 }
 
 fn declaration_reference_counts(
-    source: &str,
     declarations: &crate::compiler::syntax::semantic::CanonicalDeclarationPrelude<'_>,
     doc: &SyntaxDocument<'_>,
 ) -> BTreeMap<String, usize> {
@@ -340,17 +336,7 @@ fn declaration_reference_counts(
             }
         }
     }
-    if let Some(body) = &doc.body {
-        let body_source = source.get(body.span.clone()).unwrap_or_default();
-        if let Some(pattern) = extract_quoted_pattern(body_source) {
-            count_pattern_references(
-                &crate::compiler::syntax::parser::parse_pattern(pattern),
-                &mut counts,
-            );
-        } else {
-            count_pattern_references(body, &mut counts);
-        }
-    }
+    count_pattern_references(&doc.body, &mut counts);
     counts
 }
 

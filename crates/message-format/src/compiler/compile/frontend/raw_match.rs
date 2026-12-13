@@ -15,16 +15,16 @@ use super::matching::{
     LoweredMatchArm, MatchSource, build_nested_match_ir, builtin_selector_accepts_variant_key,
     builtin_selector_variant_key_expectation,
 };
-use super::pattern::{FunctionOriginContext, lower_pattern_node_to_parts};
+use super::pattern::lower_pattern_node_to_parts;
 
 pub(super) fn lower_raw_match_ir(
     source: &str,
     ctx: SourceContext,
     plan: &DeclarationPlan,
     match_prelude: MatchDeclarationPrelude<'_>,
-    function_origin: Option<FunctionOriginContext>,
+    source_id: SourceId,
 ) -> Result<Vec<Part>, CompileError> {
-    let mut arms = lower_match_arm_patterns(source, &match_prelude, plan, ctx, function_origin)?;
+    let mut arms = lower_match_arm_patterns(source, &match_prelude, plan, ctx, source_id)?;
     let mut selectors = Vec::with_capacity(match_prelude.selectors.len());
     let mut checks = Vec::new();
     for selector in &match_prelude.selectors {
@@ -42,7 +42,7 @@ pub(super) fn lower_raw_match_ir(
     let mut match_source = MatchSource {
         text: source,
         ctx,
-        id: function_origin.map(|origin| origin.source_id),
+        id: source_id,
     };
     let mut dispatch = build_nested_match_ir(&selectors, &mut arms, 0, &mut match_source)?;
     if checks.is_empty() {
@@ -162,14 +162,13 @@ fn lower_match_arm_patterns<'a>(
     prelude: &'a MatchDeclarationPrelude<'_>,
     plan: &DeclarationPlan,
     mut ctx: SourceContext,
-    function_origin: Option<FunctionOriginContext>,
+    source_id: SourceId,
 ) -> Result<Vec<LoweredMatchArm<'a>>, CompileError> {
     let mut out = Vec::with_capacity(prelude.variants.len());
     for arm in prelude.variants {
         ctx.advance_to(source, arm.pattern.span.start)
             .expect("pattern start");
-        let parts =
-            lower_pattern_node_to_parts(source, &arm.pattern, ctx, function_origin, Some(plan))?;
+        let parts = lower_pattern_node_to_parts(source, &arm.pattern, ctx, source_id, Some(plan))?;
         out.push(LoweredMatchArm {
             keys: &prelude.keys[arm.keys.clone()],
             parts,

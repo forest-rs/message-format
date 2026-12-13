@@ -23,7 +23,7 @@ impl LoweredMatchArm<'_> {
 pub(super) struct MatchSource<'a> {
     pub(super) text: &'a str,
     pub(super) ctx: SourceContext,
-    pub(super) id: Option<SourceId>,
+    pub(super) id: SourceId,
 }
 
 impl MatchSource<'_> {
@@ -33,23 +33,20 @@ impl MatchSource<'_> {
 
     // Only keys emitted into the owned IR need a string and source origin.
     fn select_arm(&mut self, key: &str, span: &Range<usize>, parts: Vec<Part>) -> SelectArm {
-        let origin = self.id.map(|source_id| {
-            let (line, column) = self
-                .ctx
-                .advance_to(self.text, span.start)
-                .expect("key start");
-            SourceSpan {
-                source_id,
+        let (line, column) = self
+            .ctx
+            .advance_to(self.text, span.start)
+            .expect("key start");
+        SelectArm {
+            key: key.to_owned(),
+            parts,
+            origin: Some(SourceSpan {
+                source_id: self.id,
                 byte_start: span.start,
                 byte_end: span.end,
                 line: Some(line),
                 column: Some(column),
-            }
-        });
-        SelectArm {
-            key: key.to_owned(),
-            parts,
-            origin,
+            }),
         }
     }
 }

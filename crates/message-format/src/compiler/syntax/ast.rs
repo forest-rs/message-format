@@ -10,7 +10,9 @@ use core::ops::Range;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SyntaxDocument<'a> {
     pub(crate) declarations: Vec<DeclarationNode<'a>>,
-    pub(crate) body: Option<PatternNode<'a>>,
+    /// Content only, with spans relative to the whole message.
+    pub(crate) body: PatternNode<'a>,
+    pub(crate) quoted: bool,
 }
 
 /// Parsed declaration node.

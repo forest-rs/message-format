@@ -1355,19 +1355,28 @@ pub(crate) fn parse_document(source: &str) -> SyntaxDocument<'_> {
     }
 
     parser.skip_optional_whitespace();
-    let body = if parser.pos < source.len() {
-        Some(parser.build_pattern_node(parser.pos, source.len()))
+    // Whitespace belongs to a simple message. For a quoted body, exclude
+    // the delimiters as well as any whitespace and bidi controls outside.
+    let remaining = parser.remaining().trim_end_matches(is_ignorable_char);
+    let quoted = remaining.starts_with("{{") && remaining.ends_with("}}");
+    let body = if quoted {
+        let start = parser.pos + 2;
+        let end = parser.pos + remaining.len() - 2;
+        // Bound recovery at the closing delimiter while keeping document offsets.
+        Parser::new(&source[..end]).build_pattern_node(start, end)
     } else {
-        None
+        let start = if declarations.is_empty() {
+            0
+        } else {
+            parser.pos
+        };
+        parser.build_pattern_node(start, source.len())
     };
-
-    SyntaxDocument { declarations, body }
-}
-
-/// Parse a source string as a pattern body node.
-pub(crate) fn parse_pattern(source: &str) -> PatternNode<'_> {
-    let mut parser = Parser::new(source);
-    parser.build_pattern_node(0, source.len())
+    SyntaxDocument {
+        declarations,
+        body,
+        quoted,
+    }
 }
 
 /// Validate declaration heads in complex-message source.
@@ -1387,14 +1396,11 @@ pub(crate) fn validate_known_declaration_heads(
     doc: &SyntaxDocument<'_>,
     ctx: crate::compiler::syntax::span::SourceContext,
 ) -> Result<(), CompileError> {
-    let Some(body) = &doc.body else {
-        return Ok(());
-    };
-    let body_start = body.span.start;
-    let body_src = &source[body_start..];
-    if !body_src.starts_with('.') {
+    let body_src = source[doc.body.span.clone()].trim_start_matches(is_ignorable_char);
+    if doc.quoted || !body_src.starts_with('.') {
         return Ok(());
     }
+    let body_start = doc.body.span.end - body_src.len();
     let bytes = body_src.as_bytes();
     let mut end = 1;
     while end < bytes.len() && bytes[end].is_ascii_alphabetic() {
@@ -1527,7 +1533,10 @@ mod tests {
             panic!("expected local payload");
         };
         assert!(matches!(expr.payload, Ok(ExpressionPayloadNode::Var(_))));
-        assert!(doc.body.is_some_and(|it| src[it.span].contains("Hello")));
+        assert!(doc.quoted);
+        assert_eq!(&src[doc.body.span.clone()], "Hello {$y}");
+        let exprs = expression_segments(&doc.body);
+        assert_eq!(&src[exprs[0].raw_span.clone()], "{$y}");
     }
 
     #[test]
@@ -1623,7 +1632,7 @@ mod tests {
         let src = "hello = Hi { $name } and { $count :number }";
         let doc = parse_document(src);
         assert_eq!(doc.declarations.len(), 0);
-        let body = doc.body.expect("body");
+        let body = doc.body;
         let exprs = expression_segments(&body);
         assert_eq!(exprs.len(), 2);
         assert!(matches!(
@@ -1640,7 +1649,7 @@ mod tests {
     fn pattern_body_collects_text_and_expression_segments() {
         let src = "hello \\{not\\} { $name } tail";
         let doc = parse_document(src);
-        let body = doc.body.expect("body");
+        let body = doc.body;
         assert_eq!(body.segments.len(), 3);
         match &body.segments[0] {
             PatternSegmentNode::Text { span, value } => {
@@ -1668,7 +1677,7 @@ mod tests {
     fn pattern_body_ignores_escaped_open_braces() {
         let src = "hello \\{not-expr\\} { $name }";
         let doc = parse_document(src);
-        let body = doc.body.expect("body");
+        let body = doc.body;
         let exprs = expression_segments(&body);
         assert_eq!(exprs.len(), 1);
         assert!(matches!(
@@ -1681,7 +1690,7 @@ mod tests {
     fn pattern_body_non_select_expressions_have_typed_payloads() {
         let src = "{ $x } { $n :number minimumFractionDigits=2 } { 42 :integer }";
         let doc = parse_document(src);
-        let body = doc.body.expect("body");
+        let body = doc.body;
         let exprs = expression_segments(&body);
         assert_eq!(exprs.len(), 3);
         assert!(matches!(
@@ -1803,7 +1812,7 @@ mod tests {
     fn parses_markup_open_tag() {
         let src = "{#bold}";
         let doc = parse_document(src);
-        let body = doc.body.expect("body");
+        let body = doc.body;
         let exprs = expression_segments(&body);
         assert_eq!(exprs.len(), 1);
         assert!(matches!(
@@ -1816,7 +1825,7 @@ mod tests {
     fn parses_markup_close_tag() {
         let src = "{/bold}";
         let doc = parse_document(src);
-        let body = doc.body.expect("body");
+        let body = doc.body;
         let exprs = expression_segments(&body);
         assert_eq!(exprs.len(), 1);
         if let Ok(ExpressionPayloadNode::Markup(m)) = &exprs[0].payload {
@@ -1831,7 +1840,7 @@ mod tests {
     fn parses_markup_self_close_tag() {
         let src = "{#img src=|photo.jpg| /}";
         let doc = parse_document(src);
-        let body = doc.body.expect("body");
+        let body = doc.body;
         let exprs = expression_segments(&body);
         assert_eq!(exprs.len(), 1);
         if let Ok(ExpressionPayloadNode::Markup(m)) = &exprs[0].payload {
@@ -1850,7 +1859,7 @@ mod tests {
     fn unquoted_literal_bare_minus() {
         // `{-}` should parse as a literal expression with value `-`
         let doc = parse_document("{-}");
-        let body = doc.body.expect("body");
+        let body = doc.body;
         let exprs = expression_segments(&body);
         assert_eq!(exprs.len(), 1);
         if let Ok(ExpressionPayloadNode::Literal(lit)) = &exprs[0].payload {
@@ -1864,7 +1873,7 @@ mod tests {
     fn unquoted_literal_middle_dot() {
         // `{·}` (U+00B7) should parse as literal
         let doc = parse_document("{·}");
-        let body = doc.body.expect("body");
+        let body = doc.body;
         let exprs = expression_segments(&body);
         assert_eq!(exprs.len(), 1);
         assert!(matches!(
@@ -1890,7 +1899,7 @@ mod tests {
             "{1.0e2.0 :number}",
         ] {
             let doc = parse_document(src);
-            let body = doc.body.unwrap_or_else(|| panic!("body for {src:?}"));
+            let body = doc.body;
             let exprs = expression_segments(&body);
             assert_eq!(exprs.len(), 1, "wrong expr count for {src:?}");
             assert!(
@@ -1906,7 +1915,7 @@ mod tests {
     fn expression_rejects_junk_after_literal() {
         // `{|foo| #markup}` — `#markup` after literal should produce error node
         let doc = parse_document("{|foo| #markup}");
-        let body = doc.body.expect("body");
+        let body = doc.body;
         let exprs = expression_segments(&body);
         assert_eq!(exprs.len(), 1);
         assert!(
@@ -1919,7 +1928,7 @@ mod tests {
     fn expression_rejects_missing_space_before_attribute() {
         // `{|foo|@bar}` — missing space before attribute
         let doc = parse_document("{|foo|@bar}");
-        let body = doc.body.expect("body");
+        let body = doc.body;
         let exprs = expression_segments(&body);
         assert_eq!(exprs.len(), 1);
         assert!(
@@ -1932,7 +1941,7 @@ mod tests {
     fn expression_rejects_junk_after_variable() {
         // `{$placeholder option}` — `option` after variable should produce error
         let doc = parse_document("{$placeholder option}");
-        let body = doc.body.expect("body");
+        let body = doc.body;
         let exprs = expression_segments(&body);
         assert_eq!(exprs.len(), 1);
         assert!(
@@ -1945,7 +1954,7 @@ mod tests {
     fn expression_allows_attribute_after_variable() {
         // `{$x @c}` — variable with attribute should work (space is present)
         let doc = parse_document("{$x @c}");
-        let body = doc.body.expect("body");
+        let body = doc.body;
         let exprs = expression_segments(&body);
         assert_eq!(exprs.len(), 1);
         assert!(
@@ -1961,7 +1970,7 @@ mod tests {
         // `{$\u{061C}foo}` — bidi ALM before name should be skipped
         let src = "{$\u{061C}foo}";
         let doc = parse_document(src);
-        let body = doc.body.expect("body");
+        let body = doc.body;
         let exprs = expression_segments(&body);
         assert_eq!(exprs.len(), 1);
         if let Ok(ExpressionPayloadNode::Var(v)) = &exprs[0].payload {
@@ -1976,7 +1985,7 @@ mod tests {
         // `{$\u{200E}foo\u{200F}}` — LRM before and RLM after name
         let src = "{$\u{200E}foo\u{200F}}";
         let doc = parse_document(src);
-        let body = doc.body.expect("body");
+        let body = doc.body;
         let exprs = expression_segments(&body);
         assert_eq!(exprs.len(), 1);
         if let Ok(ExpressionPayloadNode::Var(v)) = &exprs[0].payload {
@@ -2043,13 +2052,22 @@ mod tests {
     // ─── Standalone quoted-pattern ────────────────────────────────────
 
     #[test]
+    fn simple_body_keeps_outer_whitespace_and_bidi_controls() {
+        for src in ["", "  ", "\n  {$x} \u{2069}", "\u{2066} Hi!\n"] {
+            let doc = parse_document(src);
+            assert!(!doc.quoted);
+            assert_eq!(&src[doc.body.span], src);
+        }
+    }
+
+    #[test]
     fn parses_standalone_quoted_pattern_body() {
-        let src = "{{Hello}}";
+        let src = "  {{Hello}}\n";
         let doc = parse_document(src);
         assert_eq!(doc.declarations.len(), 0);
-        let body = doc.body.expect("body");
-        // Body span covers the entire source (frontend extracts inner content)
-        assert_eq!(&src[body.span.clone()], "{{Hello}}");
+        let body = doc.body;
+        assert!(doc.quoted);
+        assert_eq!(&src[body.span], "Hello");
     }
 
     #[test]
@@ -2057,8 +2075,8 @@ mod tests {
         let src = ".input {$x} {{Hello {$x}}}";
         let doc = parse_document(src);
         assert_eq!(doc.declarations.len(), 1);
-        let body = doc.body.expect("body");
-        // Body span includes the `{{...}}` wrapper
-        assert!(src[body.span.clone()].contains("Hello"));
+        let body = doc.body;
+        assert!(doc.quoted);
+        assert_eq!(&src[body.span], "Hello {$x}");
     }
 }

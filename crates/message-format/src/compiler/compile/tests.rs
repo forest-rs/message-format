@@ -3098,6 +3098,25 @@ fn compile_inputs_with_manifest_reports_declaration_function_origin() {
 }
 
 #[test]
+fn quoted_body_function_origins_use_document_offsets() {
+    for operand in ["$x", "|literal|"] {
+        let source = format!(".input {{$x}}\n  {{{{é {{{operand} :custom:unknown opt=1}}}}}}");
+        let parts = parse_message_parts(&source, SourceId(7)).unwrap();
+        let Some(Part::Call(call)) = parts.last() else {
+            panic!("expected a function call");
+        };
+        let origin = call.func.origin.as_ref().unwrap();
+        assert_eq!(origin.source_id, SourceId(7));
+        assert_eq!(origin.line, Some(2));
+        assert_eq!(origin.column, Some(9 + operand.len()));
+        assert_eq!(
+            &source[origin.byte_start..origin.byte_end],
+            ":custom:unknown opt=1"
+        );
+    }
+}
+
+#[test]
 fn render_with_source_highlights_unknown_function_annotation() {
     let err = compile_with_manifest(
         "main = { $value :custom:unknown }",
@@ -3685,7 +3704,7 @@ fn lower_expression_node_requires_typed_non_select_payload() {
         "{ $x }",
         &expr,
         crate::compiler::syntax::span::SourceContext::START,
-        None,
+        SourceId(0),
     )
     .expect_err("must fail");
     match err {
