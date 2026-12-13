@@ -2291,83 +2291,50 @@ fn validate_builtin_option_values(
     func: BuiltinFn,
     options: &EffectiveOptions<'_>,
 ) -> Result<(), FormatError> {
+    use BuiltinOptionKey as Key;
+    const STYLES: &[&str] = &["short", "medium", "long", "full"];
+    const LENGTHS: &[&str] = &["short", "medium", "long"];
+    const PRECISIONS: &[&str] = &["hour", "minute", "second"];
+
+    let validate = |key, allowed: &[&str]| {
+        if let Some(value) = options.get(key)
+            && !allowed.contains(&value.as_ref())
+        {
+            return Err(bad_option());
+        }
+        Ok(())
+    };
     match func {
-        BuiltinFn::Number | BuiltinFn::Integer => {}
         BuiltinFn::Date => {
-            validate_enum_option(
-                options,
-                BuiltinOptionKey::Style,
-                &["short", "medium", "long", "full"],
-            )?;
-            validate_enum_option(
-                options,
-                BuiltinOptionKey::DateStyle,
-                &["short", "medium", "long", "full"],
-            )?;
-            validate_enum_option(
-                options,
-                BuiltinOptionKey::Length,
-                &["short", "medium", "long"],
-            )?;
+            validate(Key::Style, STYLES)?;
+            validate(Key::DateStyle, STYLES)?;
+            validate(Key::Length, LENGTHS)?;
         }
         BuiltinFn::Time => {
-            validate_enum_option(
-                options,
-                BuiltinOptionKey::Style,
-                &["short", "medium", "long", "full"],
-            )?;
-            validate_enum_option(
-                options,
-                BuiltinOptionKey::TimeStyle,
-                &["short", "medium", "long", "full"],
-            )?;
-            validate_enum_option(
-                options,
-                BuiltinOptionKey::Precision,
-                &["hour", "minute", "second"],
-            )?;
+            validate(Key::Style, STYLES)?;
+            validate(Key::TimeStyle, STYLES)?;
+            validate(Key::Precision, PRECISIONS)?;
         }
         BuiltinFn::DateTime => {
-            validate_enum_option(
-                options,
-                BuiltinOptionKey::Style,
-                &["short", "medium", "long", "full"],
-            )?;
-            validate_enum_option(
-                options,
-                BuiltinOptionKey::DateStyle,
-                &["short", "medium", "long", "full"],
-            )?;
-            validate_enum_option(
-                options,
-                BuiltinOptionKey::TimeStyle,
-                &["short", "medium", "long", "full"],
-            )?;
-            validate_enum_option(
-                options,
-                BuiltinOptionKey::DateLength,
-                &["short", "medium", "long"],
-            )?;
-            validate_enum_option(
-                options,
-                BuiltinOptionKey::TimePrecision,
-                &["hour", "minute", "second"],
-            )?;
-            validate_datetime_field_option_values(options)?;
+            validate(Key::Style, STYLES)?;
+            validate(Key::DateStyle, STYLES)?;
+            validate(Key::TimeStyle, STYLES)?;
+            validate(Key::DateLength, LENGTHS)?;
+            validate(Key::TimePrecision, PRECISIONS)?;
+            for &(key, allowed) in DATETIME_FIELDS {
+                validate(key, allowed)?;
+            }
         }
         BuiltinFn::Currency => {
-            validate_enum_option(
-                options,
-                BuiltinOptionKey::CurrencyDisplay,
+            validate(
+                Key::CurrencyDisplay,
                 &["narrowSymbol", "symbol", "name", "code", "never"],
             )?;
-            validate_enum_option(
-                options,
-                BuiltinOptionKey::CurrencySign,
-                &["accounting", "standard"],
-            )?;
+            validate(Key::CurrencySign, &["accounting", "standard"])?;
         }
-        BuiltinFn::String
+        BuiltinFn::Number
+        | BuiltinFn::Integer
+        | BuiltinFn::String
         | BuiltinFn::Percent
         | BuiltinFn::Offset
         | BuiltinFn::TestSelect
@@ -2377,66 +2344,38 @@ fn validate_builtin_option_values(
     Ok(())
 }
 
-fn validate_enum_option(
-    options: &EffectiveOptions<'_>,
-    key: BuiltinOptionKey,
-    allowed: &[&str],
-) -> Result<(), FormatError> {
-    let Some(value) = options.get(key) else {
-        return Ok(());
-    };
-    if allowed.iter().any(|candidate| *candidate == value) {
-        return Ok(());
-    }
-    Err(bad_option())
-}
-
-fn validate_datetime_field_option_values(
-    options: &EffectiveOptions<'_>,
-) -> Result<(), FormatError> {
-    validate_enum_option(
-        options,
-        BuiltinOptionKey::Weekday,
-        &["long", "short", "narrow"],
-    )?;
-    validate_enum_option(options, BuiltinOptionKey::Era, &["long", "short", "narrow"])?;
-    validate_enum_option(options, BuiltinOptionKey::Year, &["numeric", "2-digit"])?;
-    validate_enum_option(
-        options,
-        BuiltinOptionKey::Month,
-        &["numeric", "2-digit", "long", "short", "narrow"],
-    )?;
-    for key in [
-        BuiltinOptionKey::Day,
-        BuiltinOptionKey::Hour,
-        BuiltinOptionKey::Minute,
-        BuiltinOptionKey::Second,
-    ] {
-        validate_enum_option(options, key, &["numeric", "2-digit"])?;
-    }
-    validate_enum_option(
-        options,
-        BuiltinOptionKey::FractionalSecondDigits,
-        &["1", "2", "3"],
-    )?;
-    validate_enum_option(
-        options,
-        BuiltinOptionKey::HourCycle,
-        &["h11", "h12", "h23", "h24"],
-    )?;
-    validate_enum_option(
-        options,
-        BuiltinOptionKey::TimeZoneName,
-        &[
-            "long",
-            "short",
-            "shortOffset",
-            "longOffset",
-            "shortGeneric",
-            "longGeneric",
-        ],
-    )
-}
+// The same keys select field-based formatting and exclude dateStyle/timeStyle.
+const DATETIME_FIELDS: &[(BuiltinOptionKey, &[&str])] = {
+    use BuiltinOptionKey as Key;
+    const NUMERIC: &[&str] = &["numeric", "2-digit"];
+    const TEXT: &[&str] = &["long", "short", "narrow"];
+    &[
+        (Key::Weekday, TEXT),
+        (Key::Era, TEXT),
+        (Key::Year, NUMERIC),
+        (
+            Key::Month,
+            &["numeric", "2-digit", "long", "short", "narrow"],
+        ),
+        (Key::Day, NUMERIC),
+        (Key::Hour, NUMERIC),
+        (Key::Minute, NUMERIC),
+        (Key::Second, NUMERIC),
+        (Key::FractionalSecondDigits, &["1", "2", "3"]),
+        (Key::HourCycle, &["h11", "h12", "h23", "h24"]),
+        (
+            Key::TimeZoneName,
+            &[
+                "long",
+                "short",
+                "shortOffset",
+                "longOffset",
+                "shortGeneric",
+                "longGeneric",
+            ],
+        ),
+    ]
+};
 
 fn validate_digit_range<T: Ord>(min: Option<T>, max: Option<T>) -> Result<(), FormatError> {
     if let (Some(min), Some(max)) = (min, max)
@@ -3203,48 +3142,10 @@ impl<'a> EffectiveOptions<'a> {
     }
 }
 
-/// TR35 §15: dateStyle/timeStyle and field options (year, month, etc.) are
-/// mutually exclusive for :datetime. Supplying both is a bad-option error.
-fn validate_datetime_style_field_exclusivity(
-    options: &EffectiveOptions<'_>,
-) -> Result<(), FormatError> {
-    let has_style = options.get(BuiltinOptionKey::DateStyle).is_some()
-        || options.get(BuiltinOptionKey::TimeStyle).is_some();
-    let has_field = options.get(BuiltinOptionKey::Year).is_some()
-        || options.get(BuiltinOptionKey::Month).is_some()
-        || options.get(BuiltinOptionKey::Day).is_some()
-        || options.get(BuiltinOptionKey::Hour).is_some()
-        || options.get(BuiltinOptionKey::Minute).is_some()
-        || options.get(BuiltinOptionKey::Second).is_some()
-        || options.get(BuiltinOptionKey::Weekday).is_some()
-        || options.get(BuiltinOptionKey::Era).is_some()
-        || options.get(BuiltinOptionKey::TimeZoneName).is_some()
-        || options
-            .get(BuiltinOptionKey::FractionalSecondDigits)
-            .is_some()
-        || options.get(BuiltinOptionKey::HourCycle).is_some();
-    if has_style && has_field {
-        return Err(bad_option());
-    }
-    Ok(())
-}
-
 fn has_datetime_field_options(options: &EffectiveOptions<'_>) -> bool {
-    [
-        BuiltinOptionKey::Year,
-        BuiltinOptionKey::Month,
-        BuiltinOptionKey::Day,
-        BuiltinOptionKey::Hour,
-        BuiltinOptionKey::Minute,
-        BuiltinOptionKey::Second,
-        BuiltinOptionKey::Weekday,
-        BuiltinOptionKey::Era,
-        BuiltinOptionKey::FractionalSecondDigits,
-        BuiltinOptionKey::HourCycle,
-        BuiltinOptionKey::TimeZoneName,
-    ]
-    .into_iter()
-    .any(|key| options.get(key).is_some())
+    DATETIME_FIELDS
+        .iter()
+        .any(|&(key, _)| options.get(key).is_some())
 }
 
 fn resolve_datetime_field_set(
@@ -3386,8 +3287,13 @@ fn resolve_temporal_operand(
     catalog: &Catalog,
     options: &EffectiveOptions<'_>,
 ) -> Result<(DateTime<Iso>, UtcOffset), FormatError> {
-    if function == BuiltinFn::DateTime {
-        validate_datetime_style_field_exclusivity(options)?;
+    // TR35 §15 excludes field options when a date or time style is given.
+    if function == BuiltinFn::DateTime
+        && (options.get(BuiltinOptionKey::DateStyle).is_some()
+            || options.get(BuiltinOptionKey::TimeStyle).is_some())
+        && has_datetime_field_options(options)
+    {
+        return Err(bad_option());
     }
     if let Value::Formatted(value) = value
         && let ResolvedPresentation::DateTime { operand, .. } = value.presentation
