@@ -15,7 +15,7 @@ use core::{error::Error, fmt, num::NonZeroU8, ops::Range};
 use crate::common::text::normalized_name;
 use crate::runtime::Catalog;
 
-use fixed_decimal::{Decimal, Sign};
+use fixed_decimal::{Decimal, Sign, SignDisplay};
 use icu_calendar::Iso;
 use icu_datetime::input::{DateTime, UtcOffset};
 use icu_decimal::preferences::NumberingSystem;
@@ -413,7 +413,7 @@ pub(crate) struct NumberFormatOptions {
     pub(crate) minimum_integer_digits: Option<u8>,
     pub(crate) numbering_system: Option<NumberingSystem>,
     pub(crate) style: NumberStyle,
-    pub(crate) sign_display: NumberSignDisplay,
+    pub(crate) sign_display: SignDisplay,
     pub(crate) notation: NumberNotation,
     pub(crate) grouping: NumberGrouping,
 }
@@ -427,7 +427,7 @@ impl NumberFormatOptions {
         minimum_integer_digits: None,
         numbering_system: None,
         style: NumberStyle::Decimal,
-        sign_display: NumberSignDisplay::Auto,
+        sign_display: SignDisplay::Auto,
         notation: NumberNotation::Standard,
         grouping: NumberGrouping::Auto,
     };
@@ -437,15 +437,6 @@ impl NumberFormatOptions {
 pub(crate) enum NumberStyle {
     Decimal,
     Percent,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum NumberSignDisplay {
-    Auto,
-    Always,
-    ExceptZero,
-    Negative,
-    Never,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
