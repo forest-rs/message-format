@@ -181,6 +181,38 @@ impl<K: AsRef<str>> runtime::Args for BoundArgs<'_, K> {
     }
 }
 
+// The final occurrence of a name wins. Normalize once at the boundary
+// and keep the common short argument lists on the stack.
+pub(crate) fn with_named<'v, T>(
+    catalog: &runtime::Catalog,
+    args: impl IntoIterator<Item = (&'v str, impl Into<runtime::Value<'v>>)>,
+    render: impl FnOnce(&dyn runtime::Args) -> T,
+) -> T {
+    let mut pairs = args
+        .into_iter()
+        .map(|(name, value)| (normalized_name(name), value.into()));
+    let mut inline = [const { (Cow::Borrowed(""), runtime::Value::Int(0)) }; INLINE_ARGS];
+    let mut count = 0;
+    for pair in pairs.by_ref().take(inline.len()) {
+        inline[count] = pair;
+        count += 1;
+    }
+    let overflow;
+    let values = if count == inline.len()
+        && let Some(next) = pairs.next()
+    {
+        overflow = inline
+            .into_iter()
+            .chain([next])
+            .chain(pairs)
+            .collect::<Vec<_>>();
+        &overflow[..]
+    } else {
+        &inline[..count]
+    };
+    render(&BoundArgs::new(catalog, values))
+}
+
 #[cfg(test)]
 mod tests {
     use alloc::string::String;

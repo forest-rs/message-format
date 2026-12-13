@@ -1767,6 +1767,15 @@ fn bench_changing_arguments(c: &mut Criterion) {
     assert_eq!(named(), expected, "named arguments must render both values");
     group.bench_function("named", |b| b.iter(&mut named));
 
+    let mut pairs = || {
+        let [name, code] = values();
+        formatter
+            .format_named_strict("main", [("name", name), ("code", code)])
+            .unwrap()
+    };
+    assert_eq!(pairs(), expected, "borrowed pairs must render both values");
+    group.bench_function("borrowed_pairs", |b| b.iter(&mut pairs));
+
     let mut runtime = Formatter::new(&catalog, BuiltinHost::new(&en).unwrap()).unwrap();
     let handle = runtime.resolve("main").unwrap();
     let [name_id, code_id] = ["name", "code"].map(|name| arg_id(&catalog, name));

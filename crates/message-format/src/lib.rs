@@ -87,7 +87,9 @@
 //!
 //! # Rich Output
 //!
-//! Use [`MessageFormatter::format_by_id`] for best-effort text or
+//! Pass an array or iterator of pairs to [`MessageFormatter::format_named`]
+//! or [`MessageFormatter::format_named_strict`] for one-off calls. With a
+//! reusable [`MessageArgs`] buffer, use [`MessageFormatter::format_by_id`] for best-effort text or
 //! [`MessageFormatter::format_by_id_strict`] when a formatting diagnostic
 //! should trigger your own fallback. For repeated calls, resolve the message
 //! once with [`MessageFormatter::resolve`]. If the argument names are also
