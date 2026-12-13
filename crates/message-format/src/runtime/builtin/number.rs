@@ -32,7 +32,7 @@ use icu_experimental::dimension::percent::options::{
     Display as PercentDisplay, PercentFormatterOptions,
 };
 use icu_locale_core::Locale;
-use icu_plurals::{PluralCategory, PluralRules};
+use icu_plurals::{PluralCategory, PluralRuleType, PluralRules};
 
 pub(super) const MAX_EXACT_I64_IN_F64: i64 = 9_007_199_254_740_992;
 
@@ -873,18 +873,19 @@ fn apply_significant_digits(decimal: &mut Decimal, format: NumberFormatOptions) 
 }
 
 pub(super) fn project_resolved_number(
-    host: &BuiltinHost,
+    host: &mut BuiltinHost,
     index: &BuiltinHostCatalogIndex,
     number: &ResolvedNumber,
 ) -> Result<OwnedValue, FormatError> {
     match number.selection {
         NumberSelection::Exact | NumberSelection::None => Ok(Value::Number(number.clone())),
         NumberSelection::Plural | NumberSelection::Ordinal => {
-            let rules = if number.selection == NumberSelection::Ordinal {
-                &host.ordinal_rules
+            let kind = if number.selection == NumberSelection::Ordinal {
+                PluralRuleType::Ordinal
             } else {
-                &host.cardinal_rules
+                PluralRuleType::Cardinal
             };
+            let rules = host.plural_rules(kind)?;
             Ok(index.category_value(resolved_plural_category(number, rules)?))
         }
         NumberSelection::Invalid => Ok(Value::Null),
@@ -1187,8 +1188,8 @@ mod tests {
         let mut cache = IcuFormatterCache::default();
         let english = "en".parse().unwrap();
         for locale_name in ["en", "ru"] {
-            let locale = locale_name.parse().expect("locale");
-            let host = BuiltinHost::new(&locale).expect("host");
+            let locale: Locale = locale_name.parse().expect("locale");
+            let rules = PluralRules::try_new_cardinal(locale.into()).expect("cardinal rules");
             for (text, minimum, maximum, expected) in cases {
                 let number = ResolvedNumber::new(
                     NumberValue::Decimal(Box::new(Decimal::from_str(text).expect("decimal"))),
@@ -1206,10 +1207,8 @@ mod tests {
                     expected
                 );
                 assert_eq!(
-                    resolved_plural_category(&number, &host.cardinal_rules),
-                    Ok(host
-                        .cardinal_rules
-                        .category_for(&Decimal::from_str(expected).unwrap())),
+                    resolved_plural_category(&number, &rules),
+                    Ok(rules.category_for(&Decimal::from_str(expected).unwrap())),
                     "locale={locale_name} value={text} min={minimum:?} max={maximum:?}"
                 );
             }
@@ -1224,8 +1223,8 @@ mod tests {
                 true,
             );
             assert_eq!(
-                resolved_plural_category(&integer, &host.cardinal_rules),
-                Ok(host.cardinal_rules.category_for(1)),
+                resolved_plural_category(&integer, &rules),
+                Ok(rules.category_for(1)),
                 "locale={locale_name} integer"
             );
         }
