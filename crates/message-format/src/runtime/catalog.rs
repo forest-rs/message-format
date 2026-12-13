@@ -71,7 +71,12 @@ impl StringPool {
 /// by its zero-based ID in constant time.
 #[derive(Debug, Clone)]
 pub struct Catalog {
-    bytes: Vec<u8>,
+    bytes: Cow<'static, [u8]>,
+    tables: CatalogTables,
+}
+
+#[derive(Debug, Clone)]
+struct CatalogTables {
     strings: StringPool,
     lits_bytes: Option<Range<usize>>,
     messages: Vec<MessageEntry>,
@@ -82,7 +87,8 @@ pub struct Catalog {
 impl Catalog {
     /// Decode and verify a catalog from a slice, copying its bytes into the catalog.
     ///
-    /// Use [`Self::from_vec`] when you own the buffer.
+    /// Use [`Self::from_vec`] for an owned buffer or [`Self::from_static`] for
+    /// embedded bytes.
     ///
     /// This reader accepts version 1 catalogs, including later minor versions
     /// that use supported instructions. It skips unknown chunks after checking
@@ -90,7 +96,21 @@ impl Catalog {
     /// [`CatalogError::UnknownOpcode`]. A different major version returns
     /// [`CatalogError::UnsupportedVersion`].
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, CatalogError> {
-        Self::decode(Cow::Borrowed(bytes))
+        Ok(Self {
+            tables: CatalogTables::decode(bytes)?,
+            bytes: Cow::Owned(bytes.to_vec()),
+        })
+    }
+
+    /// Verify embedded bytes in place, allocating only the lookup tables and
+    /// verification scratch space. Clones share the bytes and copy the tables.
+    ///
+    /// Use this for a single `include_bytes!` catalog.
+    pub fn from_static(bytes: &'static [u8]) -> Result<Self, CatalogError> {
+        Ok(Self {
+            tables: CatalogTables::decode(bytes)?,
+            bytes: Cow::Borrowed(bytes),
+        })
     }
 
     /// Decode and verify a catalog, taking ownership of the byte buffer.
@@ -107,11 +127,15 @@ impl Catalog {
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     pub fn from_vec(bytes: Vec<u8>) -> Result<Self, CatalogError> {
-        Self::decode(Cow::Owned(bytes))
+        Ok(Self {
+            tables: CatalogTables::decode(&bytes)?,
+            bytes: Cow::Owned(bytes),
+        })
     }
+}
 
-    fn decode(payload: Cow<'_, [u8]>) -> Result<Self, CatalogError> {
-        let bytes = payload.as_ref();
+impl CatalogTables {
+    fn decode(bytes: &[u8]) -> Result<Self, CatalogError> {
         #[cfg(feature = "profiling")]
         profiling::function_scope!();
         if bytes.len() < HEADER_LEN {
@@ -212,37 +236,39 @@ impl Catalog {
         validate_message_table(bytes, &strings, &messages)?;
         validate_func_table(&strings.entries, &funcs)?;
 
-        if let Some(lits) = &lits_range {
-            str::from_utf8(&bytes[lits.clone()]).map_err(|_| CatalogError::InvalidUtf8)?;
-        }
-        let catalog = Self {
-            bytes: payload.into_owned(),
+        let literals = lits_range
+            .as_ref()
+            .map(|range| str::from_utf8(&bytes[range.clone()]))
+            .transpose()
+            .map_err(|_| CatalogError::InvalidUtf8)?;
+        verify_code(
+            &bytes[code_bytes.clone()],
+            &messages,
+            strings.entries.len(),
+            literals,
+            funcs.len(),
+        )?;
+        Ok(Self {
             strings,
             lits_bytes: lits_range,
             messages,
             funcs,
             code_bytes,
-        };
-        let literals = catalog.literals();
-        verify_code(
-            &catalog.bytes[catalog.code_bytes.clone()],
-            &catalog.messages,
-            catalog.string_count(),
-            literals,
-            catalog.funcs.len(),
-        )?;
-        Ok(catalog)
+        })
     }
+}
 
+impl Catalog {
     /// Get the entry point in [`Self::code`] for a message ID.
     ///
     /// Multiple message IDs can share the same program counter.
     #[must_use]
     pub fn message_pc(&self, message_id: &str) -> Option<u32> {
-        self.messages
+        self.tables
+            .messages
             .binary_search_by(|entry| self.string(entry.name_str_id).unwrap_or("").cmp(message_id))
             .ok()
-            .map(|idx| self.messages[idx].entry_pc)
+            .map(|idx| self.tables.messages[idx].entry_pc)
     }
 
     /// Resolve a string-pool ID by exact string contents.
@@ -256,37 +282,38 @@ impl Catalog {
     /// this returns its lowest ID.
     #[must_use]
     pub fn string_id(&self, value: &str) -> Option<StrId> {
-        let index = self.strings.find(&self.bytes, value.as_bytes())?;
+        let index = self.tables.strings.find(&self.bytes, value.as_bytes())?;
         StrId::try_from(index).ok()
     }
 
     /// Return all message entries.
     #[must_use]
     pub fn messages(&self) -> &[MessageEntry] {
-        &self.messages
+        &self.tables.messages
     }
 
     /// Number of entries in the string pool.
     #[must_use]
     pub fn string_count(&self) -> usize {
-        self.strings.entries.len()
+        self.tables.strings.entries.len()
     }
 
     /// Number of entries in the function table.
     #[must_use]
     pub fn func_count(&self) -> usize {
-        self.funcs.len()
+        self.tables.funcs.len()
     }
 
     /// Get a function table entry by index.
     #[must_use]
     pub fn func(&self, fn_id: u16) -> Option<&FuncEntry> {
-        self.funcs.get(fn_id as usize)
+        self.tables.funcs.get(fn_id as usize)
     }
 
     /// Get a string pool entry by id.
     pub fn string(&self, id: u32) -> Result<&str, CatalogError> {
         let slice = self
+            .tables
             .strings
             .get(&self.bytes, id)
             .ok_or(CatalogError::ChunkOutOfBounds)?;
@@ -302,7 +329,7 @@ impl Catalog {
     /// Return code bytes.
     #[must_use]
     pub fn code(&self) -> &[u8] {
-        &self.bytes[self.code_bytes.clone()]
+        &self.bytes[self.tables.code_bytes.clone()]
     }
 
     pub(crate) fn pool_string_opt(&self, id: u32) -> Option<&str> {
@@ -310,7 +337,8 @@ impl Catalog {
     }
 
     pub(crate) fn pool_string_len_opt(&self, id: u32) -> Option<usize> {
-        self.strings
+        self.tables
+            .strings
             .entries
             .get(id as usize)
             .map(|(_, len)| *len as usize)
@@ -324,6 +352,7 @@ impl Catalog {
 impl Catalog {
     fn literal_slice(&self, off: u32, len: u32) -> Result<&str, CatalogError> {
         let lits = self
+            .tables
             .lits_bytes
             .as_ref()
             .ok_or(CatalogError::MissingChunk("LITS"))?;
@@ -343,7 +372,7 @@ impl Catalog {
     }
 
     fn literals(&self) -> Option<&str> {
-        let range = self.lits_bytes.as_ref()?;
+        let range = self.tables.lits_bytes.as_ref()?;
         // SAFETY: decode verifies the complete LITS chunk as
         // UTF-8 before calling this helper or returning the catalog.
         Some(unsafe { str::from_utf8_unchecked(&self.bytes[range.clone()]) })
@@ -1201,6 +1230,19 @@ mod tests {
                 CatalogError::InvalidMessageOrder { index: 1 }
             );
         }
+    }
+
+    #[test]
+    fn static_catalog_borrows_verified_bytes_even_when_cloned() {
+        let bytes = include_bytes!("testdata/catalog-v1.mfcat");
+        let catalog = Catalog::from_static(bytes).unwrap();
+        assert_eq!(catalog.bytes.as_ptr(), bytes.as_ptr());
+        assert_eq!(catalog.clone().code().as_ptr(), catalog.code().as_ptr());
+        assert_eq!(catalog.code(), Catalog::from_bytes(bytes).unwrap().code());
+        assert_eq!(
+            Catalog::from_static(&bytes[..32]).unwrap_err(),
+            CatalogError::ChunkOutOfBounds
+        );
     }
 
     #[test]

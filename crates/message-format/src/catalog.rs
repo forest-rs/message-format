@@ -57,7 +57,8 @@ impl LocalizedCatalog {
 /// Owned collection of catalogs in locale fallback order.
 ///
 /// To reuse catalogs held by an application, borrow them directly with
-/// [`MessageFormatter::from_lookup`]. Cloning a catalog copies its bytes and tables.
+/// [`MessageFormatter::from_lookup`]. Cloning a catalog copies its tables
+/// and any owned bytes.
 ///
 /// Accepts a set of [`LocalizedCatalog`]s and a target locale at construction,
 /// immediately filtering and ordering catalogs by the CLDR fallback chain.
