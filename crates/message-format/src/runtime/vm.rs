@@ -1315,6 +1315,15 @@ fn run_bytecode<H: Host, S: FormatSink + ?Sized>(
 
         match opcode {
             Opcode::Halt => break,
+            Opcode::OutSliceHalt | Opcode::OutSliceJump => {
+                let offset = read_u32(code, base + 1)?;
+                emit_literal_slice(sink, catalog, offset, u32::from(code[base + 5]));
+                if opcode == Opcode::OutSliceHalt {
+                    break;
+                }
+                pc = apply_rel_jump(pc, next_pc, read_i32(code, base + 6)?)?;
+                continue;
+            }
             Opcode::Jmp | Opcode::CaseDefault => {
                 pc = apply_rel_jump(pc, next_pc, read_i32(code, base + 1)?)?;
                 continue;

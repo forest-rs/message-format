@@ -130,6 +130,31 @@ impl crate::runtime::FormatSink for UniversalIdSink {
 }
 
 #[test]
+fn literal_exits_use_byte_lengths_and_preserve_wide_slices() {
+    use schema::Opcode::{Halt, OutSlice, OutSliceHalt, OutSliceJump};
+    for (text, compact) in [("中".repeat(85), true), ("é".repeat(128), false)] {
+        let catalog = Catalog::from_vec(compile_str(&text).unwrap()).unwrap();
+        if compact {
+            assert_eq!(opcodes(&catalog), [OutSliceHalt]);
+        } else {
+            assert_eq!(opcodes(&catalog), [OutSlice, Halt]);
+        }
+        let mut formatter = Formatter::new(&catalog, NoopHost).unwrap();
+        assert_eq!(formatter.format_by_id_for_test("main", &[]).unwrap(), text);
+
+        let src = format!(".input {{$x :string}} .match $x a {{{{hit}}}} * {{{{{text}}}}}");
+        let catalog = Catalog::from_vec(compile_str(&src).unwrap()).unwrap();
+        assert_eq!(opcodes(&catalog).contains(&OutSliceJump), compact);
+        let mut formatter = Formatter::new(&catalog, NoopHost).unwrap();
+        let args = [arg(&catalog, "x", Value::from("miss"))];
+        assert_eq!(
+            formatter.format_by_id_for_test("main", &args).unwrap(),
+            text
+        );
+    }
+}
+
+#[test]
 fn bare_interpolation_lowers_to_isolated_out_arg() {
     let bytes = compile_str("Hello { $name }!").expect("compiled");
     let catalog = Catalog::from_bytes(&bytes).expect("catalog");
@@ -150,16 +175,12 @@ fn bare_interpolation_lowers_to_isolated_out_arg() {
             0,
             0,
             0,
-            schema::Opcode::OutSlice as u8,
+            schema::Opcode::OutSliceHalt as u8,
             6,
             0,
             0,
             0,
             1,
-            0,
-            0,
-            0,
-            schema::Opcode::Halt as u8,
         ]
     );
 }
@@ -320,7 +341,7 @@ fn leaf_selects_fall_through_on_a_miss_and_share_the_default() {
     assert_eq!(
         instructions
             .iter()
-            .filter(|&&op| op == schema::Opcode::OutSlice)
+            .filter(|&&op| matches!(op, schema::Opcode::OutSlice | schema::Opcode::OutSliceJump))
             .count(),
         2
     );
@@ -344,8 +365,9 @@ fn equal_sibling_arms_share_code_and_preserve_their_keys() {
     let instructions = opcodes(&catalog);
     let count = |op| instructions.iter().filter(|&&item| item == op).count();
     assert_eq!(count(schema::Opcode::CaseStr), 5);
-    assert_eq!(count(schema::Opcode::OutSlice), 3);
-    assert_eq!(count(schema::Opcode::Jmp), 3);
+    assert_eq!(count(schema::Opcode::OutSlice), 1);
+    assert_eq!(count(schema::Opcode::OutSliceJump), 2);
+    assert_eq!(count(schema::Opcode::Jmp), 1);
     let mut formatter = Formatter::new(&catalog, NoopHost).unwrap();
     for (key, expected) in [
         ("a", "A"),
@@ -1587,7 +1609,7 @@ fn compile_inputs_deduplicates_literal_text_slices() {
     assert_eq!(catalog.message_pc("two"), Some(0));
     assert_eq!(
         catalog.code(),
-        schema::TestOps::new().out_slice(0, 5).halt().build()
+        &[schema::Opcode::OutSliceHalt as u8, 0, 0, 0, 0, 5]
     );
 }
 
@@ -1659,26 +1681,18 @@ fn disabled_literal_deduplication_keeps_append_only_literals_without_duplicate_t
     assert_eq!(
         catalog.code(),
         &[
-            schema::Opcode::OutSlice as u8,
+            schema::Opcode::OutSliceHalt as u8,
             0,
             0,
             0,
             0,
             5,
-            0,
-            0,
-            0,
-            schema::Opcode::Halt as u8,
-            schema::Opcode::OutSlice as u8,
+            schema::Opcode::OutSliceHalt as u8,
             5,
             0,
             0,
             0,
             5,
-            0,
-            0,
-            0,
-            schema::Opcode::Halt as u8,
         ]
     );
 }
@@ -1718,26 +1732,18 @@ fn measure_only_literal_deduplication_counts_opportunities_without_rewriting_lit
     assert_eq!(
         catalog.code(),
         &[
-            schema::Opcode::OutSlice as u8,
+            schema::Opcode::OutSliceHalt as u8,
             0,
             0,
             0,
             0,
             5,
-            0,
-            0,
-            0,
-            schema::Opcode::Halt as u8,
-            schema::Opcode::OutSlice as u8,
+            schema::Opcode::OutSliceHalt as u8,
             5,
             0,
             0,
             0,
             5,
-            0,
-            0,
-            0,
-            schema::Opcode::Halt as u8,
         ]
     );
 }

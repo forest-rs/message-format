@@ -128,7 +128,7 @@ fn hash_str(builder: &DefaultHashBuilder, value: &str) -> u64 {
     builder.hash_one(value)
 }
 
-pub(super) fn lower_parts(
+pub(super) fn lower_message(
     parts: &[Part],
     string_map: &StringPool<'_>,
     func_map: &BTreeMap<FunctionCatalogKey<'_>, u16>,
@@ -140,7 +140,9 @@ pub(super) fn lower_parts(
         isolate,
         ..LoweringState::default()
     };
-    lower_parts_inner(parts, string_map, func_map, literals, code, &mut state)
+    lower_parts_inner(parts, string_map, func_map, literals, code, &mut state)?;
+    state.emit_exit_opcode(code, schema::Opcode::Halt, schema::Opcode::OutSliceHalt);
+    Ok(())
 }
 
 #[derive(Default)]
@@ -150,6 +152,27 @@ struct LoweringState {
     end_jumps: Vec<usize>,
     depth: usize,
     isolate: bool,
+    short_slice_end: Option<usize>,
+}
+
+impl LoweringState {
+    // The next arm determines whether the previous body needs a jump.
+    // Fuse only its last instruction, before any successor has been emitted.
+    fn emit_exit_opcode(
+        &mut self,
+        code: &mut Vec<u8>,
+        plain: schema::Opcode,
+        fused: schema::Opcode,
+    ) {
+        if self.short_slice_end.take() == Some(code.len()) {
+            let start = code.len() - schema::Opcode::OutSlice.bytes();
+            code[start] = fused as u8;
+            // Keep the low byte of the little-endian length.
+            code.truncate(start + schema::Opcode::OutSliceHalt.bytes());
+        } else {
+            code.push(plain as u8);
+        }
+    }
 }
 
 fn lower_parts_inner(
@@ -176,6 +199,7 @@ fn lower_parts_inner(
                 code.push(schema::Opcode::OutSlice as u8);
                 code.extend_from_slice(&off.to_le_bytes());
                 code.extend_from_slice(&len.to_le_bytes());
+                state.short_slice_end = u8::try_from(len).ok().map(|_| code.len());
             }
             Part::Literal(value) => {
                 let (off, len) = literals.intern(value)?;
@@ -472,7 +496,7 @@ fn current_pc(code: &[u8]) -> Result<u32, CompileError> {
 }
 
 fn emit_exit(code: &mut Vec<u8>, state: &mut LoweringState) {
-    code.push(schema::Opcode::Jmp as u8);
+    state.emit_exit_opcode(code, schema::Opcode::Jmp, schema::Opcode::OutSliceJump);
     state.end_jumps.push(code.len());
     code.extend_from_slice(&0_i32.to_le_bytes());
 }

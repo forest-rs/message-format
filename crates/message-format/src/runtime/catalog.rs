@@ -621,6 +621,7 @@ fn verify_code(
         output_only &= matches!(
             decoded.opcode,
             Opcode::OutSlice
+                | Opcode::OutSliceHalt
                 | Opcode::OutArg
                 | Opcode::OutArgIsolated
                 | Opcode::OutExpr
@@ -628,7 +629,7 @@ fn verify_code(
                 | Opcode::OutLit
                 | Opcode::Halt
         );
-        ends_in_halt = decoded.opcode == Opcode::Halt;
+        ends_in_halt = decoded.flow_kind() == vm::FlowKind::Stop;
         validate_instruction_operands(code, decoded, string_count, literals, func_count)?;
 
         match decoded.opcode {
@@ -759,6 +760,10 @@ fn validate_instruction_operands(
             // range depends on the execution path. Decoding still checks the
             // complete u32 operand here, including truncated instructions.
             let _ = read_u32(code, base + 1)?;
+        }
+        Opcode::OutSliceHalt | Opcode::OutSliceJump => {
+            let offset = read_u32(code, base + 1)?;
+            validate_literal_ref(decoded.pc, offset, u32::from(code[base + 5]), literals)?;
         }
         Opcode::OutSlice | Opcode::OutExpr | Opcode::OutExprIsolated => {
             let offset = read_u32(code, base + 1)?;
@@ -949,7 +954,7 @@ impl AbstractExecutionVerifier {
                 }
                 state.min_stack_depth = state.min_stack_depth - pops + pushes;
             }
-            if decoded.opcode == Opcode::Halt {
+            if decoded.flow_kind() == vm::FlowKind::Stop {
                 if state.select_depth != 0 {
                     return Err(CatalogError::InvalidSelectSequence {
                         pc,
@@ -2128,6 +2133,47 @@ mod tests {
         );
         let err = Catalog::from_bytes(&bytes).expect_err("must fail");
         assert_eq!(err, CatalogError::InvalidStringRef { pc: 0, id: 99 });
+    }
+
+    #[test]
+    fn compact_literal_exits_validate_width_text_and_control_flow() {
+        let entry = [MessageEntry {
+            name_str_id: 0,
+            entry_pc: 0,
+        }];
+        let check = |code: &[u8]| verify_code(code, &entry, 1, Some("é"), 0);
+        let halt = [Opcode::OutSliceHalt as u8, 0, 0, 0, 0, 2];
+        assert_eq!(check(&halt), Ok(()));
+        let mut jump = [Opcode::OutSliceJump as u8, 0, 0, 0, 0, 2, 0, 0, 0, 0];
+        for code in [halt.as_slice(), jump.as_slice()] {
+            assert_eq!(
+                check(&code[..code.len() - 1]),
+                Err(CatalogError::TruncatedInstruction { pc: 0 })
+            );
+            let mut split = code.to_vec();
+            split[5] = 1;
+            assert!(matches!(
+                check(&split),
+                Err(CatalogError::InvalidLiteralRef { .. })
+            ));
+        }
+        jump[6..].copy_from_slice(&(-1_i32).to_le_bytes());
+        assert_eq!(
+            check(&jump),
+            Err(CatalogError::BadJump {
+                from_pc: 0,
+                to_pc: 9
+            })
+        );
+        let mut open = TestOps::new().select_arg(0).build();
+        open.extend_from_slice(&halt);
+        assert_eq!(
+            check(&open),
+            Err(CatalogError::InvalidSelectSequence {
+                pc: 5,
+                opcode: Opcode::OutSliceHalt
+            })
+        );
     }
 
     #[test]

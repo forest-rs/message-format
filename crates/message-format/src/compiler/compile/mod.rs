@@ -13,7 +13,7 @@ use alloc::{
 };
 
 use crate::runtime::catalog::{encode_catalog, sort_messages};
-use crate::runtime::schema::{self, FuncEntry, MessageEntry};
+use crate::runtime::schema::{FuncEntry, MessageEntry};
 
 use crate::common::text::parse_number_literal;
 use crate::compiler::manifest::{
@@ -41,7 +41,7 @@ pub use translation::UnexpectedArgument;
 pub use error::{CompileError, DiagnosticContext};
 use frontend::parse_message_parts;
 use interning::{collect_catalog_items, function_dynamic_options};
-use lowering::{LiteralPool, lower_parts};
+use lowering::{LiteralPool, lower_message};
 
 /// Literal-pool optimization mode for compiler-emitted `LITS` bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -781,7 +781,7 @@ fn encode_messages(
         let name_str_id = *string_map
             .get(&message.id)
             .ok_or_else(|| CompileError::internal("missing interned message id"))?;
-        lower_parts(
+        lower_message(
             &message.parts,
             string_map,
             &items.function_ids,
@@ -789,9 +789,8 @@ fn encode_messages(
             &mut code,
             options.default_bidi_isolation,
         )?;
-        code.push(schema::Opcode::Halt as u8);
 
-        // Branches are relative and only the final instruction is Halt, so
+        // Branches are relative and only the final instruction stops, so
         // matching this prefix at an entry matches its whole program. Probe
         // only recent entries to bound work without a second lookup table.
         let (emitted, body) = code.split_at(entry_pc as usize);
