@@ -675,14 +675,33 @@ fn significant_digit_size_out_of_range_is_bad_option() {
 // TR35 §14 — :number errors
 // ---------------------------------------------------------------------------
 
-/// TR35 §14 — :number with invalid option value is bad-option.
 #[test]
-fn number_bad_option() {
-    assert_format_err(
-        "{ $x :number minimumFractionDigits=abc }",
-        &[("x", Value::Int(1))],
-        is_bad_option,
-    );
+fn bad_digit_counts_preserve_inherited_precision_and_selection() {
+    for (source, expected) in [
+        (
+            ".input {$x :number minimumFractionDigits=abc} {{bar {$x}}}",
+            "bar 1",
+        ),
+        (
+            ".local $n = {$x :number minimumFractionDigits=2} {{{$n :number minimumFractionDigits=$bad}}}",
+            "1.00",
+        ),
+        (
+            ".local $n = {$x :number maximumSignificantDigits=$bad} .match $n one {{one}} * {{other}}",
+            "one",
+        ),
+        (
+            ".local $p = {0.01 :percent maximumFractionDigits=$bad} .match $p one {{one}} * {{other}}",
+            "one",
+        ),
+    ] {
+        let output = format_output(source, &[("x", Value::Int(1)), ("bad", Value::from("02"))]);
+        assert_eq!(output.value, expected, "{source}");
+        assert_errors_multiset(
+            &output.errors,
+            &[function_error(MessageFunctionError::BadOption)],
+        );
+    }
 }
 
 #[test]

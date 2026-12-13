@@ -440,6 +440,16 @@ impl BuiltinHostCatalogIndex {
 /// Structured sinks receive them through [`FormatSink::bidi_isolation`],
 /// separately from the value and its fields. Selection uses the original data.
 ///
+/// # Digit counts
+///
+/// Digit counts use one or two ASCII digits without leading zeros. Fraction
+/// counts accept 0–20, minimum integer digits 0–21 and significant digits
+/// 1–21. An invalid count reports [`MessageFunctionError::BadOption`] and
+/// leaves the inherited or default count in effect. For example, formatting
+/// `{4.2 :number minimumFractionDigits=foo}` in English still produces
+/// `4.2`. Strict formatting returns the diagnostic. A minimum greater than
+/// the maximum remains an error for the whole expression.
+///
 /// # Currency amounts
 ///
 /// Supply a currency code when annotating a number, for example
@@ -659,19 +669,13 @@ impl BuiltinHost {
                 let integer_only = entry.func == BuiltinFn::Integer;
                 // call_select already rejected dynamic selection before dispatch.
                 let dynamic_select = !selecting && reject_dynamic_select(catalog, opts, on_error);
-                let resolved = resolve_number(
-                    raw_arg,
-                    catalog,
-                    integer_only,
-                    &options,
-                    dynamic_select,
-                    on_error,
-                )?;
+                let resolved =
+                    resolve_number(raw_arg, integer_only, &options, dynamic_select, on_error)?;
                 Value::Number(resolved)
             }
-            BuiltinFn::Percent => self.format_percent(raw_arg, &options)?,
+            BuiltinFn::Percent => self.format_percent(raw_arg, &options, on_error)?,
             BuiltinFn::Currency => currency::resolve(self, raw_arg, &options, on_error)?,
-            BuiltinFn::Offset => Value::Number(resolve_offset(raw_arg, catalog, &options)?),
+            BuiltinFn::Offset => Value::Number(resolve_offset(raw_arg, &options, on_error)?),
             #[cfg(any(test, feature = "conformance"))]
             BuiltinFn::Test(function) => function.apply(raw_arg, &options, selecting)?,
             BuiltinFn::Date | BuiltinFn::Time | BuiltinFn::DateTime => {
@@ -848,7 +852,7 @@ impl Host for BuiltinHost {
                 .validate_and_resolve_direction(entry, raw_arg, on_error)
                 .map_err(into_host_call_error)?;
             let (_, number) =
-                resolve_percent(raw_arg, catalog, &options).map_err(into_host_call_error)?;
+                resolve_percent(raw_arg, &options, on_error).map_err(into_host_call_error)?;
             return project_resolved_number(self, index, &number).map_err(into_host_call_error);
         }
         if matches!(

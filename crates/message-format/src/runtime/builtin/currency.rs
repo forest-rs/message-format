@@ -7,7 +7,7 @@ use super::{
     BorrowedFields, BuiltinHost, BuiltinOptionKey, EffectiveOptions, FormatError, FormatFieldKind,
     ImplementationFailure, MessageFunctionError, NumberValue, OwnedValue, PresentationOutput,
     ResolvedPresentation, Value, bad_operand, bad_option, formatted, implementation_failure,
-    number::{is_number_digit, parse_number_value},
+    number::{is_number_digit, parse_digit_size, parse_number_value},
     numeric_source,
 };
 use crate::runtime::value::{
@@ -115,13 +115,12 @@ fn resolve_currency<'a>(
     };
     let mut fraction_digits = inherited.and_then(|options| options.fraction_digits);
     if let Some(digits) = options.get(BuiltinOptionKey::FractionDigits) {
-        match digits.as_bytes() {
-            b"auto" => fraction_digits = None,
-            [d @ b'0'..=b'9'] => fraction_digits = Some(d - b'0'),
-            [a @ b'1'..=b'9', b @ b'0'..=b'9'] => {
-                fraction_digits = Some((a - b'0') * 10 + (b - b'0'));
-            }
-            _ => on_error(MessageFunctionError::BadOption),
+        if digits == "auto" {
+            fraction_digits = None;
+        } else if let Some(count) = parse_digit_size(&digits) {
+            fraction_digits = Some(count);
+        } else {
+            on_error(MessageFunctionError::BadOption);
         }
     }
     let number: Cow<'a, Decimal> = match numeric_source(value) {

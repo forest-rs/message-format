@@ -1013,16 +1013,39 @@ fn builtin_host_applies_number_minimum_fraction_digits() {
 }
 
 #[test]
-fn builtin_host_rejects_bad_minimum_fraction_digits() {
-    for function in [
-        "number minimumFractionDigits=foo",
-        "integer minimumFractionDigits=foo",
+fn invalid_digit_counts_report_bad_option_and_keep_the_number() {
+    for (function, expected) in [
+        ("number minimumFractionDigits=foo", "4.2"),
+        ("integer minimumFractionDigits=foo", "4"),
+        ("number minimumFractionDigits=21", "4.2"),
+        ("number minimumIntegerDigits=22", "4.2"),
+        ("number maximumFractionDigits=01", "4.2"),
+        ("number minimumSignificantDigits=0", "4.2"),
+        ("number maximumSignificantDigits=22", "4.2"),
+        ("number minimumIntegerDigits=+3 signDisplay=always", "+4.2"),
+        ("percent minimumFractionDigits=foo", "420%"),
+        ("offset add=2 minimumFractionDigits=foo", "6.2"),
     ] {
         let mut host = builtin_host(&[function]);
-        let err = host
-            .call(0, &[Value::from("4.2")], FunctionOptions::new(&[]))
-            .expect_err("must fail");
-        assert_function_error(err, MessageFunctionError::BadOption);
+        let mut errors = Vec::new();
+        let out = Host::call(
+            &mut host.host,
+            &host.catalog,
+            &host.index,
+            0,
+            &[Value::from("4.2")],
+            FunctionOptions::new(&[]),
+            &mut |error| errors.push(error),
+        )
+        .expect("valid operand");
+        assert_eq!(errors, [MessageFunctionError::BadOption], "{function}");
+        assert_eq!(
+            host.host
+                .format_default(&host.catalog, &host.index, &out)
+                .unwrap(),
+            expected,
+            "{function}"
+        );
     }
 }
 
@@ -1221,30 +1244,6 @@ fn builtin_host_applies_maximum_fraction_digits_rounding() {
 #[test]
 fn builtin_host_rejects_invalid_min_then_max_fraction_digit_range() {
     let mut host = builtin_host(&["number minimumFractionDigits=4 maximumFractionDigits=2"]);
-    let err = host
-        .call(0, &[Value::Float(4.2)], FunctionOptions::new(&[]))
-        .expect_err("must fail");
-    assert_function_error(err, MessageFunctionError::BadOption);
-}
-
-#[test]
-fn builtin_host_rejects_out_of_range_digit_options() {
-    let mut host = builtin_host(&["number minimumFractionDigits=21"]);
-    let err = host
-        .call(0, &[Value::Float(4.2)], FunctionOptions::new(&[]))
-        .expect_err("must fail");
-    assert_function_error(err, MessageFunctionError::BadOption);
-
-    let mut host = builtin_host(&["number minimumIntegerDigits=22"]);
-    let err = host
-        .call(0, &[Value::Int(42)], FunctionOptions::new(&[]))
-        .expect_err("must fail");
-    assert_function_error(err, MessageFunctionError::BadOption);
-}
-
-#[test]
-fn builtin_host_rejects_minimum_fraction_digits_greater_than_maximum() {
-    let mut host = builtin_host(&["number minimumFractionDigits=3 maximumFractionDigits=2"]);
     let err = host
         .call(0, &[Value::Float(4.2)], FunctionOptions::new(&[]))
         .expect_err("must fail");
