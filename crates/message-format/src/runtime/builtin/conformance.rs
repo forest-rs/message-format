@@ -4,6 +4,7 @@
 //! Functions defined by the working group's conformance fixtures.
 
 use super::*;
+use crate::common::text::parse_number_literal;
 use crate::runtime::ResolvedSelect;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

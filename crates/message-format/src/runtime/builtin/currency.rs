@@ -6,8 +6,9 @@
 use super::{
     BorrowedFields, BuiltinHost, BuiltinOptionKey, Catalog, EffectiveOptions, FormatError,
     FormatFieldKind, ImplementationFailure, NumberValue, PresentationOutput, ResolvedPresentation,
-    Value, bad_operand, bad_option, formatted, implementation_failure, is_number_digit,
-    numeric_source, parse_number_value,
+    Value, bad_operand, bad_option, formatted, implementation_failure,
+    number::{is_number_digit, parse_number_value},
+    numeric_source,
 };
 use crate::runtime::value::{
     CurrencyDisplay, CurrencyLayout, CurrencySign, ResolvedCurrencyOptions,
@@ -23,6 +24,7 @@ use icu_experimental::dimension::currency::formatter::{
 use icu_experimental::dimension::currency::options::{CurrencyFormatterOptions, CurrencyUsage};
 use icu_locale_core::Locale;
 use writeable::{Part, PartsWrite, Writeable};
+
 #[derive(Debug)]
 pub(super) struct CachedCurrencyFormatter {
     currency: CurrencyType,
