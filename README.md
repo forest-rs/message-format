@@ -11,7 +11,20 @@ cargo run -p embedded-catalog
 ```
 
 The application requests Canadian French. It prints `Allô Ada !` from the
-regional catalog and finds `Aide` in the parent French catalog.
+regional catalog and finds `Aide` and `Articles : 42` in the French source catalog.
+
+```rust,ignore
+let mut messages = catalogs.messages(&"fr-CA".parse()?)?;
+let greeting = messages.welcome("Ada")?;
+let label = messages.items(42)?;
+```
+
+The example declares Rust method names, parameter types and message IDs in
+[`messages.rs`](examples/embedded-catalog/messages.rs). Its build script checks
+the declared names against `CatalogBuilder::message_arguments()`. A small Rust
+macro generates the methods and prepares their argument bindings once per
+formatter. The application chooses the Rust types because a placeholder alone
+can accept several kinds of value.
 
 The example's `build.rs` tracks two JSON files and compiles each to a separate
 `.mfcat` file in Cargo's `OUT_DIR`. The application embeds those bytes with
