@@ -5,10 +5,7 @@
 
 #[cfg(test)]
 use alloc::vec;
-use alloc::{
-    borrow::Cow, boxed::Box, collections::BTreeMap, format, string::String, string::ToString,
-    vec::Vec,
-};
+use alloc::{borrow::Cow, boxed::Box, format, string::String, string::ToString, vec::Vec};
 use core::fmt::Write as _;
 use core::str::FromStr;
 use core::{fmt, num::NonZeroU8, ops::Range};
@@ -469,7 +466,6 @@ pub struct BuiltinHostCatalogIndex {
     by_id: Vec<Option<BuiltinEntry>>,
     // Each entry indexes its own contiguous slice of the catalog's options.
     static_options: Vec<StaticOption>,
-    option_keys_by_str_id: BTreeMap<u32, BuiltinOptionKey>,
     /// Cached string pool IDs for plural category names, indexed by `category_index()`.
     category_pool_ids: [Option<u32>; 6],
 }
@@ -477,18 +473,6 @@ pub struct BuiltinHostCatalogIndex {
 impl BuiltinHostCatalogIndex {
     fn new(catalog: &Catalog) -> Result<Self, FormatError> {
         let mut by_id = Vec::with_capacity(catalog.func_count());
-        let mut option_keys_by_str_id = BTreeMap::new();
-        for idx in 0..catalog.string_count() {
-            let str_id =
-                u32::try_from(idx).map_err(|_| FormatError::Trap(Trap::StringIdOverflow))?;
-            let name = catalog
-                .string(str_id)
-                .map_err(|_| FormatError::Trap(Trap::InvalidStringId))?;
-            if let Some(option_key) = parse_builtin_option_key(name) {
-                option_keys_by_str_id.insert(str_id, option_key);
-            }
-        }
-
         let mut static_options = Vec::new();
         for idx in 0..catalog.func_count() {
             let fn_id =
@@ -565,7 +549,6 @@ impl BuiltinHostCatalogIndex {
         Ok(Self {
             by_id,
             static_options,
-            option_keys_by_str_id,
             category_pool_ids,
         })
     }
@@ -725,14 +708,16 @@ impl BuiltinHost {
             BuiltinFn::String => Ok(Value::String(format_string(catalog, raw_arg, direction))),
             BuiltinFn::Number | BuiltinFn::Integer => {
                 let integer_only = entry.func == BuiltinFn::Integer;
-                if opts.iter().any(|(key_id, _)| {
-                    index.option_keys_by_str_id.get(&key_id) == Some(&BuiltinOptionKey::Select)
-                }) && !index.option_keys_by_str_id.iter().any(|(key_id, key)| {
-                    *key == BuiltinOptionKey::Select && opts.was_unresolved(*key_id)
-                }) {
-                    on_error(MessageFunctionError::BadOption);
-                }
-                let resolved = resolve_number(raw_arg, catalog, integer_only, &options, on_error)?;
+                // call_select already rejected dynamic selection before dispatch.
+                let dynamic_select = !selecting && reject_dynamic_select(catalog, opts, on_error);
+                let resolved = resolve_number(
+                    raw_arg,
+                    catalog,
+                    integer_only,
+                    &options,
+                    dynamic_select,
+                    on_error,
+                )?;
                 Ok(Value::Number(resolved))
             }
             BuiltinFn::Percent => {
@@ -1036,17 +1021,7 @@ impl Host for BuiltinHost {
                 );
             }
         }
-        if opts.has_raw_options()
-            && index
-                .option_keys_by_str_id
-                .iter()
-                .any(|(key_id, key)| *key == BuiltinOptionKey::Select && opts.was_dynamic(*key_id))
-        {
-            if !index.option_keys_by_str_id.iter().any(|(key_id, key)| {
-                *key == BuiltinOptionKey::Select && opts.was_unresolved(*key_id)
-            }) {
-                on_error(MessageFunctionError::BadOption);
-            }
+        if reject_dynamic_select(catalog, opts, on_error) {
             return Ok(Value::Null);
         }
         if entry.func == BuiltinFn::Percent {
@@ -1357,11 +1332,34 @@ fn resolved_datetime(
     )))
 }
 
+// `select` must be literal. The VM already reports an unresolved option,
+// but it still disables selection even though it is absent from iter().
+fn reject_dynamic_select(
+    catalog: &Catalog,
+    options: FunctionOptions<'_>,
+    on_error: &mut dyn FnMut(MessageFunctionError),
+) -> bool {
+    let mut supplied = false;
+    for (id, value) in options.raw() {
+        if catalog.pool_string_opt(id) == Some("select") {
+            if value.is_fallback() {
+                return true;
+            }
+            supplied = true;
+        }
+    }
+    if supplied {
+        on_error(MessageFunctionError::BadOption);
+    }
+    supplied
+}
+
 fn resolve_number(
     value: &Value,
     catalog: &Catalog,
     integer_only: bool,
     options: &EffectiveOptions<'_>,
+    dynamic_select: bool,
     on_error: &mut dyn FnMut(MessageFunctionError),
 ) -> Result<ResolvedNumber, FormatError> {
     let value = numeric_source(value);
@@ -1402,13 +1400,10 @@ fn resolve_number(
     }
     let format = resolve_number_format_options(inherited_format, options, integer_only)?;
     let has_explicit_select = inherited_select || options.get(BuiltinOptionKey::Select).is_some();
-    let selection = if inherited_select {
-        if !options.has_runtime(BuiltinOptionKey::Select) {
-            on_error(MessageFunctionError::BadOption);
-        }
+    let selection = if dynamic_select {
         NumberSelection::Invalid
-    } else if options.has_runtime(BuiltinOptionKey::Select) {
-        // The caller reports this option error before resolving the value.
+    } else if inherited_select {
+        on_error(MessageFunctionError::BadOption);
         NumberSelection::Invalid
     } else if let Some(select) = options.get(BuiltinOptionKey::Select) {
         match select.as_ref() {
@@ -2422,9 +2417,6 @@ fn validate_enum_option(
     key: BuiltinOptionKey,
     allowed: &[&str],
 ) -> Result<(), FormatError> {
-    if key == BuiltinOptionKey::Select && options.has_runtime(key) {
-        return Ok(());
-    }
     let Some(value) = options.get(key) else {
         return Ok(());
     };
@@ -3167,22 +3159,11 @@ fn format_test_function(
 #[derive(Debug)]
 struct EffectiveOptions<'a> {
     values: [Option<&'a Value>; BUILTIN_OPTION_KEY_COUNT],
-    runtime_options: FunctionOptions<'a>,
     has_invalid_runtime_key: bool,
     catalog: &'a Catalog,
-    option_keys_by_str_id: &'a BTreeMap<u32, BuiltinOptionKey>,
 }
 
 impl<'a> EffectiveOptions<'a> {
-    fn has_runtime(&self, key: BuiltinOptionKey) -> bool {
-        if !self.runtime_options.has_raw_options() {
-            return false;
-        }
-        self.option_keys_by_str_id
-            .iter()
-            .any(|(id, candidate)| *candidate == key && self.runtime_options.was_dynamic(*id))
-    }
-
     fn new(
         entry: &BuiltinEntry,
         runtime: FunctionOptions<'a>,
@@ -3191,7 +3172,6 @@ impl<'a> EffectiveOptions<'a> {
         on_error: &mut dyn FnMut(MessageFunctionError),
     ) -> Self {
         let base = &index.static_options[entry.options.clone()];
-        let option_keys_by_str_id = &index.option_keys_by_str_id;
         // Overlay runtime values on the static ones. The last occurrence of
         // a normalized key wins, including keys containing bidi controls.
         let mut values = [None; BUILTIN_OPTION_KEY_COUNT];
@@ -3200,11 +3180,11 @@ impl<'a> EffectiveOptions<'a> {
         }
         let mut has_invalid_runtime_key = false;
         for (key_id, value) in runtime.iter() {
-            if catalog.pool_string_opt(key_id).is_none() {
+            let Some(name) = catalog.pool_string_opt(key_id) else {
                 has_invalid_runtime_key = true;
                 continue;
-            }
-            let Some(runtime_key) = option_keys_by_str_id.get(&key_id) else {
+            };
+            let Some(runtime_key) = parse_builtin_option_key(name) else {
                 continue;
             };
             // The VM already reports unresolved options. For resolved
@@ -3218,14 +3198,12 @@ impl<'a> EffectiveOptions<'a> {
                 on_error(MessageFunctionError::BadOption);
                 continue;
             }
-            values[*runtime_key as usize] = Some(value);
+            values[runtime_key as usize] = Some(value);
         }
         Self {
             values,
-            runtime_options: runtime,
             has_invalid_runtime_key,
             catalog,
-            option_keys_by_str_id,
         }
     }
 
@@ -3899,7 +3877,10 @@ mod tests {
         catalog::{FuncEntry, MessageEntry, build_catalog_with_funcs},
         vm,
     };
-    use alloc::{boxed::Box, collections::BTreeSet};
+    use alloc::{
+        boxed::Box,
+        collections::{BTreeMap, BTreeSet},
+    };
     use core::ops::{Deref, DerefMut};
 
     #[test]
@@ -4698,6 +4679,31 @@ mod tests {
             panic!("number function must return a resolved number");
         };
         assert_eq!(number.selection, NumberSelection::Invalid);
+    }
+
+    #[test]
+    fn unresolved_select_disables_selection_without_a_second_error() {
+        let TestBuiltinHost {
+            mut host,
+            catalog,
+            index,
+        } = builtin_host(&["number select=plural"]);
+        let key = catalog.string_id("select").unwrap();
+        let raw = [(key, Value::Fallback(key))];
+        let options = FunctionOptions::new(&raw);
+        let args = [Value::Int(1)];
+        let mut unexpected = |error| panic!("duplicate diagnostic: {error:?}");
+        let value = host
+            .call(catalog, &index, 0, &args, options, &mut unexpected)
+            .unwrap();
+        let Value::Number(number) = value else {
+            panic!("expected a resolved number");
+        };
+        assert_eq!(number.selection, NumberSelection::Invalid);
+        let selected = host
+            .call_select(catalog, &index, 0, &args, options, &mut unexpected)
+            .unwrap();
+        assert_eq!(selected, Value::Null);
     }
 
     #[test]
