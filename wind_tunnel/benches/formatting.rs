@@ -1754,9 +1754,72 @@ fn bench_named_arguments(c: &mut Criterion) {
     group.finish();
 }
 
+fn bench_changing_arguments(c: &mut Criterion) {
+    let mut group = c.benchmark_group("changing_arguments");
+    let catalog = Catalog::compile_str("{$name} ({$code})").unwrap();
+    let en = locale("en");
+    let mut formatter = catalog.formatter_for_locale(&en).unwrap();
+    let message = formatter.resolve("main").unwrap();
+    let values = || {
+        [
+            Value::from(black_box("Grace")),
+            Value::from(black_box("G7")),
+        ]
+    };
+    let expected = "Grace (G7)";
+    let mut named = || {
+        let mut args = message_format::MessageArgs::with_capacity(2);
+        let [name, code] = values();
+        args.push("name", name);
+        args.push("code", code);
+        formatter.format_strict(message, &args).unwrap()
+    };
+    assert_eq!(named(), expected, "named arguments must render both values");
+    group.bench_function("named", |b| b.iter(&mut named));
+
+    let mut runtime = Formatter::new(&catalog, BuiltinHost::new(&en).unwrap()).unwrap();
+    let handle = runtime.resolve("main").unwrap();
+    let [name_id, code_id] = ["name", "code"].map(|name| arg_id(&catalog, name));
+    let mut manual = || {
+        let [name, code] = values();
+        let mut out = String::new();
+        let mut diagnostics = Vec::new();
+        runtime
+            .format_to(
+                handle,
+                &[(name_id, name), (code_id, code)],
+                &mut out,
+                Some(&mut diagnostics),
+            )
+            .unwrap();
+        assert!(
+            diagnostics.is_empty(),
+            "manual bindings must resolve cleanly"
+        );
+        out
+    };
+    assert_eq!(
+        manual(),
+        expected,
+        "manual arguments must render both values"
+    );
+    group.bench_function("manual_ids", |b| b.iter(&mut manual));
+
+    let heading = formatter.prepare("main", ["name", "code"]).unwrap();
+    let mut prepared = || heading.format_strict(&mut formatter, &values()).unwrap();
+    assert_eq!(
+        prepared(),
+        expected,
+        "prepared arguments must render both values"
+    );
+    group.bench_function("prepared", |b| b.iter(&mut prepared));
+    group.finish();
+}
+
 criterion_group!(
     benches,
     bench_named_arguments,
+    bench_changing_arguments,
     bench_formatting,
     bench_plural_ordinal,
     bench_runtime_compiled_declarations
