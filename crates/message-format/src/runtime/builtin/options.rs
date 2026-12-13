@@ -66,6 +66,7 @@ option_keys! {
     DateLength => "dateLength",
     Precision => "precision",
     TimePrecision => "timePrecision",
+    FractionDigits => "fractionDigits",
     CurrencyDisplay => "currencyDisplay",
     CurrencySign => "currencySign",
     MinimumSignificantDigits => "minimumSignificantDigits",
@@ -202,14 +203,9 @@ fn validate_builtin_option_values(
                 validate(key, allowed)?;
             }
         }
-        BuiltinFn::Currency => {
-            validate(
-                Key::CurrencyDisplay,
-                &["narrowSymbol", "symbol", "name", "code", "never"],
-            )?;
-            validate(Key::CurrencySign, &["accounting", "standard"])?;
-        }
-        BuiltinFn::Number
+        // Currency validates display and sign while resolving inherited options.
+        BuiltinFn::Currency
+        | BuiltinFn::Number
         | BuiltinFn::Integer
         | BuiltinFn::String
         | BuiltinFn::Percent

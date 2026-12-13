@@ -4,8 +4,8 @@
 //! Currency operands, ICU formatter reuse and field boundaries after rounding.
 
 use super::{
-    BorrowedFields, BuiltinHost, BuiltinOptionKey, Catalog, EffectiveOptions, FormatError,
-    FormatFieldKind, ImplementationFailure, NumberValue, OwnedValue, PresentationOutput,
+    BorrowedFields, BuiltinHost, BuiltinOptionKey, EffectiveOptions, FormatError, FormatFieldKind,
+    ImplementationFailure, MessageFunctionError, NumberValue, OwnedValue, PresentationOutput,
     ResolvedPresentation, Value, bad_operand, bad_option, formatted, implementation_failure,
     number::{is_number_digit, parse_number_value},
     numeric_source,
@@ -22,14 +22,21 @@ use icu_experimental::dimension::currency::formatter::{
     CurrencyFormatter, CurrencyFormatterPreferences,
 };
 use icu_experimental::dimension::currency::options::{CurrencyFormatterOptions, CurrencyUsage};
+use icu_experimental::dimension::provider::currency::{
+    essentials::CurrencyEssentialsV1,
+    extended::CurrencyExtendedDataV1,
+    fractions::{CurrencyFractions, CurrencyFractionsV1, FractionInfo},
+    no_currency::CurrencyPatternsNoCurrencyV1,
+    patterns::CurrencyPatternsDataV1,
+    symbols::{CurrencyDecimalSymbolsV1, CurrencySymbolsV1},
+};
 use icu_locale_core::Locale;
+use icu_provider::prelude::*;
 use writeable::{Part, PartsWrite, Writeable};
 
 #[derive(Debug)]
 pub(super) struct CachedCurrencyFormatter {
-    currency: CurrencyType,
-    display: CurrencyDisplay,
-    sign: CurrencySign,
+    options: ResolvedCurrencyOptions,
     formatter: CurrencyFormatter<DecimalFormatter>,
 }
 
@@ -38,9 +45,10 @@ pub(super) fn resolve(
     host: &mut BuiltinHost,
     value: &Value<'_>,
     options: &EffectiveOptions<'_>,
+    on_error: &mut dyn FnMut(MessageFunctionError),
 ) -> Result<OwnedValue, FormatError> {
     let mut output = CurrencyOutput::default();
-    let currency = render(host, value, options, &mut output)?;
+    let currency = render(host, value, options, &mut output, on_error)?;
     Ok(formatted(
         value,
         output.text,
@@ -57,18 +65,19 @@ pub(super) fn render(
     value: &Value<'_>,
     options: &EffectiveOptions<'_>,
     output: &mut impl PresentationOutput,
+    on_error: &mut dyn FnMut(MessageFunctionError),
 ) -> Result<ResolvedCurrencyOptions, FormatError> {
-    let (number, resolved) = resolve_currency(value, options.catalog, options)?;
+    let (number, resolved) = resolve_currency(value, options, on_error)?;
     let formatter =
-        cached_currency_formatter(&host.locale, &mut host.icu_formatters.currency, &resolved)?;
+        cached_currency_formatter(&host.locale, &mut host.icu_formatters.currency, resolved)?;
     output.write(&formatter.format_fixed_decimal(&number));
     Ok(resolved)
 }
 
 fn resolve_currency<'a>(
     value: &'a Value<'a>,
-    catalog: &Catalog,
     options: &EffectiveOptions<'_>,
+    on_error: &mut dyn FnMut(MessageFunctionError),
 ) -> Result<(Cow<'a, Decimal>, ResolvedCurrencyOptions), FormatError> {
     let inherited = match value {
         Value::Formatted(value) => match &value.presentation {
@@ -104,13 +113,24 @@ fn resolve_currency<'a>(
         None => inherited.map_or(CurrencySign::Standard, |options| options.sign),
         Some(_) => return Err(bad_option()),
     };
+    let mut fraction_digits = inherited.and_then(|options| options.fraction_digits);
+    if let Some(digits) = options.get(BuiltinOptionKey::FractionDigits) {
+        match digits.as_bytes() {
+            b"auto" => fraction_digits = None,
+            [d @ b'0'..=b'9'] => fraction_digits = Some(d - b'0'),
+            [a @ b'1'..=b'9', b @ b'0'..=b'9'] => {
+                fraction_digits = Some((a - b'0') * 10 + (b - b'0'));
+            }
+            _ => on_error(MessageFunctionError::BadOption),
+        }
+    }
     let number: Cow<'a, Decimal> = match numeric_source(value) {
         Value::Number(number) => match &number.value {
             NumberValue::Integer(value) => Cow::Owned(Decimal::from(*value)),
             NumberValue::Decimal(value) => Cow::Borrowed(value.as_ref()),
             NumberValue::NonFinite(_) => return Err(bad_operand()),
         },
-        value => match parse_number_value(value, catalog)? {
+        value => match parse_number_value(value, options.catalog)? {
             NumberValue::Integer(value) => Cow::Owned(Decimal::from(value)),
             NumberValue::Decimal(value) => Cow::Owned(*value),
             NumberValue::NonFinite(_) => return Err(bad_operand()),
@@ -122,6 +142,7 @@ fn resolve_currency<'a>(
             code: currency,
             display,
             sign,
+            fraction_digits,
         },
     ))
 }
@@ -129,47 +150,99 @@ fn resolve_currency<'a>(
 fn cached_currency_formatter<'a>(
     locale: &Locale,
     cache: &'a mut Option<CachedCurrencyFormatter>,
-    options: &ResolvedCurrencyOptions,
+    options: ResolvedCurrencyOptions,
 ) -> Result<&'a CurrencyFormatter<DecimalFormatter>, FormatError> {
-    if !cache.as_ref().is_some_and(|cached| {
-        cached.currency == options.code
-            && cached.display == options.display
-            && cached.sign == options.sign
-    }) {
+    if !cache
+        .as_ref()
+        .is_some_and(|cached| cached.options == options)
+    {
+        let data = CurrencyData(options.fraction_digits);
         let usage = match options.sign {
             CurrencySign::Standard => CurrencyUsage::Standard,
             CurrencySign::Accounting => CurrencyUsage::Accounting,
         };
         let prefs = CurrencyFormatterPreferences::from(locale);
-        let formatter_options = CurrencyFormatterOptions::from(usage);
+        let opts = CurrencyFormatterOptions::from(usage);
+        let code = options.code;
         let formatter = match options.display {
             CurrencyDisplay::Symbol => {
-                CurrencyFormatter::try_new_symbol(prefs, options.code, formatter_options)
+                CurrencyFormatter::try_new_symbol_unstable(&data, prefs, code, opts)
             }
             CurrencyDisplay::NarrowSymbol => {
-                CurrencyFormatter::try_new_symbol_narrow(prefs, options.code, formatter_options)
+                CurrencyFormatter::try_new_symbol_narrow_unstable(&data, prefs, code, opts)
             }
             CurrencyDisplay::Code => {
-                CurrencyFormatter::try_new_code(prefs, options.code, formatter_options)
+                CurrencyFormatter::try_new_code_unstable(&data, prefs, code, opts)
             }
-            CurrencyDisplay::Name => CurrencyFormatter::try_new_name(prefs, options.code),
+            CurrencyDisplay::Name => CurrencyFormatter::try_new_name_unstable(&data, prefs, code),
             CurrencyDisplay::Never => {
-                CurrencyFormatter::try_new_no_currency(prefs, options.code, formatter_options)
+                CurrencyFormatter::try_new_no_currency_unstable(&data, prefs, code, opts)
             }
         }
         .map_err(|_| implementation_failure(ImplementationFailure::Host))?;
-        *cache = Some(CachedCurrencyFormatter {
-            currency: options.code,
-            display: options.display,
-            sign: options.sign,
-            formatter,
-        });
+        *cache = Some(CachedCurrencyFormatter { options, formatter });
     }
     Ok(&cache
         .as_ref()
         .expect("currency formatter initialized")
         .formatter)
 }
+
+// ICU4X reads precision from its provider, before rounding and selecting
+// plural forms of currency names. Override only that singleton for this
+// formatter so all patterns, symbols and locale fallback still come from ICU.
+struct CurrencyData(Option<u8>);
+
+impl DataProvider<CurrencyFractionsV1> for CurrencyData {
+    fn load(&self, req: DataRequest<'_>) -> Result<DataResponse<CurrencyFractionsV1>, DataError> {
+        let Some(digits) = self.0 else {
+            return icu_experimental::provider::Baked.load(req);
+        };
+        Ok(DataResponse {
+            metadata: DataResponseMetadata::default(),
+            payload: DataPayload::from_owned(CurrencyFractions {
+                #[allow(
+                    clippy::default_trait_access,
+                    reason = "ZeroMap is internal to ICU's data model"
+                )]
+                fractions: Default::default(),
+                default: FractionInfo {
+                    digits,
+                    ..Default::default()
+                },
+            }),
+        })
+    }
+}
+
+macro_rules! delegate {
+    ($provider:path, $($marker:path),+ $(,)?) => {$(
+        impl DataProvider<$marker> for CurrencyData {
+            fn load(&self, req: DataRequest<'_>) -> Result<DataResponse<$marker>, DataError> {
+                $provider.load(req)
+            }
+        }
+    )+};
+}
+
+delegate!(
+    icu_experimental::provider::Baked,
+    CurrencyEssentialsV1,
+    CurrencySymbolsV1,
+    CurrencyDecimalSymbolsV1,
+    CurrencyPatternsNoCurrencyV1,
+    CurrencyExtendedDataV1,
+    CurrencyPatternsDataV1,
+);
+delegate!(
+    icu_decimal::provider::Baked,
+    icu_decimal::provider::DecimalSymbolsV1,
+    icu_decimal::provider::DecimalDigitsV1,
+);
+delegate!(
+    icu_plurals::provider::Baked,
+    icu_plurals::provider::PluralsCardinalV1
+);
 
 #[derive(Default)]
 struct CurrencyOutput {

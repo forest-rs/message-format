@@ -446,6 +446,13 @@ impl BuiltinHostCatalogIndex {
 /// Codes are case-insensitive. Convert the amount before passing it to
 /// the formatter if a different currency is required.
 ///
+/// Use `fractionDigits=0` to round to whole units or `fractionDigits=3`
+/// to show three decimal places. The setting is inherited by later currency
+/// annotations. Use `fractionDigits=auto` to restore the currency's normal
+/// precision. Each annotation rounds the original amount. Invalid digit
+/// counts (anything outside `0` through `99`, including leading zeros) report
+/// [`MessageFunctionError::BadOption`] and leave the precision unchanged.
+///
 /// Structured fields describe the displayed amount after currency rounding.
 /// For example, in English, `{999.999 :currency currency=USD}` produces
 /// `$1,000.00` with a grouping separator and a two-digit fraction. A sink
@@ -644,7 +651,7 @@ impl BuiltinHost {
                 Value::Number(resolved)
             }
             BuiltinFn::Percent => self.format_percent(raw_arg, &options)?,
-            BuiltinFn::Currency => currency::resolve(self, raw_arg, &options)?,
+            BuiltinFn::Currency => currency::resolve(self, raw_arg, &options, on_error)?,
             BuiltinFn::Offset => Value::Number(resolve_offset(raw_arg, catalog, &options)?),
             #[cfg(any(test, feature = "conformance"))]
             BuiltinFn::Test(function) => function.apply(raw_arg, &options, selecting)?,
@@ -779,7 +786,8 @@ impl Host for BuiltinHost {
             .map_err(into_host_call_error)?;
         let mut output = DirectOutput(sink, direction);
         if entry.func == BuiltinFn::Currency {
-            currency::render(self, raw_arg, &options, &mut output).map_err(into_host_call_error)?;
+            currency::render(self, raw_arg, &options, &mut output, on_error)
+                .map_err(into_host_call_error)?;
         } else {
             temporal::render(self, entry.func, raw_arg, &options, &mut output)
                 .map_err(into_host_call_error)?;
