@@ -207,6 +207,7 @@
 
 pub use builtin::BuiltinHost;
 pub use builtin::BuiltinHostCatalogIndex;
+pub(crate) use builtin::fallback_locales;
 pub use builtin::locale_fallback_candidates;
 pub use catalog::Catalog;
 pub use error::{

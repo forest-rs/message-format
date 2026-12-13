@@ -12,10 +12,6 @@ use icu_locale_core::Locale;
 
 use crate::{formatter::MessageFormatter, runtime};
 
-pub(crate) fn locale_candidates(locale: &Locale) -> Vec<Locale> {
-    runtime::locale_fallback_candidates(locale)
-}
-
 impl runtime::Catalog {
     /// Resolve a message id to a reusable handle.
     pub fn resolve(
@@ -36,8 +32,7 @@ impl runtime::Catalog {
     ) -> Result<MessageFormatter<'_>, runtime::FormatError> {
         #[cfg(feature = "profiling")]
         profiling::function_scope!();
-        let candidates = locale_candidates(locale);
-        MessageFormatter::new(core::iter::once(self), &candidates)
+        MessageFormatter::new(core::iter::once(self), runtime::fallback_locales(locale))
     }
 }
 
@@ -88,7 +83,7 @@ impl CatalogBundle {
     ) -> Result<Self, runtime::FormatError> {
         #[cfg(feature = "profiling")]
         profiling::function_scope!();
-        let candidates = locale_candidates(locale);
+        let candidates = runtime::locale_fallback_candidates(locale);
         let mut slots: Vec<Option<runtime::Catalog>> = vec![None; candidates.len()];
         for lc in catalogs {
             if let Some(pos) = candidates.iter().position(|c| *c == lc.locale) {
@@ -121,7 +116,7 @@ impl CatalogBundle {
     ) -> Result<Self, LookupError<E>> {
         #[cfg(feature = "profiling")]
         profiling::function_scope!();
-        let candidates = locale_candidates(locale);
+        let candidates = runtime::locale_fallback_candidates(locale);
         let mut catalogs = Vec::new();
         for candidate in &candidates {
             match fetch(candidate) {
