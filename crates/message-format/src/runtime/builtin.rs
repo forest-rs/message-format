@@ -685,10 +685,9 @@ impl BuiltinHost {
     }
 
     fn apply(
+        &mut self,
         catalog: &Catalog,
         index: &BuiltinHostCatalogIndex,
-        locale: &Locale,
-        icu_formatters: &mut IcuFormatterCache,
         entry: &BuiltinEntry,
         args: &[Value],
         opts: FunctionOptions<'_>,
@@ -723,8 +722,8 @@ impl BuiltinHost {
             BuiltinFn::Percent => {
                 let (source, selection) = resolve_percent(raw_arg, catalog, &options)?;
                 let (text, layout) = render_number_text(
-                    locale,
-                    icu_formatters,
+                    &self.locale,
+                    &mut self.icu_formatters,
                     NumberInput::ScaledPercent(&selection),
                 )?;
                 Ok(Value::Formatted(Box::new(ResolvedFormatted::from_parts(
@@ -738,8 +737,8 @@ impl BuiltinHost {
                 let currency = render_currency(
                     raw_arg,
                     catalog,
-                    locale,
-                    &mut icu_formatters.currency,
+                    &self.locale,
+                    &mut self.icu_formatters.currency,
                     &options,
                     &mut output,
                 )?;
@@ -774,8 +773,8 @@ impl BuiltinHost {
                     entry.func,
                     operand,
                     &options,
-                    locale,
-                    icu_formatters,
+                    &self.locale,
+                    &mut self.icu_formatters,
                     &mut output,
                 )?;
                 Ok(resolved_datetime(raw_arg, output, operand))
@@ -883,18 +882,8 @@ impl Host for BuiltinHost {
                 _ => {}
             }
         }
-        Self::apply(
-            catalog,
-            index,
-            &self.locale,
-            &mut self.icu_formatters,
-            entry,
-            args,
-            opts,
-            false,
-            on_error,
-        )
-        .map_err(into_host_call_error)
+        self.apply(catalog, index, entry, args, opts, false, on_error)
+            .map_err(into_host_call_error)
     }
 
     fn call_to(
@@ -1042,39 +1031,15 @@ impl Host for BuiltinHost {
         ) {
             return Ok(Value::Null);
         }
-        if matches!(
-            entry.func,
-            BuiltinFn::Number | BuiltinFn::Integer | BuiltinFn::Offset
-        ) {
-            let resolved = Self::apply(
-                catalog,
-                index,
-                &self.locale,
-                &mut self.icu_formatters,
-                entry,
-                args,
-                opts,
-                true,
-                on_error,
-            )
+        let resolved = self
+            .apply(catalog, index, entry, args, opts, true, on_error)
             .map_err(into_host_call_error)?;
-            let Value::Number(number) = resolved else {
-                return Ok(resolved);
-            };
-            return project_resolved_number(self, index, &number).map_err(into_host_call_error);
+        match resolved {
+            Value::Number(number) => {
+                project_resolved_number(self, index, &number).map_err(into_host_call_error)
+            }
+            other => Ok(other),
         }
-        Self::apply(
-            catalog,
-            index,
-            &self.locale,
-            &mut self.icu_formatters,
-            entry,
-            args,
-            opts,
-            true,
-            on_error,
-        )
-        .map_err(into_host_call_error)
     }
 
     fn project_select(
