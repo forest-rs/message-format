@@ -928,12 +928,7 @@ pub(super) fn project_resolved_number(
             } else {
                 &host.cardinal_rules
             };
-            let category = resolved_plural_category(number, rules)?;
-            if let Some(str_id) = index.category_pool_ids[category_index(category)] {
-                Ok(Value::StrRef(str_id))
-            } else {
-                Ok(Value::from(category_name(category).to_string()))
-            }
+            Ok(index.category_value(resolved_plural_category(number, rules)?))
         }
         NumberSelection::Invalid => Ok(Value::Null),
     }
@@ -943,19 +938,19 @@ pub(super) const CATEGORY_NAMES: [&str; 6] = ["zero", "one", "two", "few", "many
 const MAX_FRACTION_DIGITS: usize = 20;
 const MAX_INTEGER_DIGITS: usize = 21;
 
-pub(super) fn category_index(category: PluralCategory) -> usize {
-    match category {
-        PluralCategory::Zero => 0,
-        PluralCategory::One => 1,
-        PluralCategory::Two => 2,
-        PluralCategory::Few => 3,
-        PluralCategory::Many => 4,
-        PluralCategory::Other => 5,
+impl BuiltinHostCatalogIndex {
+    pub(super) fn category_value(&self, category: PluralCategory) -> OwnedValue {
+        let index = match category {
+            PluralCategory::Zero => 0,
+            PluralCategory::One => 1,
+            PluralCategory::Two => 2,
+            PluralCategory::Few => 3,
+            PluralCategory::Many => 4,
+            PluralCategory::Other => 5,
+        };
+        self.category_pool_ids[index]
+            .map_or_else(|| Value::from(CATEGORY_NAMES[index]), Value::StrRef)
     }
-}
-
-pub(super) fn category_name(category: PluralCategory) -> &'static str {
-    CATEGORY_NAMES[category_index(category)]
 }
 
 fn validate_digit_range<T: Ord>(min: Option<T>, max: Option<T>) -> Result<(), FormatError> {
