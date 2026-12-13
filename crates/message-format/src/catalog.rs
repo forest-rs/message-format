@@ -23,7 +23,7 @@ impl runtime::Catalog {
 
     /// Create a single-catalog formatter bound to one locale.
     ///
-    /// Uses CLDR-aware locale fallback to find the best available host locale.
+    /// ICU resolves locale data separately for each formatting function.
     /// For message-level fallback across multiple catalogs,
     /// use [`MessageFormatter::from_lookup`] or [`CatalogBundle::formatter`].
     pub fn formatter_for_locale(
@@ -32,7 +32,8 @@ impl runtime::Catalog {
     ) -> Result<MessageFormatter<'_>, runtime::FormatError> {
         #[cfg(feature = "profiling")]
         profiling::function_scope!();
-        MessageFormatter::new(core::iter::once(self), runtime::fallback_locales(locale))
+        let first = runtime::fallback_locales(locale).next();
+        MessageFormatter::new([self], first.as_ref().unwrap_or(locale))
     }
 }
 
@@ -66,8 +67,8 @@ impl LocalizedCatalog {
 #[derive(Debug, Clone)]
 pub struct CatalogBundle {
     catalogs: Vec<runtime::Catalog>,
-    /// Formatting-locale candidates, independent of catalog locales
-    candidates: Vec<Locale>,
+    /// Formatting locale, independent of the available translations.
+    locale: Locale,
 }
 
 impl CatalogBundle {
@@ -98,7 +99,7 @@ impl CatalogBundle {
         }
         Ok(Self {
             catalogs,
-            candidates,
+            locale: candidates.into_iter().next().expect("matched a candidate"),
         })
     }
 
@@ -116,21 +117,22 @@ impl CatalogBundle {
     ) -> Result<Self, LookupError<E>> {
         #[cfg(feature = "profiling")]
         profiling::function_scope!();
-        let candidates = runtime::locale_fallback_candidates(locale);
+        let mut first = None;
         let mut catalogs = Vec::new();
-        for candidate in &candidates {
-            match fetch(candidate) {
+        for candidate in runtime::fallback_locales(locale) {
+            match fetch(&candidate) {
                 Ok(Some(catalog)) => catalogs.push(catalog),
                 Ok(None) => {}
                 Err(e) => return Err(LookupError::Fetch(e)),
             }
+            first.get_or_insert(candidate);
         }
         if catalogs.is_empty() {
             return Err(LookupError::MissingLocaleCatalog);
         }
         Ok(Self {
             catalogs,
-            candidates,
+            locale: first.expect("matched a candidate"),
         })
     }
 
@@ -142,7 +144,7 @@ impl CatalogBundle {
     pub fn formatter(&self) -> Result<MessageFormatter<'_>, runtime::FormatError> {
         #[cfg(feature = "profiling")]
         profiling::function_scope!();
-        MessageFormatter::new(self.catalogs.iter(), &self.candidates)
+        MessageFormatter::new(self.catalogs.iter(), &self.locale)
     }
 }
 

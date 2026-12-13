@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 use alloc::{string::String, vec::Vec};
-use core::borrow::Borrow;
 
 use icu_locale_core::Locale;
 
@@ -88,20 +87,18 @@ impl<'a> MessageFormatter<'a> {
         mut lookup: impl FnMut(&Locale) -> Option<&'a Catalog>,
         mut fallback: Option<&'a Catalog>,
     ) -> Result<Self, runtime::FormatError> {
-        // Keep only the matching references. A request can find number
-        // data before it finds a translation, or vice versa.
+        // ICU resolves data independently for each function. Use the first
+        // CLDR candidate even if its translations come from a parent.
         let mut catalogs = Vec::new();
-        let mut host = Err(runtime::FormatError::Trap(runtime::Trap::UnsupportedLocale));
+        let mut first = None;
         for candidate in runtime::fallback_locales(locale) {
-            if host.is_err() {
-                host = runtime::BuiltinHost::new(&candidate);
-            }
             if let Some(catalog) = lookup(&candidate) {
                 if fallback.is_some_and(|source| core::ptr::eq(source, catalog)) {
                     fallback = None;
                 }
                 catalogs.push(catalog);
             }
+            first.get_or_insert(candidate);
         }
         catalogs.extend(fallback);
         if catalogs.is_empty() {
@@ -109,27 +106,17 @@ impl<'a> MessageFormatter<'a> {
                 runtime::Trap::MissingLocaleCatalog,
             ));
         }
-        Ok(Self {
-            inner: runtime::MultiFormatter::new(catalogs, host?.into())?,
-        })
+        Self::new(catalogs, first.as_ref().unwrap_or(locale))
     }
 
     pub(crate) fn new(
         catalogs: impl IntoIterator<Item = &'a Catalog>,
-        candidates: impl IntoIterator<Item = impl Borrow<Locale>>,
+        locale: &Locale,
     ) -> Result<Self, runtime::FormatError> {
-        let mut last_err = None;
-        for candidate in candidates {
-            match runtime::BuiltinHost::new(candidate.borrow()) {
-                Ok(host) => {
-                    return Ok(Self {
-                        inner: runtime::MultiFormatter::new(catalogs, host.into())?,
-                    });
-                }
-                Err(err) => last_err = Some(err),
-            }
-        }
-        Err(last_err.unwrap_or(runtime::FormatError::Trap(runtime::Trap::UnsupportedLocale)))
+        let host = runtime::BuiltinHost::new(locale)?;
+        Ok(Self {
+            inner: runtime::MultiFormatter::new(catalogs, host.into())?,
+        })
     }
 
     /// Set the maximum number of VM instructions per format operation.
