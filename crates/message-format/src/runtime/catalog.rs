@@ -589,14 +589,34 @@ fn verify_code(
 ) -> Result<(), CatalogError> {
     use bitvec::prelude::*;
 
-    let mut valid_pcs = bitvec![0; code.len()];
+    let mut inline = bitarr![0; 512];
+    let mut extended;
+    let valid_pcs = if code.len() <= inline.len() {
+        &mut inline[..code.len()]
+    } else {
+        extended = bitvec![0; code.len()];
+        extended.as_mut_bitslice()
+    };
     let mut expr_fallback_pending = false;
     let mut has_jumps = false;
+    let mut output_only = true;
+    let mut ends_in_halt = false;
     let mut pc = 0_u32;
     while (pc as usize) < code.len() {
         valid_pcs.set(pc as usize, true);
         let decoded = vm::decode(code, pc)?;
         has_jumps |= decoded.jump_target().is_some();
+        output_only &= matches!(
+            decoded.opcode,
+            Opcode::OutSlice
+                | Opcode::OutArg
+                | Opcode::OutArgIsolated
+                | Opcode::OutExpr
+                | Opcode::OutExprIsolated
+                | Opcode::OutLit
+                | Opcode::Halt
+        );
+        ends_in_halt = decoded.opcode == Opcode::Halt;
         validate_instruction_operands(code, decoded, string_count, literals, func_count)?;
 
         match decoded.opcode {
@@ -651,6 +671,12 @@ fn verify_code(
                 pc: message.entry_pc,
             });
         }
+    }
+
+    // With only stateless output instructions every entry reaches a halt
+    // without touching the stack, selectors or locals.
+    if output_only && ends_in_halt {
+        return Ok(());
     }
 
     // All entry points start with the same empty state. Once every target
@@ -1354,6 +1380,25 @@ mod tests {
         let code = TestOps::new().load_arg(0).out_val().halt().build();
         verifier.verify(&code, 0).unwrap();
         assert_eq!(verifier.heap.capacity(), 0);
+    }
+
+    #[test]
+    fn output_only_code_still_checks_entries_and_termination() {
+        let code = TestOps::new().out_slice(0, 1).halt().build();
+        let check = |code: &[u8], entry_pc| {
+            let entry = MessageEntry {
+                name_str_id: 0,
+                entry_pc,
+            };
+            verify_code(code, &[entry], 1, Some("x"), 0)
+        };
+        assert_eq!(check(&code, 1), Err(CatalogError::BadPc { pc: 1 }));
+        // The operand ends with a zero byte, but it is not a Halt.
+        assert_eq!(
+            check(&code[..9], 0),
+            Err(CatalogError::UnterminatedEntry { entry_pc: 0 })
+        );
+        assert_eq!(check(&code, 9), Ok(()));
     }
 
     #[test]
