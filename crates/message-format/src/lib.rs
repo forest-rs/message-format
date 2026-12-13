@@ -26,7 +26,7 @@
 //! The [embedded catalog example](https://github.com/forest-rs/message-format/tree/main/examples/embedded-catalog)
 //! checks the application's declared argument names against the source catalog
 //! at build time. It generates typed methods such as `messages.welcome("Ada")`
-//! using [`MessageFormatter::prepare`] and a Rust macro in the application.
+//! using [`messages!`].
 //!
 //! # Compile a message at runtime
 //!
@@ -113,6 +113,9 @@ pub mod runtime;
 #[cfg_attr(docsrs, doc(cfg(feature = "compile")))]
 pub mod compiler;
 
+mod accessors;
+#[doc(hidden)]
+pub use alloc::string::String as __String;
 mod args;
 mod catalog;
 #[cfg(feature = "compile")]
