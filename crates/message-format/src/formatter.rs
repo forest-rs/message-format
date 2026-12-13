@@ -37,6 +37,10 @@ fn strict_text(
 ///
 /// Arguments are automatically resolved against the catalog that owns the
 /// matched message, so string-pool ids stay consistent.
+///
+/// Enable the `sync` feature for `Send + Sync`. Formatting still requires
+/// exclusive access. Each thread can borrow the same [`Catalog`] without
+/// enabling this feature if it constructs its own formatter.
 #[derive(Debug)]
 pub struct MessageFormatter<'a> {
     inner: runtime::MultiFormatter<'a, alloc::boxed::Box<runtime::BuiltinHost>>,
