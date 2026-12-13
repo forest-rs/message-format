@@ -95,8 +95,9 @@ impl BuiltinHost {
         &mut self,
         value: &Value<'_>,
         options: &EffectiveOptions<'_>,
+        on_error: &mut dyn FnMut(MessageFunctionError),
     ) -> Result<OwnedValue, FormatError> {
-        let (source, selection) = resolve_percent(value, options.catalog, options)?;
+        let (source, selection) = resolve_percent(value, options, on_error)?;
         let (text, layout) = render_number_text(
             &self.locale,
             &mut self.icu_formatters,
@@ -112,7 +113,6 @@ impl BuiltinHost {
 
 pub(super) fn resolve_number(
     value: &Value<'_>,
-    catalog: &Catalog,
     integer_only: bool,
     options: &EffectiveOptions<'_>,
     dynamic_select: bool,
@@ -127,7 +127,7 @@ pub(super) fn resolve_number(
             number.has_explicit_select,
         ),
         _ => (
-            parse_number_value(value, catalog)?,
+            parse_number_value(value, options.catalog)?,
             NumberFormatOptions::DEFAULT,
             NumberSelection::None,
             false,
@@ -139,7 +139,7 @@ pub(super) fn resolve_number(
         // Integer conversion discards an explicit plus and the sign of zero.
         value.apply_sign_display(SignDisplay::Negative);
     }
-    let format = resolve_number_format_options(inherited_format, options, integer_only)?;
+    let format = resolve_number_format_options(inherited_format, options, integer_only, on_error)?;
     let has_explicit_select = inherited_select || options.get(BuiltinOptionKey::Select).is_some();
     let selection = if dynamic_select {
         NumberSelection::Invalid
@@ -172,14 +172,14 @@ pub(super) fn resolve_number(
 
 pub(super) fn resolve_percent(
     value: &Value<'_>,
-    catalog: &Catalog,
     options: &EffectiveOptions<'_>,
+    on_error: &mut dyn FnMut(MessageFunctionError),
 ) -> Result<(ResolvedNumber, ResolvedNumber), FormatError> {
     let value = numeric_source(value);
     let (number, inherited_format) = match value {
         Value::Number(number) => (number.value.clone(), number.format),
         _ => (
-            parse_number_value(value, catalog)?,
+            parse_number_value(value, options.catalog)?,
             NumberFormatOptions::DEFAULT,
         ),
     };
@@ -203,7 +203,7 @@ pub(super) fn resolve_percent(
         minimum_integer_digits: None,
         ..inherited_format
     };
-    let mut format = resolve_number_format_options(inherited_format, options, false)?;
+    let mut format = resolve_number_format_options(inherited_format, options, false, on_error)?;
     if format.maximum_fraction_digits.is_none() {
         format.maximum_fraction_digits = format.minimum_fraction_digits;
     }
@@ -305,39 +305,30 @@ fn resolve_number_format_options(
     inherited: NumberFormatOptions,
     options: &EffectiveOptions<'_>,
     integer_only: bool,
+    on_error: &mut dyn FnMut(MessageFunctionError),
 ) -> Result<NumberFormatOptions, FormatError> {
-    let minimum_fraction_digits = parse_digit_option_or_inherited(
-        options,
-        BuiltinOptionKey::MinimumFractionDigits,
-        inherited.minimum_fraction_digits,
-        MAX_FRACTION_DIGITS,
-    )?;
-    let maximum_fraction_digits = parse_digit_option_or_inherited(
-        options,
-        BuiltinOptionKey::MaximumFractionDigits,
-        inherited.maximum_fraction_digits,
-        MAX_FRACTION_DIGITS,
-    )?;
-    // `:integer` ignores fraction formatting, but it must still validate
-    // explicitly supplied fraction options to preserve the function's error
-    // contract before discarding their resolved values below.
+    use BuiltinOptionKey as Key;
+    let mut digits = |key, allowed: core::ops::RangeInclusive<u8>| {
+        let raw = options.get(key)?;
+        let count = parse_digit_size(&raw).filter(|n| allowed.contains(n));
+        if count.is_none() {
+            on_error(MessageFunctionError::BadOption);
+        }
+        count
+    };
+    let minimum_fraction_digits =
+        digits(Key::MinimumFractionDigits, 0..=20).or(inherited.minimum_fraction_digits);
+    let maximum_fraction_digits =
+        digits(Key::MaximumFractionDigits, 0..=20).or(inherited.maximum_fraction_digits);
     validate_digit_range(minimum_fraction_digits, maximum_fraction_digits)?;
-    let minimum_integer_digits = parse_digit_option_or_inherited(
-        options,
-        BuiltinOptionKey::MinimumIntegerDigits,
-        inherited.minimum_integer_digits,
-        MAX_INTEGER_DIGITS,
-    )?;
-    let minimum_significant_digits = parse_significant_digit_option_or_inherited(
-        options,
-        BuiltinOptionKey::MinimumSignificantDigits,
-        inherited.minimum_significant_digits,
-    )?;
-    let maximum_significant_digits = parse_significant_digit_option_or_inherited(
-        options,
-        BuiltinOptionKey::MaximumSignificantDigits,
-        inherited.maximum_significant_digits,
-    )?;
+    let minimum_integer_digits =
+        digits(Key::MinimumIntegerDigits, 0..=21).or(inherited.minimum_integer_digits);
+    let minimum_significant_digits = digits(Key::MinimumSignificantDigits, 1..=21)
+        .and_then(NonZeroU8::new)
+        .or(inherited.minimum_significant_digits);
+    let maximum_significant_digits = digits(Key::MaximumSignificantDigits, 1..=21)
+        .and_then(NonZeroU8::new)
+        .or(inherited.maximum_significant_digits);
     validate_digit_range(minimum_significant_digits, maximum_significant_digits)?;
     let sign_display = match options.get(BuiltinOptionKey::SignDisplay).as_deref() {
         None => inherited.sign_display,
@@ -404,35 +395,13 @@ fn resolve_number_format_options(
     })
 }
 
-fn parse_digit_option_or_inherited(
-    options: &EffectiveOptions<'_>,
-    key: BuiltinOptionKey,
-    inherited: Option<u8>,
-    max: usize,
-) -> Result<Option<u8>, FormatError> {
-    if let Some(value) = options.get(key) {
-        let value = value.parse::<usize>().map_err(|_| bad_option())?;
-        if value > max {
-            return Err(bad_option());
-        }
-        return u8::try_from(value).map(Some).map_err(|_| bad_option());
+// TR35 digit-size-option excludes signs and leading zeros.
+pub(super) fn parse_digit_size(value: &str) -> Option<u8> {
+    match value.as_bytes() {
+        [d @ b'0'..=b'9'] => Some(d - b'0'),
+        [a @ b'1'..=b'9', b @ b'0'..=b'9'] => Some((a - b'0') * 10 + (b - b'0')),
+        _ => None,
     }
-    Ok(inherited)
-}
-
-fn parse_significant_digit_option_or_inherited(
-    options: &EffectiveOptions<'_>,
-    key: BuiltinOptionKey,
-    inherited: Option<NonZeroU8>,
-) -> Result<Option<NonZeroU8>, FormatError> {
-    let Some(value) = options.get(key) else {
-        return Ok(inherited);
-    };
-    let value = value.parse::<NonZeroU8>().map_err(|_| bad_option())?;
-    if value.get() > 21 {
-        return Err(bad_option());
-    }
-    Ok(Some(value))
 }
 
 pub(super) fn render_resolved_number(
@@ -893,8 +862,6 @@ pub(super) fn project_resolved_number(
 }
 
 pub(super) const CATEGORY_NAMES: [&str; 6] = ["zero", "one", "two", "few", "many", "other"];
-const MAX_FRACTION_DIGITS: usize = 20;
-const MAX_INTEGER_DIGITS: usize = 21;
 
 impl BuiltinHostCatalogIndex {
     pub(super) fn category_value(&self, category: PluralCategory) -> OwnedValue {
@@ -941,8 +908,8 @@ fn scale_percent(decimal: &mut Decimal) -> Result<(), FormatError> {
 
 pub(super) fn resolve_offset(
     value: &Value<'_>,
-    catalog: &Catalog,
     options: &EffectiveOptions<'_>,
+    on_error: &mut dyn FnMut(MessageFunctionError),
 ) -> Result<ResolvedNumber, FormatError> {
     let value = numeric_source(value);
     let (mut number, inherited_format, inherited_selection, has_explicit_select) = match value {
@@ -953,7 +920,7 @@ pub(super) fn resolve_offset(
             number.has_explicit_select,
         ),
         _ => (
-            parse_number_value(value, catalog)?,
+            parse_number_value(value, options.catalog)?,
             NumberFormatOptions::DEFAULT,
             NumberSelection::Plural,
             false,
@@ -984,7 +951,7 @@ pub(super) fn resolve_offset(
     if let Some((adjustment, subtract)) = adjustment {
         number = checked_offset(number, adjustment, subtract)?;
     }
-    let format = resolve_number_format_options(inherited_format, options, false)?;
+    let format = resolve_number_format_options(inherited_format, options, false, on_error)?;
     Ok(ResolvedNumber::new(
         number,
         format,
