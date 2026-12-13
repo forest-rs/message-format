@@ -361,6 +361,7 @@ impl BuiltinHostCatalogIndex {
 
     fn new(catalog: &Catalog, host: &BuiltinHost) -> Result<Self, FormatError> {
         let mut by_id = Vec::with_capacity(catalog.func_count());
+        let mut has_numeric_selector = false;
         let mut static_options = Vec::new();
         for idx in 0..catalog.func_count() {
             let fn_id =
@@ -375,6 +376,10 @@ impl BuiltinHostCatalogIndex {
                 by_id.push(None);
                 continue;
             };
+            has_numeric_selector |= matches!(
+                builtin,
+                BuiltinFn::Number | BuiltinFn::Integer | BuiltinFn::Offset | BuiltinFn::Percent
+            );
             let start = static_options.len();
             let mut direction = Some(ValueDirection::Unspecified);
             for &(key_str_id, value_str_id) in &entry.static_options {
@@ -417,7 +422,11 @@ impl BuiltinHostCatalogIndex {
         Ok(Self {
             by_id,
             static_options,
-            category_pool_ids: CATEGORY_NAMES.map(|name| catalog.string_id(name)),
+            category_pool_ids: if has_numeric_selector {
+                CATEGORY_NAMES.map(|name| catalog.string_id(name))
+            } else {
+                [None; CATEGORY_NAMES.len()]
+            },
         })
     }
 }
