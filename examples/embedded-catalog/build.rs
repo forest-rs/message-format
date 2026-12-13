@@ -8,13 +8,6 @@ use std::{env, error::Error, fs, path::PathBuf, process::ExitCode};
 use message_format::compiler::CatalogBuilder;
 use message_format_resource_json::parse_flat_json_resource;
 
-// Consume the same declarations as src/accessors.rs, using only the MF2 names.
-macro_rules! messages {
-    ($($method:ident($($arg:ident: $ty:ty),*) => $id:literal,)*) => {
-        const INPUTS: &[(&str, &[&str])] = &[$(($id, &[$(stringify!($arg)),*]),)*];
-    };
-}
-
 include!("messages.rs");
 
 fn main() -> ExitCode {
@@ -48,7 +41,7 @@ fn check_inputs(source: &CatalogBuilder) -> Result<(), Box<dyn Error>> {
     let messages = source
         .message_arguments()
         .collect::<std::collections::BTreeMap<_, _>>();
-    for &(id, inputs) in INPUTS {
+    for &(id, inputs) in Messages::INPUTS {
         let Some(actual) = messages.get(id) else {
             return Err(
                 format!("messages/fr.json is missing {id:?} declared in messages.rs").into(),
