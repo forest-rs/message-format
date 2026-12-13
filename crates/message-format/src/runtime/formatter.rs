@@ -23,7 +23,7 @@ use crate::runtime::{
 /// use message_format::runtime::{Catalog, FormatError, Formatter, HostFn, HostCallError, Value};
 ///
 /// # fn render(catalog: &Catalog) -> Result<String, FormatError> {
-/// let host = HostFn(|_fn_id, _args, _opts| Ok(Value::Str("called".to_string())));
+/// let host = HostFn(|_fn_id, _args, _opts| Ok(Value::from("called")));
 /// let mut formatter = Formatter::new(&catalog, host)?;
 /// let message = formatter.resolve("main")?;
 /// struct StringSink<'a>(&'a mut String);

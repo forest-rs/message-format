@@ -729,7 +729,7 @@ fn bench_formatting(c: &mut Criterion) {
 
     let mut group = c.benchmark_group("runtime_formatting");
 
-    let short_args = message_args(&plain_catalog, &[("name", Value::Str("Ada".to_string()))]);
+    let short_args = message_args(&plain_catalog, &[("name", Value::from("Ada"))]);
     group.throughput(Throughput::Elements(1));
     group.bench_function("plain_short_arg", |b| {
         let mut formatter = Formatter::new(&plain_catalog, NoopHost).expect("formatter");
@@ -759,10 +759,7 @@ fn bench_formatting(c: &mut Criterion) {
         );
     }
 
-    let formal_args = message_args(
-        &select_catalog,
-        &[("kind", Value::Str("formal".to_string()))],
-    );
+    let formal_args = message_args(&select_catalog, &[("kind", Value::from("formal"))]);
     group.bench_function("select_formal", |b| {
         let mut formatter = Formatter::new(&select_catalog, NoopHost).expect("formatter");
         b.iter(|| {
@@ -773,10 +770,7 @@ fn bench_formatting(c: &mut Criterion) {
         });
     });
 
-    let default_args = message_args(
-        &select_catalog,
-        &[("kind", Value::Str("other".to_string()))],
-    );
+    let default_args = message_args(&select_catalog, &[("kind", Value::from("other"))]);
     group.bench_function("select_default", |b| {
         let mut formatter = Formatter::new(&select_catalog, NoopHost).expect("formatter");
         b.iter(|| {
@@ -965,27 +959,24 @@ fn bench_formatting(c: &mut Criterion) {
                 "amount",
                 Value::from(Decimal::from_str("42.125").expect("decimal")),
             ),
-            ("currency", Value::Str("USD".to_string())),
+            ("currency", Value::from("USD")),
         ],
     );
     let icu_date_args = message_args(
         &icu_date_catalog,
-        &[("date", Value::Str("2024-05-01T14:30:00".to_string()))],
+        &[("date", Value::from("2024-05-01T14:30:00"))],
     );
     let icu_time_args = message_args(
         &icu_time_catalog,
-        &[("date", Value::Str("2024-05-01T14:30:00".to_string()))],
+        &[("date", Value::from("2024-05-01T14:30:00"))],
     );
     let icu_datetime_args = message_args(
         &icu_datetime_catalog,
-        &[("date", Value::Str("2024-05-01T14:30:00".to_string()))],
+        &[("date", Value::from("2024-05-01T14:30:00"))],
     );
     let fractional_datetime_args = message_args(
         &icu_datetime_catalog,
-        &[(
-            "date",
-            Value::Str("2024-05-01T14:30:45.123456789".to_string()),
-        )],
+        &[("date", Value::from("2024-05-01T14:30:45.123456789"))],
     );
     {
         let host = BuiltinHost::new(&en_us).expect("host");
@@ -1153,10 +1144,7 @@ fn bench_formatting(c: &mut Criterion) {
 
     let mut sink_group = c.benchmark_group("runtime_sink_paths");
     sink_group.throughput(Throughput::Elements(1));
-    let markup_args = message_args(
-        &markup_catalog,
-        &[("name", Value::Str("World".to_string()))],
-    );
+    let markup_args = message_args(&markup_catalog, &[("name", Value::from("World"))]);
     sink_group.bench_function("format_to_markup_open_close", |b| {
         let mut formatter = Formatter::new(&markup_catalog, NoopHost).expect("formatter");
         let mut sink = CountingSink::default();
@@ -1185,7 +1173,7 @@ fn bench_formatting(c: &mut Criterion) {
 
     let markup_option_args = vec![(
         arg_id(&markup_option_variable_catalog, "url"),
-        Value::Str("https://test.com".to_string()),
+        Value::from("https://test.com"),
     )];
     sink_group.bench_function("format_to_markup_option_variable", |b| {
         let mut formatter =
@@ -1529,10 +1517,8 @@ fn bench_runtime_compiled_declarations(c: &mut Criterion) {
 
     let string_select_catalog =
         compile_catalog(".input {$kind :string} .match $kind formal {{yes}} * {{no}}");
-    let string_select_args = message_args(
-        &string_select_catalog,
-        &[("kind", Value::Str("formal".to_string()))],
-    );
+    let string_select_args =
+        message_args(&string_select_catalog, &[("kind", Value::from("formal"))]);
     let string_select_host = BuiltinHost::new(&locale("en-US")).expect("host");
     let mut string_select_formatter =
         Formatter::new(&string_select_catalog, string_select_host).expect("formatter");
