@@ -5,8 +5,8 @@ use alloc::string::String;
 
 use super::*;
 
-use super::lower_expression_node_to_part;
-use crate::common::text::{normalized_name, parse_number_literal};
+use super::pattern::{literal_kind, lower_expression};
+use crate::common::text::normalized_name;
 use crate::compiler::syntax::ast::{
     DeclarationPayloadNode, ExpressionNode, ExpressionPayloadNode, PatternNode, PatternSegmentNode,
     SyntaxDocument,
@@ -126,7 +126,7 @@ pub(super) fn build_declaration_plan(
 ) -> Result<DeclarationPlan, CompileError> {
     let mut entries = BTreeMap::new();
     for declaration in &declarations.inputs {
-        let parsed = lower_expression_node_to_part(source, &declaration.expr.node, ctx, source_id);
+        let parsed = lower_expression(source, &declaration.expr.node, ctx, source_id, None);
         let value = parsed.ok().and_then(extract_input_function).map_or_else(
             || PlannedValue::Argument(declaration.source_name.to_string()),
             PlannedValue::Function,
@@ -142,8 +142,8 @@ pub(super) fn build_declaration_plan(
     }
 
     for declaration in &declarations.locals {
-        let parsed = lower_expression_node_to_part(source, &declaration.expr.node, ctx, source_id)?;
-        let value = plan_local_value(source, &declaration.expr.node, parsed, &entries);
+        let parsed = lower_expression(source, &declaration.expr.node, ctx, source_id, None)?;
+        let value = plan_local_value(&declaration.expr.node, parsed, &entries);
         entries.insert(
             declaration.canonical.clone(),
             PlannedDeclaration {
@@ -182,7 +182,6 @@ pub(super) fn build_declaration_plan(
 }
 
 fn plan_local_value(
-    source: &str,
     expression: &ExpressionNode<'_>,
     parsed: Part,
     entries: &BTreeMap<String, PlannedDeclaration>,
@@ -204,11 +203,12 @@ fn plan_local_value(
         };
     }
 
-    if let Part::Literal(value) = &parsed {
-        return PlannedValue::Literal(LocalLiteral {
-            value: value.clone(),
-            kind: local_literal_kind(source, expression).unwrap_or(OperandLiteralKind::String),
-        });
+    if let Part::Literal(value) = parsed {
+        let kind = match &expression.payload {
+            Ok(ExpressionPayloadNode::Literal(literal)) => literal_kind(literal.value),
+            _ => OperandLiteralKind::String,
+        };
+        return PlannedValue::Literal(LocalLiteral { value, kind });
     }
 
     let Part::Call(function) = parsed else {
@@ -380,22 +380,4 @@ fn count_references(expression: &ExpressionNode<'_>, counts: &mut BTreeMap<Strin
 
 fn canonical_reference(name: &str) -> Option<String> {
     strip_boundary_bidi_controls(name).map(canonicalize_identifier)
-}
-
-fn local_literal_kind(source: &str, expr: &ExpressionNode<'_>) -> Option<OperandLiteralKind> {
-    let literal = match &expr.payload {
-        Ok(ExpressionPayloadNode::Literal(literal)) if literal.function.is_none() => literal,
-        _ => return None,
-    };
-
-    let raw = source
-        .get(literal.value_span.clone())
-        .unwrap_or(literal.value.trim());
-    Some(if raw.starts_with('|') {
-        OperandLiteralKind::String
-    } else if parse_number_literal(raw).is_some() {
-        OperandLiteralKind::Number
-    } else {
-        OperandLiteralKind::String
-    })
 }
