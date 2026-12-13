@@ -33,8 +33,11 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut formatter = catalogs.formatter(&"fr-CA".parse()?)?;
     let mut args = MessageArgs::new();
     args.insert("name", "Ada");
-    println!("{}", formatter.format_by_id("welcome", &args)?);
-    println!("{}", formatter.format_by_id("help", &MessageArgs::new())?);
+    println!("{}", formatter.format_by_id_strict("welcome", &args)?);
+    println!(
+        "{}",
+        formatter.format_by_id_strict("help", &MessageArgs::new())?
+    );
     Ok(())
 }
 
@@ -49,8 +52,11 @@ fn regional_catalog_overrides_only_its_own_messages() -> Result<(), Box<dyn Erro
         ("de", "Bonjour Ada !"),
     ] {
         let mut formatter = catalogs.formatter(&locale.parse()?)?;
-        assert_eq!(formatter.format_by_id("welcome", &args)?, welcome);
-        assert_eq!(formatter.format_by_id("help", &MessageArgs::new())?, "Aide");
+        assert_eq!(formatter.format_by_id_strict("welcome", &args)?, welcome);
+        assert_eq!(
+            formatter.format_by_id_strict("help", &MessageArgs::new())?,
+            "Aide"
+        );
     }
     Ok(())
 }
