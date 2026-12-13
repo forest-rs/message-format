@@ -86,6 +86,13 @@ pub enum Opcode {
     OutExprIsolated = 0x29,
     /// Output an argument directly with default bidi isolation.
     OutArgIsolated = 0x2A,
+    /// Emit a literal slice and stop. Operands are a little-endian `u32`
+    /// byte offset into LITS and a `u8` byte length.
+    OutSliceHalt = 0x2B,
+    /// Emit a literal slice and jump. The slice uses the same operands as
+    /// [`Self::OutSliceHalt`], followed by a little-endian `i32` displacement
+    /// relative to the end of this instruction.
+    OutSliceJump = 0x2C,
     /// Begin select dispatch.
     SelectBegin = 0x30,
     /// Case compare against string-pool id.
@@ -135,6 +142,8 @@ impl Opcode {
             Self::ResolveString => 1,
             Self::OutLit => 5,
             Self::OutSlice => 9,
+            Self::OutSliceHalt => 6,
+            Self::OutSliceJump => 10,
             Self::OutVal | Self::OutValIsolated => 1,
             Self::OutExpr | Self::OutExprIsolated => 9,
             Self::OutArg | Self::OutArgIsolated => 5,
@@ -180,6 +189,8 @@ impl TryFrom<u8> for Opcode {
             0x28 => Ok(Self::OutValIsolated),
             0x29 => Ok(Self::OutExprIsolated),
             0x2A => Ok(Self::OutArgIsolated),
+            0x2B => Ok(Self::OutSliceHalt),
+            0x2C => Ok(Self::OutSliceJump),
             0x30 => Ok(Self::SelectBegin),
             0x31 => Ok(Self::CaseStr),
             0x32 => Ok(Self::CaseDefault),
@@ -227,8 +238,8 @@ impl Decoded {
     #[must_use]
     pub fn flow_kind(self) -> FlowKind {
         match self.opcode {
-            Opcode::Halt => FlowKind::Stop,
-            Opcode::Jmp | Opcode::CaseDefault => FlowKind::JumpOnly,
+            Opcode::Halt | Opcode::OutSliceHalt => FlowKind::Stop,
+            Opcode::Jmp | Opcode::CaseDefault | Opcode::OutSliceJump => FlowKind::JumpOnly,
             Opcode::JmpIfFalse | Opcode::CaseStr | Opcode::JmpIfLocalMiss => FlowKind::Conditional,
             _ => FlowKind::Linear,
         }
@@ -258,6 +269,7 @@ pub fn decode(code: &[u8], pc: u32) -> Result<Decoded, CatalogError> {
             Some(read_i32(code, pc_usize + 1)?)
         }
         Opcode::CaseStr | Opcode::JmpIfLocalMiss => Some(read_i32(code, pc_usize + 5)?),
+        Opcode::OutSliceJump => Some(read_i32(code, pc_usize + 6)?),
         _ => None,
     };
 

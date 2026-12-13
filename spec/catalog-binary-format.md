@@ -76,6 +76,22 @@ from the lengths once when loading the catalog.
 - `u32 code_len`
 - `code_len` bytes of VM instructions
 
+#### Literal output followed by an exit
+
+Both instructions emit a single literal event and leave the value stack,
+locals and selectors unchanged. Each consumes one unit of instruction fuel.
+
+| Opcode | Bytes | Operands in little-endian order | Control flow |
+| --- | ---: | --- | --- |
+| `OutSliceHalt` (`0x2B`) | 6 | `u32 offset`, `u8 length` | Stop as for `Halt` |
+| `OutSliceJump` (`0x2C`) | 10 | `u32 offset`, `u8 length`, `i32 displacement` | Jump as for `Jmp` |
+
+Offset and length count bytes in `LITS`. Both ends of the slice must be UTF-8
+boundaries. The displacement is relative to the end of the instruction and
+must target an instruction boundary. A halt requires all selectors to be
+closed. For literals longer than 255 bytes, the compiler emits `OutSlice`
+followed by a separate exit.
+
 #### Branch on a local case miss
 
 `JmpIfLocalMiss` (opcode `0x34`) occupies nine bytes. All operands are little-endian.
