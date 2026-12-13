@@ -242,6 +242,61 @@ impl<'a> MessageFormatter<'a> {
         self.inner.format_to(message, &resolved, sink, diagnostics)
     }
 
+    /// Format a message from name/value pairs, borrowing names for this call.
+    ///
+    /// Accepts arrays and iterators. The last occurrence of a name wins,
+    /// including canonically equivalent Unicode spellings. Extra names are
+    /// ignored. For mixed types, convert values to [`runtime::Value`].
+    ///
+    /// Like [`Self::format_by_id`], this returns best-effort text. Use
+    /// [`Self::format_named_strict`] to reject incomplete output or
+    /// [`Self::prepare`] to bind the same message and names across calls.
+    ///
+    /// ```
+    /// # #[cfg(feature = "compile")]
+    /// # {
+    /// use message_format::{Catalog, runtime::Value};
+    ///
+    /// let catalog = Catalog::compile_str("{$name}: {$count}").unwrap();
+    /// let mut fmt = catalog.formatter_for_locale(&"en".parse().unwrap()).unwrap();
+    /// let pairs = [("name", Value::from("Ada")), ("count", Value::from(3_i64))];
+    /// assert_eq!(fmt.format_named("main", pairs).unwrap(), "Ada: 3");
+    /// # }
+    /// ```
+    pub fn format_named<'v>(
+        &mut self,
+        message_id: &str,
+        args: impl IntoIterator<Item = (&'v str, impl Into<runtime::Value<'v>>)>,
+    ) -> Result<String, runtime::FormatError> {
+        let mut out = String::new();
+        self.render_named(message_id, args, &mut out, None)?;
+        Ok(out)
+    }
+
+    /// Format name/value pairs as in [`Self::format_named`], returning the
+    /// first diagnostic as an error. Locale fallback still applies.
+    pub fn format_named_strict<'v>(
+        &mut self,
+        message_id: &str,
+        args: impl IntoIterator<Item = (&'v str, impl Into<runtime::Value<'v>>)>,
+    ) -> Result<String, runtime::FormatError> {
+        strict_text(|out, first| self.render_named(message_id, args, out, Some(first)))
+    }
+
+    fn render_named<'v>(
+        &mut self,
+        message_id: &str,
+        args: impl IntoIterator<Item = (&'v str, impl Into<runtime::Value<'v>>)>,
+        out: &mut String,
+        diagnostics: Option<&mut dyn runtime::DiagnosticsSink>,
+    ) -> Result<(), runtime::FormatError> {
+        let message = self.resolve(message_id)?;
+        let catalog = self.inner.catalog_for(message)?;
+        crate::args::with_named(catalog, args, |values| {
+            self.inner.format_to(message, values, out, diagnostics)
+        })
+    }
+
     /// Format one message by id.
     ///
     /// Recoverable diagnostics from fallback rendering are ignored in this
@@ -291,6 +346,46 @@ impl<'a> MessageFormatter<'a> {
 mod tests {
     use super::*;
     use runtime::{FormatError, Trap};
+
+    #[test]
+    fn named_pairs_preserve_last_value_across_inline_and_large_inputs() {
+        let catalog = Catalog::compile_str("{$cafe\u{301}} {$K} {$café}").unwrap();
+        let mut fmt = catalog
+            .formatter_for_locale(&"en".parse().unwrap())
+            .unwrap();
+        for extra in 0..=5 {
+            let tag = String::from("café");
+            let value = String::from("last");
+            let pairs = [("cafe\u{301}", "first"), ("K", "middle")]
+                .into_iter()
+                .chain(core::iter::repeat_n(("extra", "unused"), extra))
+                .chain([(tag.as_str(), value.as_str())]);
+            assert_eq!(
+                fmt.format_named_strict("main", pairs).unwrap(),
+                "last middle last"
+            );
+        }
+    }
+
+    #[test]
+    fn named_pairs_stop_at_the_first_end_and_preserve_error_policy() {
+        let catalog = Catalog::compile_str("{$a} {$b}").unwrap();
+        let mut fmt = catalog
+            .formatter_for_locale(&"en".parse().unwrap())
+            .unwrap();
+        let mut input = [Some(("a", "A")), None, Some(("b", "B"))].into_iter();
+        let pairs = core::iter::from_fn(|| input.next().flatten());
+        assert_eq!(fmt.format_named("main", pairs).unwrap(), "A {$b}");
+        assert_eq!(input.next(), Some(Some(("b", "B"))));
+        assert_eq!(
+            fmt.format_named_strict("main", [("a", "A")]),
+            Err(FormatError::MissingArg("b".into()))
+        );
+        assert!(matches!(
+            fmt.format_named("missing", [("a", "A")]),
+            Err(FormatError::UnknownMessageId(_))
+        ));
+    }
 
     #[test]
     fn strict_formatting_reports_the_first_diagnostic_and_allows_retry() {

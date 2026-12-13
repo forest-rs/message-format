@@ -122,44 +122,95 @@ impl<'v> MessageArgs<'v> {
     }
 
     pub(crate) fn resolve<'a>(&'a self, catalog: &'a runtime::Catalog) -> impl runtime::Args + 'a {
-        let ids = self
-            .values
-            .iter()
-            .map(|(name, _)| catalog.string_id(name))
-            .collect();
-        BoundArgs {
+        BoundArgs::new(catalog, &self.values)
+    }
+}
+
+const INLINE_ARGS: usize = 4;
+
+// A few names are faster to compare directly than to search for in the
+// pool. For larger lists, cache IDs to keep repeated reads cheap.
+struct BoundArgs<'a, K> {
+    catalog: &'a runtime::Catalog,
+    values: &'a [(K, runtime::Value<'a>)],
+    ids: Vec<Option<runtime::StrId>>,
+}
+
+impl<'a, K: AsRef<str>> BoundArgs<'a, K> {
+    fn new(catalog: &'a runtime::Catalog, values: &'a [(K, runtime::Value<'a>)]) -> Self {
+        let ids = if values.len() <= INLINE_ARGS {
+            Vec::new()
+        } else {
+            values
+                .iter()
+                .map(|(name, _)| catalog.string_id(name.as_ref()))
+                .collect()
+        };
+        Self {
             catalog,
-            args: self,
+            values,
             ids,
         }
     }
 }
 
-// Cache one ID per argument in insertion order. Even a successful lookup
-// may have found a literal while the variable uses a different spelling.
-// Compare names only for unresolved reads, never across the entire pool.
-struct BoundArgs<'a> {
-    catalog: &'a runtime::Catalog,
-    args: &'a MessageArgs<'a>,
-    ids: Vec<Option<runtime::StrId>>,
-}
-
-impl runtime::Args for BoundArgs<'_> {
+impl<K: AsRef<str>> runtime::Args for BoundArgs<'_, K> {
     fn get_ref(&self, key: runtime::StrId) -> Option<&runtime::Value<'_>> {
-        if let Some(index) = self.ids.iter().position(|id| *id == Some(key)) {
-            return Some(&self.args.values[index].1);
+        if let Some(index) = self.ids.iter().rposition(|id| *id == Some(key)) {
+            return Some(&self.values[index].1);
         }
         let name = self.catalog.pool_string_opt(key)?;
+        if self.ids.is_empty()
+            && let Some((_, value)) = self
+                .values
+                .iter()
+                .rev()
+                .find(|(candidate, _)| candidate.as_ref() == name)
+        {
+            return Some(value);
+        }
         if name.is_ascii() {
             return None;
         }
         let nfc = ComposingNormalizer::new_nfc();
-        self.args.values.iter().find_map(|(candidate, value)| {
+        self.values.iter().rev().find_map(|(candidate, value)| {
             nfc.normalize_iter(name.chars())
-                .eq(candidate.chars())
+                .eq(candidate.as_ref().chars())
                 .then_some(value)
         })
     }
+}
+
+// The final occurrence of a name wins. Normalize once at the boundary
+// and keep the common short argument lists on the stack.
+pub(crate) fn with_named<'v, T>(
+    catalog: &runtime::Catalog,
+    args: impl IntoIterator<Item = (&'v str, impl Into<runtime::Value<'v>>)>,
+    render: impl FnOnce(&dyn runtime::Args) -> T,
+) -> T {
+    let mut pairs = args
+        .into_iter()
+        .map(|(name, value)| (normalized_name(name), value.into()));
+    let mut inline = [const { (Cow::Borrowed(""), runtime::Value::Int(0)) }; INLINE_ARGS];
+    let mut count = 0;
+    for pair in pairs.by_ref().take(inline.len()) {
+        inline[count] = pair;
+        count += 1;
+    }
+    let overflow;
+    let values = if count == inline.len()
+        && let Some(next) = pairs.next()
+    {
+        overflow = inline
+            .into_iter()
+            .chain([next])
+            .chain(pairs)
+            .collect::<Vec<_>>();
+        &overflow[..]
+    } else {
+        &inline[..count]
+    };
+    render(&BoundArgs::new(catalog, values))
 }
 
 #[cfg(test)]
