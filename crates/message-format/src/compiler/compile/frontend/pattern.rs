@@ -10,17 +10,11 @@ use crate::compiler::syntax::{ident::canonicalize_identifier, span::quoted_snipp
 use super::bindings::{DeclarationPlan, PlannedValue, ResolvedReference, ordered_declarations};
 use super::*;
 
-#[derive(Clone, Copy)]
-pub(in crate::compiler::compile) struct FunctionOriginContext {
-    pub(in crate::compiler::compile) source_id: SourceId,
-    pub(in crate::compiler::compile) base_byte: usize,
-}
-
 pub(super) fn lower_pattern_node_to_parts(
     source: &str,
     pattern: &crate::compiler::syntax::ast::PatternNode<'_>,
     ctx: SourceContext,
-    function_origin: Option<FunctionOriginContext>,
+    source_id: SourceId,
     plan: Option<&DeclarationPlan>,
 ) -> Result<Vec<Part>, CompileError> {
     if pattern.span.start > pattern.span.end || pattern.span.end > source.len() {
@@ -53,10 +47,7 @@ pub(super) fn lower_pattern_node_to_parts(
                 let part = lower_expression_node_to_part_with_context(
                     source,
                     expr.as_ref(),
-                    ExpressionLoweringContext {
-                        ctx,
-                        function_origin,
-                    },
+                    ExpressionLoweringContext { ctx, source_id },
                     plan,
                     None,
                 )?;
@@ -72,15 +63,12 @@ pub(in crate::compiler::compile) fn lower_expression_node_to_part(
     source: &str,
     expr: &crate::compiler::syntax::ast::ExpressionNode<'_>,
     ctx: SourceContext,
-    function_origin: Option<FunctionOriginContext>,
+    source_id: SourceId,
 ) -> Result<Part, CompileError> {
     lower_expression_node_to_part_with_context(
         source,
         expr,
-        ExpressionLoweringContext {
-            ctx,
-            function_origin,
-        },
+        ExpressionLoweringContext { ctx, source_id },
         None,
         None,
     )
@@ -110,7 +98,7 @@ pub(super) fn lower_declaration_prelude(
 #[derive(Clone, Copy)]
 struct ExpressionLoweringContext {
     ctx: SourceContext,
-    function_origin: Option<FunctionOriginContext>,
+    source_id: SourceId,
 }
 
 fn lower_expression_node_to_part_with_context(
@@ -164,7 +152,7 @@ fn lower_expression_payload_node_to_part(
                 &call.function,
                 ctx,
             )?;
-            func_spec.origin = function_spec_origin(&call.function, source, context);
+            func_spec.origin = Some(function_spec_origin(&call.function, source, context));
             let var = &call.operand;
             let dollar_byte = var.name_span.start.saturating_sub(1);
             let (line, column) = ctx.location(source, dollar_byte);
@@ -198,7 +186,7 @@ fn lower_expression_payload_node_to_part(
             if let Some(func) = &literal.function {
                 let mut func_spec =
                     crate::compiler::syntax::semantic::parse_function_spec_node(source, func, ctx)?;
-                func_spec.origin = function_spec_origin(func, source, context);
+                func_spec.origin = Some(function_spec_origin(func, source, context));
                 let value = if literal.value.trim().is_empty() {
                     String::new()
                 } else {
@@ -380,21 +368,18 @@ fn function_spec_origin(
     function: &crate::compiler::syntax::ast::FunctionSpecNode<'_>,
     source: &str,
     context: ExpressionLoweringContext,
-) -> Option<SourceSpan> {
-    let function_origin = context.function_origin?;
+) -> SourceSpan {
     let start = function.name_span.start.saturating_sub(1);
     let end = function
         .option_spans
         .last()
         .map_or(function.name_span.end, |span| span.end);
-    let absolute_start = function_origin.base_byte + start;
-    let absolute_end = function_origin.base_byte + end;
     let (line, column) = context.ctx.location(source, start);
-    Some(SourceSpan {
-        source_id: function_origin.source_id,
-        byte_start: absolute_start,
-        byte_end: absolute_end,
+    SourceSpan {
+        source_id: context.source_id,
+        byte_start: start,
+        byte_end: end,
         line: Some(line),
         column: Some(column),
-    })
+    }
 }

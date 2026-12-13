@@ -9,7 +9,6 @@ use alloc::{
 };
 
 use crate::compiler::compile::CompileError;
-use crate::compiler::syntax::ident::is_ignorable_char;
 use crate::compiler::syntax::span::{char_column, quoted_snippet};
 
 /// Parse a literal token (quoted or unquoted) into decoded text.
@@ -100,26 +99,6 @@ pub(crate) fn validate_balanced_braces(template: &str, line: usize) -> Result<()
             "unclosed '{'",
         ))
     }
-}
-
-/// Validate that a quoted raw body, if present, is wrapped as `{{...}}`.
-pub(crate) fn ensure_well_formed_quoted_pattern_body(
-    body: &str,
-    line: usize,
-) -> Result<(), CompileError> {
-    let trimmed = body.trim_matches(is_ignorable_char);
-    if !trimmed.contains("{{") {
-        return Ok(());
-    }
-    if !trimmed.starts_with("{{") || !trimmed.ends_with("}}") {
-        return Err(CompileError::invalid_expr_detail(
-            line,
-            1,
-            "quoted pattern body wrapped by '{{' and '}}'",
-            quoted_snippet(trimmed),
-        ));
-    }
-    Ok(())
 }
 
 use crate::common::text::is_valid_number_literal;

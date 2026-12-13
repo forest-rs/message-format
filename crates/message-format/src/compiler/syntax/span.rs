@@ -39,11 +39,6 @@ impl SourceContext {
         (self.line, self.column)
     }
 
-    /// Resolve offsets relative to a slice beginning here.
-    pub(crate) fn for_subslice(self) -> Self {
-        Self { offset: 0, ..self }
-    }
-
     /// Advance from the last lookup, restarting when dispatch order goes
     /// backwards. An invalid byte boundary leaves the cursor untouched.
     pub(crate) fn advance_to(&mut self, source: &str, target: usize) -> Option<(usize, usize)> {
