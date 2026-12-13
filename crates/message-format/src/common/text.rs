@@ -3,11 +3,7 @@
 
 //! Shared pure string-processing utilities used by both compiler and runtime.
 
-use alloc::{
-    borrow::Cow,
-    format,
-    string::{String, ToString},
-};
+use alloc::{borrow::Cow, string::String};
 use icu_normalizer::ComposingNormalizer;
 
 /// Compare MF2 names in NFC, borrowing the original spelling when possible.
@@ -121,81 +117,6 @@ pub(crate) fn strip_bidi_controls(value: &str) -> String {
     value.chars().filter(|ch| !is_bidi_control(*ch)).collect()
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum SignDisplay {
-    Auto,
-    Always,
-    ExceptZero,
-    Negative,
-    Never,
-}
-
-pub(crate) fn format_signed_string(sign_display: SignDisplay, value: String) -> String {
-    match sign_display {
-        SignDisplay::Auto => value,
-        SignDisplay::Always => {
-            if value.starts_with('-') || value.starts_with('+') {
-                value
-            } else {
-                format!("+{value}")
-            }
-        }
-        SignDisplay::ExceptZero => {
-            if is_zero_numeric_text(&value) {
-                value
-                    .strip_prefix('-')
-                    .or_else(|| value.strip_prefix('+'))
-                    .unwrap_or(&value)
-                    .to_string()
-            } else if value.starts_with('-') || value.starts_with('+') {
-                value
-            } else {
-                format!("+{value}")
-            }
-        }
-        SignDisplay::Negative => {
-            if is_zero_numeric_text(&value) {
-                value
-                    .strip_prefix('-')
-                    .or_else(|| value.strip_prefix('+'))
-                    .unwrap_or(&value)
-                    .to_string()
-            } else if let Some(value) = value.strip_prefix('+') {
-                value.to_string()
-            } else {
-                value
-            }
-        }
-        SignDisplay::Never => {
-            if let Some(stripped) = value.strip_prefix('-').or_else(|| value.strip_prefix('+')) {
-                stripped.to_string()
-            } else {
-                value
-            }
-        }
-    }
-}
-
-fn is_zero_numeric_text(value: &str) -> bool {
-    let value = value
-        .strip_prefix('-')
-        .or_else(|| value.strip_prefix('+'))
-        .unwrap_or(value);
-    let significand = value
-        .split_once(['e', 'E'])
-        .map_or(value, |(significand, _)| significand);
-    let mut saw_digit = false;
-    for ch in significand.chars() {
-        match ch {
-            '0' => saw_digit = true,
-            '.' => {}
-            '1'..='9' => return false,
-            _ => return false,
-        }
-    }
-    saw_digit
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -254,56 +175,5 @@ mod tests {
     fn strip_bidi_controls_removes_all() {
         assert_eq!(strip_bidi_controls("\u{200E}hello\u{200F}"), "hello");
         assert_eq!(strip_bidi_controls("plain"), "plain");
-    }
-
-    #[test]
-    fn sign_display_auto() {
-        assert_eq!(format_signed_string(SignDisplay::Auto, "42".into()), "42");
-        assert_eq!(format_signed_string(SignDisplay::Auto, "-5".into()), "-5");
-    }
-
-    #[test]
-    fn sign_display_always() {
-        assert_eq!(
-            format_signed_string(SignDisplay::Always, "42".into()),
-            "+42"
-        );
-        assert_eq!(format_signed_string(SignDisplay::Always, "-5".into()), "-5");
-        assert_eq!(format_signed_string(SignDisplay::Always, "+3".into()), "+3");
-    }
-
-    #[test]
-    fn sign_display_never() {
-        assert_eq!(format_signed_string(SignDisplay::Never, "-5".into()), "5");
-        assert_eq!(format_signed_string(SignDisplay::Never, "+3".into()), "3");
-        assert_eq!(format_signed_string(SignDisplay::Never, "42".into()), "42");
-    }
-
-    #[test]
-    fn sign_display_except_zero() {
-        assert_eq!(
-            format_signed_string(SignDisplay::ExceptZero, "0.00".into()),
-            "0.00"
-        );
-        assert_eq!(
-            format_signed_string(SignDisplay::ExceptZero, "-0E4".into()),
-            "0E4"
-        );
-        assert_eq!(
-            format_signed_string(SignDisplay::ExceptZero, "2".into()),
-            "+2"
-        );
-    }
-
-    #[test]
-    fn sign_display_negative() {
-        assert_eq!(
-            format_signed_string(SignDisplay::Negative, "-0".into()),
-            "0"
-        );
-        assert_eq!(
-            format_signed_string(SignDisplay::Negative, "-2".into()),
-            "-2"
-        );
     }
 }

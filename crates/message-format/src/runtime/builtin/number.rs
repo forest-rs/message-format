@@ -12,17 +12,16 @@ use super::{
     bad_option, emit_decimal, implementation_failure, numeric_source, unsupported_operation,
     value_text,
 };
-use crate::common::text::{SignDisplay, format_signed_string, parse_number_literal};
-use crate::runtime::value::{NumberLayout, NumberNotation, NumberSignDisplay, NumberStyle};
+use crate::common::text::parse_number_literal;
+use crate::runtime::value::{NumberLayout, NumberNotation, NumberStyle};
 use alloc::{
     borrow::Cow,
     boxed::Box,
     format,
     string::{String, ToString},
-    vec::Vec,
 };
 use core::{num::NonZeroU8, str::FromStr};
-use fixed_decimal::{Decimal, Sign, SignedRoundingMode, UnsignedRoundingMode};
+use fixed_decimal::{Decimal, Sign, SignDisplay, SignedRoundingMode, UnsignedRoundingMode};
 use icu_decimal::options::{DecimalFormatterOptions, GroupingStrategy};
 use icu_decimal::preferences::NumberingSystem;
 use icu_decimal::{DecimalFormatter, DecimalFormatterPreferences};
@@ -134,26 +133,11 @@ pub(super) fn resolve_number(
             false,
         ),
     };
-    if integer_only {
-        // Integer annotations intentionally discard precision inherited from a
-        // preceding number annotation. The integer function itself emits no
-        // fraction digits either.
-        let integer_text = match &number {
-            NumberValue::Integer(value) => value.to_string(),
-            NumberValue::Decimal(value) => {
-                truncate_decimal_text(&value.to_string()).ok_or_else(bad_operand)?
-            }
-            NumberValue::NonFinite(value) => value.to_string(),
-        };
-        number = if matches!(&number, NumberValue::NonFinite(_)) {
-            NumberValue::NonFinite(integer_text.parse().map_err(|_| bad_operand())?)
-        } else if let Ok(value) = integer_text.parse::<i64>() {
-            NumberValue::Integer(value)
-        } else {
-            NumberValue::Decimal(Box::new(
-                Decimal::from_str(&integer_text).map_err(|_| bad_operand())?,
-            ))
-        };
+    if integer_only && let NumberValue::Decimal(value) = &mut number {
+        value.trunc(0);
+        value.trim_start();
+        // Integer conversion discards an explicit plus and the sign of zero.
+        value.apply_sign_display(SignDisplay::Negative);
     }
     let format = resolve_number_format_options(inherited_format, options, integer_only)?;
     let has_explicit_select = inherited_select || options.get(BuiltinOptionKey::Select).is_some();
@@ -199,15 +183,15 @@ pub(super) fn resolve_percent(
             NumberFormatOptions::DEFAULT,
         ),
     };
-    let text = match &number {
-        NumberValue::Integer(value) => value.to_string(),
-        NumberValue::Decimal(value) => value.to_string(),
-        NumberValue::NonFinite(value) => value.to_string(),
-    };
     let scaled = match &number {
         NumberValue::NonFinite(value) => NumberValue::NonFinite(*value),
-        NumberValue::Integer(_) | NumberValue::Decimal(_) => {
-            parse_number_text(&multiply_decimal_by_100(&text)?)?
+        NumberValue::Integer(value) if value.checked_mul(100).is_some() => {
+            NumberValue::Integer(value * 100)
+        }
+        _ => {
+            let mut decimal = decimal_value(&number)?;
+            scale_percent(&mut decimal)?;
+            NumberValue::Decimal(Box::new(decimal))
         }
     };
 
@@ -357,11 +341,11 @@ fn resolve_number_format_options(
     validate_digit_range(minimum_significant_digits, maximum_significant_digits)?;
     let sign_display = match options.get(BuiltinOptionKey::SignDisplay).as_deref() {
         None => inherited.sign_display,
-        Some("auto") => NumberSignDisplay::Auto,
-        Some("always") => NumberSignDisplay::Always,
-        Some("exceptZero") => NumberSignDisplay::ExceptZero,
-        Some("negative") => NumberSignDisplay::Negative,
-        Some("never") => NumberSignDisplay::Never,
+        Some("auto") => SignDisplay::Auto,
+        Some("always") => SignDisplay::Always,
+        Some("exceptZero") => SignDisplay::ExceptZero,
+        Some("negative") => SignDisplay::Negative,
+        Some("never") => SignDisplay::Never,
         Some(_) => return Err(bad_option()),
     };
     let notation = match options.get(BuiltinOptionKey::Notation).as_deref() {
@@ -518,22 +502,23 @@ fn prepare_number<'a>(
         NumberInput::ScaledPercent(number) => (number, NumberStyle::Percent),
     };
     let format = number.format;
-    let sign = match format.sign_display {
-        NumberSignDisplay::Auto => SignDisplay::Auto,
-        NumberSignDisplay::Always => SignDisplay::Always,
-        NumberSignDisplay::ExceptZero => SignDisplay::ExceptZero,
-        NumberSignDisplay::Negative => SignDisplay::Negative,
-        NumberSignDisplay::Never => SignDisplay::Never,
-    };
-    let ascii = |text| {
-        let mut rendered = format_signed_string(sign, text);
+    let ascii = |mut text: String| {
         if style == NumberStyle::Percent {
-            rendered.push('%');
+            text.push('%');
         }
-        PreparedNumber::Text(rendered, NumberLayout::Ascii)
+        PreparedNumber::Text(text, NumberLayout::Ascii)
     };
     if let NumberValue::NonFinite(value) = number.value {
-        return Ok(ascii(value.to_string()));
+        let text = match format.sign_display {
+            SignDisplay::Never => value.abs().to_string(),
+            SignDisplay::Always | SignDisplay::ExceptZero
+                if !value.is_sign_negative() || value.is_nan() =>
+            {
+                format!("+{value}")
+            }
+            _ => value.to_string(),
+        };
+        return Ok(ascii(text));
     }
 
     // Grouping and numbering system affect ICU presentation only.
@@ -552,39 +537,31 @@ fn prepare_number<'a>(
             cached_decimal_formatter(locale, cache, format.grouping, format.numbering_system)?;
         return Ok(PreparedNumber::Decimal(decimal, formatter));
     }
-    let mut text = number.text();
+    let mut decimal = decimal_value(&number.value)?;
     if style == NumberStyle::Percent && matches!(input, NumberInput::Operand(_)) {
-        text = multiply_decimal_by_100(&text)?;
+        scale_percent(&mut decimal)?;
     }
-    let significant =
-        format.minimum_significant_digits.is_some() || format.maximum_significant_digits.is_some();
-    if significant {
-        let mut decimal = Decimal::from_str(&text)
-            .map_err(|_| implementation_failure(ImplementationFailure::Host))?;
+    if format.notation == NumberNotation::Standard {
+        apply_precision(&mut decimal, format)?;
+    } else {
+        // Exponent notation controls the scale of the mantissa separately.
         apply_significant_digits(&mut decimal, format);
-        text = decimal.to_string();
     }
-    if matches!(
-        format.notation,
-        NumberNotation::Scientific | NumberNotation::Engineering
-    ) {
+    if format.sign_display != SignDisplay::Auto {
+        decimal.apply_sign_display(format.sign_display);
+    }
+    if format.notation != NumberNotation::Standard {
         return Ok(ascii(format_scientific_text(
-            &text,
+            &decimal.to_string(),
             format.minimum_significant_digits.is_some(),
             format.notation == NumberNotation::Engineering,
         )));
     }
-    if !significant {
-        text = format_int_or_decimal_with_min_fraction_digits(
-            text,
-            format.minimum_fraction_digits.map_or(0, usize::from),
-        );
-        text = apply_maximum_fraction_digits(text, format.maximum_fraction_digits.map(usize::from));
+    if let Some(minimum) = format.minimum_integer_digits
+        && *decimal.magnitude_range().end() < i16::from(minimum)
+    {
+        decimal.pad_start(i16::from(minimum));
     }
-    let text = format_signed_string(sign, text);
-    let text = apply_minimum_integer_digits(text, format.minimum_integer_digits.map(usize::from));
-    let mut decimal = Decimal::from_str(&text)
-        .map_err(|_| implementation_failure(ImplementationFailure::Host))?;
     if style == NumberStyle::Percent {
         let display = if decimal.sign() == Sign::Positive {
             // The localized percent pattern supplies the plus sign.
@@ -822,78 +799,58 @@ fn format_scientific_text(value: &str, preserve_trailing_zeros: bool, engineerin
     format!("{sign}{mantissa}E{exponent}")
 }
 
-fn format_int_or_decimal_with_min_fraction_digits(mut text: String, minimum: usize) -> String {
-    let current = text
-        .split_once('.')
-        .map_or(0, |(_, fraction)| fraction.len());
-    if current >= minimum {
-        return text;
+fn decimal_value(value: &NumberValue) -> Result<Decimal, FormatError> {
+    match value {
+        NumberValue::Integer(value) => Ok(Decimal::from(*value)),
+        NumberValue::Decimal(value) => Ok(value.as_ref().clone()),
+        NumberValue::NonFinite(_) => Err(bad_operand()),
     }
-    if current == 0 {
-        text.push('.');
-    }
-    for _ in current..minimum {
-        text.push('0');
-    }
-    text
 }
 
-/// Compute the category for a resolved number using the precision that was
-/// validated and retained on the value. This is intentionally separate from
-/// `plural_category`: stored values must be selectable without reapplying
-/// their function or resolving options a second time.
+// Selection and rendering must agree on the visible digits, including
+// trailing zeros. Neither operation changes the stored operand.
+fn apply_precision(decimal: &mut Decimal, format: NumberFormatOptions) -> Result<(), FormatError> {
+    if format.minimum_significant_digits.is_some() || format.maximum_significant_digits.is_some() {
+        apply_significant_digits(decimal, format);
+    } else {
+        let minimum = format.minimum_fraction_digits;
+        let maximum = format.maximum_fraction_digits;
+        validate_digit_range(minimum, maximum)?;
+        if let Some(minimum) = minimum
+            && *decimal.magnitude_range().start() > -i16::from(minimum)
+        {
+            decimal.pad_end(-i16::from(minimum));
+        }
+        if let Some(maximum) = maximum
+            && *decimal.magnitude_range().start() < -i16::from(maximum)
+        {
+            decimal.round_with_mode(
+                -i16::from(maximum),
+                SignedRoundingMode::Unsigned(UnsignedRoundingMode::HalfExpand),
+            );
+        }
+    }
+    Ok(())
+}
+
 fn resolved_plural_category(
     number: &ResolvedNumber,
     rules: &PluralRules,
 ) -> Result<PluralCategory, FormatError> {
-    let minimum_significant_digits = number.format.minimum_significant_digits;
-    let maximum_significant_digits = number.format.maximum_significant_digits;
-    if minimum_significant_digits.is_some() || maximum_significant_digits.is_some() {
-        let mut decimal = match &number.value {
-            NumberValue::Integer(value) => Decimal::from(*value),
-            NumberValue::Decimal(value) => value.as_ref().clone(),
-            NumberValue::NonFinite(_) => return Err(bad_operand()),
-        };
-        apply_significant_digits(&mut decimal, number.format);
-        return Ok(rules.category_for(&decimal));
-    }
-    let minimum_fraction_digits = number.format.minimum_fraction_digits;
-    let maximum_fraction_digits = number.format.maximum_fraction_digits;
-    validate_digit_range(minimum_fraction_digits, maximum_fraction_digits)?;
-    if minimum_fraction_digits.is_none() && maximum_fraction_digits.is_none() {
+    let format = number.format;
+    if format.minimum_significant_digits.is_none()
+        && format.maximum_significant_digits.is_none()
+        && format.minimum_fraction_digits.is_none()
+        && format.maximum_fraction_digits.is_none()
+    {
         return match &number.value {
             NumberValue::Integer(value) => Ok(rules.category_for(*value)),
             NumberValue::Decimal(value) => Ok(rules.category_for(value.as_ref())),
             NumberValue::NonFinite(_) => Err(bad_operand()),
         };
     }
-    let mut decimal = match &number.value {
-        NumberValue::Integer(value) => Decimal::from(*value),
-        NumberValue::Decimal(value) => value.as_ref().clone(),
-        NumberValue::NonFinite(_) => return Err(bad_operand()),
-    };
-
-    if let Some(minimum) = minimum_fraction_digits {
-        let minimum = -i16::from(minimum);
-        if *decimal.magnitude_range().start() > minimum {
-            decimal.pad_end(minimum);
-        }
-    }
-    if let Some(maximum) = maximum_fraction_digits {
-        let maximum = i16::from(maximum);
-        let current_fraction_digits = decimal
-            .magnitude_range()
-            .start()
-            .checked_neg()
-            .unwrap_or(i16::MAX)
-            .max(0);
-        if current_fraction_digits > maximum {
-            decimal.round_with_mode(
-                -maximum,
-                SignedRoundingMode::Unsigned(UnsignedRoundingMode::HalfExpand),
-            );
-        }
-    }
+    let mut decimal = decimal_value(&number.value)?;
+    apply_precision(&mut decimal, format)?;
     Ok(rules.category_for(&decimal))
 }
 
@@ -962,187 +919,21 @@ fn validate_digit_range<T: Ord>(min: Option<T>, max: Option<T>) -> Result<(), Fo
     Ok(())
 }
 
-fn apply_maximum_fraction_digits(value: String, max: Option<usize>) -> String {
-    let Some(max) = max else {
-        return value;
-    };
-    let Some(dot_pos) = value.find('.') else {
-        return value;
-    };
-    let frac_start = dot_pos + 1;
-    let frac_len = value[frac_start..]
-        .chars()
-        .take_while(|ch| ch.is_ascii_digit())
-        .count();
-    if frac_len <= max {
-        return value;
+fn scale_percent(decimal: &mut Decimal) -> Result<(), FormatError> {
+    // fixed_decimal clears the value on magnitude overflow.
+    decimal.trim_start();
+    if *decimal.magnitude_range().end() > i16::MAX - 2 {
+        return Err(unsupported_operation(
+            UnsupportedOperation::NumericMagnitude,
+        ));
     }
-    let numeric_end = frac_start + frac_len;
-    let suffix = &value[numeric_end..];
-    let numeric = &value[..numeric_end];
-    let rounded = round_decimal_numeric_text(numeric, max).unwrap_or_else(|| numeric.to_string());
-    format!("{rounded}{suffix}")
-}
-
-fn round_decimal_numeric_text(value: &str, max_fraction_digits: usize) -> Option<String> {
-    let (sign, rest) = if let Some(stripped) = value.strip_prefix('-') {
-        ("-", stripped)
-    } else if let Some(stripped) = value.strip_prefix('+') {
-        ("+", stripped)
-    } else {
-        ("", value)
-    };
-    let (integer, fraction) = rest.split_once('.')?;
-    if !integer.chars().all(|ch| ch.is_ascii_digit())
-        || !fraction.chars().all(|ch| ch.is_ascii_digit())
-    {
-        return None;
+    decimal.multiply_pow10(2);
+    decimal.trim_start();
+    decimal.trim_end();
+    if decimal.is_zero() {
+        decimal.set_sign(Sign::None);
     }
-    if fraction.len() <= max_fraction_digits {
-        return Some(value.to_string());
-    }
-
-    let mut integer_digits = integer.as_bytes().to_vec();
-    let mut kept_fraction = fraction.as_bytes()[..max_fraction_digits].to_vec();
-    let round_up = fraction.as_bytes()[max_fraction_digits] >= b'5';
-    if round_up && (max_fraction_digits == 0 || !carry_fraction_digits(&mut kept_fraction)) {
-        carry_integer_digits(&mut integer_digits);
-    }
-
-    let mut out = String::with_capacity(value.len() + 1);
-    out.push_str(sign);
-    for digit in integer_digits {
-        out.push(char::from(digit));
-    }
-    if max_fraction_digits > 0 {
-        out.push('.');
-        for digit in kept_fraction {
-            out.push(char::from(digit));
-        }
-    }
-    Some(out)
-}
-
-fn carry_fraction_digits(digits: &mut [u8]) -> bool {
-    for digit in digits.iter_mut().rev() {
-        if *digit == b'9' {
-            *digit = b'0';
-            continue;
-        }
-        *digit += 1;
-        return true;
-    }
-    false
-}
-
-fn carry_integer_digits(digits: &mut Vec<u8>) {
-    for digit in digits.iter_mut().rev() {
-        if *digit == b'9' {
-            *digit = b'0';
-            continue;
-        }
-        *digit += 1;
-        return;
-    }
-    digits.insert(0, b'1');
-}
-
-#[cfg(test)]
-fn format_scientific(value: f64) -> String {
-    if !value.is_finite() {
-        return value.to_string();
-    }
-    if value == 0.0 {
-        return "0E0".to_string();
-    }
-    // Use scientific formatting to avoid lossy float->int casts when deriving exponent.
-    let scientific = format!("{value:e}");
-    let (mantissa_raw, exponent_raw) = scientific
-        .split_once('e')
-        .expect("scientific formatting must contain exponent separator");
-    let exp = exponent_raw
-        .parse::<i32>()
-        .expect("scientific exponent must parse as i32");
-    let raw = mantissa_raw.to_string();
-    let trimmed = if raw.contains('.') {
-        raw.trim_end_matches('0').trim_end_matches('.')
-    } else {
-        &raw
-    };
-    format!("{trimmed}E{exp}")
-}
-
-fn apply_minimum_integer_digits(value: String, min: Option<usize>) -> String {
-    let Some(min) = min else {
-        return value;
-    };
-    let (sign, rest) = if let Some(stripped) = value.strip_prefix('-') {
-        ("-", stripped)
-    } else if let Some(stripped) = value.strip_prefix('+') {
-        ("+", stripped)
-    } else {
-        ("", value.as_str())
-    };
-    let (integer, suffix) = rest.split_once('.').map_or((rest, ""), |(i, f)| (i, f));
-    let int_len = integer.len();
-    if int_len >= min {
-        return value;
-    }
-    let padding = min - int_len;
-    let mut out = String::with_capacity(value.len() + padding);
-    out.push_str(sign);
-    for _ in 0..padding {
-        out.push('0');
-    }
-    out.push_str(integer);
-    if !suffix.is_empty() {
-        out.push('.');
-        out.push_str(suffix);
-    }
-    out
-}
-
-fn multiply_decimal_by_100(value: &str) -> Result<String, FormatError> {
-    let (negative, value) = if let Some(value) = value.strip_prefix('-') {
-        (true, value)
-    } else {
-        (false, value.strip_prefix('+').unwrap_or(value))
-    };
-    let (integer, fraction) = value.split_once('.').unwrap_or((value, ""));
-    if integer.is_empty()
-        || !integer.chars().all(|ch| ch.is_ascii_digit())
-        || !fraction.chars().all(|ch| ch.is_ascii_digit())
-    {
-        return Err(bad_operand());
-    }
-    let digits = format!("{integer}{fraction}");
-    let decimal_pos = integer.len().checked_add(2).ok_or_else(bad_operand)?;
-    let mut out = if decimal_pos >= digits.len() {
-        format!("{digits}{}", "0".repeat(decimal_pos - digits.len()))
-    } else {
-        let split = decimal_pos;
-        format!("{}.{}", &digits[..split], &digits[split..])
-    };
-    while out.contains('.') && out.ends_with('0') {
-        out.pop();
-    }
-    if out.ends_with('.') {
-        out.pop();
-    }
-    let integer_end = out.find('.').unwrap_or(out.len());
-    let leading = out[..integer_end]
-        .bytes()
-        .take_while(|digit| *digit == b'0')
-        .count();
-    if leading >= integer_end {
-        out.replace_range(..integer_end, "0");
-    } else if leading > 0 {
-        out.replace_range(..leading, "");
-    }
-    if negative && out != "0" {
-        out.insert(0, '-');
-    }
-    Ok(out)
+    Ok(())
 }
 
 pub(super) fn resolve_offset(
@@ -1286,22 +1077,6 @@ fn decimal_scaled_integer(value: &Decimal) -> Result<(i128, u32), FormatError> {
     Ok((signed, scale))
 }
 
-fn truncate_decimal_text(value: &str) -> Option<String> {
-    if value.contains('e') || value.contains('E') {
-        return None;
-    }
-    let (sign, rest) = if let Some(stripped) = value.strip_prefix('-') {
-        ("-", stripped)
-    } else {
-        ("", value)
-    };
-    let integer = rest.split('.').next()?;
-    if integer.is_empty() || !integer.chars().all(|ch| ch.is_ascii_digit()) {
-        return None;
-    }
-    Some(format!("{sign}{integer}"))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1340,60 +1115,85 @@ mod tests {
     }
 
     #[test]
+    fn sign_display_uses_the_rounded_value() {
+        let mut cache = IcuFormatterCache::default();
+        let locale = "en".parse().unwrap();
+        for (sign_display, expected) in [
+            (SignDisplay::Auto, ["-1", "-0", "0", "1"]),
+            (SignDisplay::Always, ["-1", "-0", "+0", "+1"]),
+            (SignDisplay::Never, ["1", "0", "0", "1"]),
+            (SignDisplay::Negative, ["-1", "0", "0", "1"]),
+            (SignDisplay::ExceptZero, ["-1", "0", "0", "+1"]),
+        ] {
+            for (value, expected) in ["-0.5", "-0.4", "0.4", "0.5"].into_iter().zip(expected) {
+                let number = ResolvedNumber::new(
+                    parse_number_text(value).unwrap(),
+                    NumberFormatOptions {
+                        sign_display,
+                        maximum_fraction_digits: Some(0),
+                        ..NumberFormatOptions::DEFAULT
+                    },
+                    NumberSelection::None,
+                    false,
+                );
+                assert_eq!(
+                    render_resolved_number(&locale, &mut cache, &number).unwrap(),
+                    expected
+                );
+            }
+        }
+    }
+
+    #[test]
     fn scientific_notation_handles_non_finite_values_without_panicking() {
-        assert_eq!(format_scientific(f64::NAN), "NaN");
-        assert_eq!(format_scientific(f64::INFINITY), "inf");
-        assert_eq!(format_scientific(f64::NEG_INFINITY), "-inf");
+        let mut cache = IcuFormatterCache::default();
+        for (value, expected) in [
+            (f64::NAN, "NaN"),
+            (f64::INFINITY, "inf"),
+            (f64::NEG_INFINITY, "-inf"),
+        ] {
+            let number = ResolvedNumber::new(
+                NumberValue::NonFinite(value),
+                NumberFormatOptions {
+                    notation: NumberNotation::Scientific,
+                    ..NumberFormatOptions::DEFAULT
+                },
+                NumberSelection::None,
+                false,
+            );
+            assert_eq!(
+                render_resolved_number(&"en".parse().unwrap(), &mut cache, &number).unwrap(),
+                expected
+            );
+        }
     }
 
     #[test]
-    fn maximum_fraction_digits_rounding_does_not_corrupt_large_integer_parts() {
-        assert_eq!(
-            apply_maximum_fraction_digits("9007199254740993.256".to_string(), Some(2)),
-            "9007199254740993.26"
-        );
-    }
-
-    fn resolved_plural_category_via_text(
-        number: &ResolvedNumber,
-        rules: &PluralRules,
-    ) -> Result<PluralCategory, FormatError> {
-        let minimum = number.format.minimum_fraction_digits;
-        let maximum = number.format.maximum_fraction_digits;
-        validate_digit_range(minimum, maximum)?;
-        let text = minimum.map_or_else(
-            || number.text(),
-            |minimum| {
-                format_int_or_decimal_with_min_fraction_digits(number.text(), usize::from(minimum))
-            },
-        );
-        let text = apply_maximum_fraction_digits(text, maximum.map(usize::from));
-        let decimal = Decimal::from_str(&text).map_err(|_| bad_operand())?;
-        Ok(rules.category_for(&decimal))
-    }
-
-    #[test]
-    fn resolved_plural_category_decimal_path_matches_text_reference() {
+    fn rendering_and_plural_selection_share_precision() {
         let cases = [
-            ("1.25", None, Some(1)),
-            ("-1.25", None, Some(1)),
-            ("9.995", None, Some(2)),
-            ("-9.995", None, Some(2)),
-            ("1.5", None, Some(0)),
-            ("-1.5", None, Some(0)),
-            ("1.2", Some(2), Some(2)),
-            ("-0", Some(2), Some(2)),
-            ("1.2300", Some(2), Some(4)),
-            ("1.2300", Some(2), Some(3)),
+            ("9007199254740993.256", None, Some(2), "9007199254740993.26"),
+            ("1.25", None, Some(1), "1.3"),
+            ("-1.25", None, Some(1), "-1.3"),
+            ("9.995", None, Some(2), "10.00"),
+            ("-9.995", None, Some(2), "-10.00"),
+            ("1.5", None, Some(0), "2"),
+            ("-1.5", None, Some(0), "-2"),
+            ("1.2", Some(2), Some(2), "1.20"),
+            ("-0", Some(2), Some(2), "-0.00"),
+            ("1.2300", Some(2), Some(4), "1.2300"),
+            ("1.2300", Some(2), Some(3), "1.230"),
         ];
 
+        let mut cache = IcuFormatterCache::default();
+        let english = "en".parse().unwrap();
         for locale_name in ["en", "ru"] {
             let locale = locale_name.parse().expect("locale");
             let host = BuiltinHost::new(&locale).expect("host");
-            for (text, minimum, maximum) in cases {
+            for (text, minimum, maximum, expected) in cases {
                 let number = ResolvedNumber::new(
                     NumberValue::Decimal(Box::new(Decimal::from_str(text).expect("decimal"))),
                     NumberFormatOptions {
+                        grouping: NumberGrouping::Never,
                         minimum_fraction_digits: minimum,
                         maximum_fraction_digits: maximum,
                         ..NumberFormatOptions::DEFAULT
@@ -1402,8 +1202,14 @@ mod tests {
                     true,
                 );
                 assert_eq!(
+                    render_resolved_number(&english, &mut cache, &number).unwrap(),
+                    expected
+                );
+                assert_eq!(
                     resolved_plural_category(&number, &host.cardinal_rules),
-                    resolved_plural_category_via_text(&number, &host.cardinal_rules),
+                    Ok(host
+                        .cardinal_rules
+                        .category_for(&Decimal::from_str(expected).unwrap())),
                     "locale={locale_name} value={text} min={minimum:?} max={maximum:?}"
                 );
             }
@@ -1419,7 +1225,7 @@ mod tests {
             );
             assert_eq!(
                 resolved_plural_category(&integer, &host.cardinal_rules),
-                resolved_plural_category_via_text(&integer, &host.cardinal_rules),
+                Ok(host.cardinal_rules.category_for(1)),
                 "locale={locale_name} integer"
             );
         }
@@ -1452,16 +1258,29 @@ mod tests {
     }
 
     #[test]
+    fn percent_scaling_rejects_magnitude_overflow() {
+        let mut value = Decimal::from(1);
+        value.multiply_pow10(i16::MAX - 1);
+        assert_eq!(
+            scale_percent(&mut value),
+            Err(unsupported_operation(
+                UnsupportedOperation::NumericMagnitude
+            ))
+        );
+        assert!(!value.is_zero());
+    }
+
+    #[test]
     fn percent_resolved_decimal_shifts_without_f64_rounding() {
-        assert_eq!(multiply_decimal_by_100("0.5").expect("percent"), "50");
-        assert_eq!(multiply_decimal_by_100("0.123").expect("percent"), "12.3");
-        assert_eq!(
-            multiply_decimal_by_100("-1.234").expect("percent"),
-            "-123.4"
-        );
-        assert_eq!(
-            multiply_decimal_by_100("9007199254740993").expect("percent"),
-            "900719925474099300"
-        );
+        for (input, expected) in [
+            ("0.5", "50"),
+            ("0.123", "12.3"),
+            ("-1.234", "-123.4"),
+            ("9007199254740993", "900719925474099300"),
+        ] {
+            let mut value = Decimal::from_str(input).unwrap();
+            scale_percent(&mut value).unwrap();
+            assert_eq!(value.to_string(), expected);
+        }
     }
 }
