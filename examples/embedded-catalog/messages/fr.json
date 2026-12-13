@@ -1,4 +1,5 @@
 {
   "welcome": "Bonjour {$name} !",
-  "help": "Aide"
+  "help": "Aide",
+  "cart.items": "Articles : {$count :number}"
 }

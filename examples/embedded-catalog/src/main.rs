@@ -3,9 +3,12 @@
 
 //! Decode the embedded catalogs once and borrow them for each request.
 
+mod accessors;
+
 use std::{collections::HashMap, error::Error};
 
-use message_format::{Catalog, Locale, MessageArgs, MessageFormatter, runtime::FormatError};
+use accessors::Messages;
+use message_format::{Catalog, Locale, MessageFormatter, runtime::FormatError};
 
 struct Translations {
     french: Catalog,
@@ -23,40 +26,37 @@ impl Translations {
         })
     }
 
-    fn formatter(&self, locale: &Locale) -> Result<MessageFormatter<'_>, FormatError> {
-        MessageFormatter::from_lookup(locale, |tag| self.regional.get(tag), Some(&self.french))
+    fn messages(&self, locale: &Locale) -> Result<Messages<'_>, FormatError> {
+        let formatter = MessageFormatter::from_lookup(
+            locale,
+            |tag| self.regional.get(tag),
+            Some(&self.french),
+        )?;
+        Messages::new(formatter)
     }
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
     let catalogs = Translations::load()?;
-    let mut formatter = catalogs.formatter(&"fr-CA".parse()?)?;
-    let mut args = MessageArgs::new();
-    args.insert("name", "Ada");
-    println!("{}", formatter.format_by_id_strict("welcome", &args)?);
-    println!(
-        "{}",
-        formatter.format_by_id_strict("help", &MessageArgs::new())?
-    );
+    let mut messages = catalogs.messages(&"fr-CA".parse()?)?;
+    println!("{}", messages.welcome("Ada")?);
+    println!("{}", messages.help()?);
+    println!("{}", messages.items(42)?);
     Ok(())
 }
 
 #[test]
 fn regional_catalog_overrides_only_its_own_messages() -> Result<(), Box<dyn Error>> {
     let catalogs = Translations::load()?;
-    let mut args = MessageArgs::new();
-    args.insert("name", "Ada");
     for (locale, welcome) in [
         ("fr", "Bonjour Ada !"),
         ("fr-CA", "Allô Ada !"),
         ("de", "Bonjour Ada !"),
     ] {
-        let mut formatter = catalogs.formatter(&locale.parse()?)?;
-        assert_eq!(formatter.format_by_id_strict("welcome", &args)?, welcome);
-        assert_eq!(
-            formatter.format_by_id_strict("help", &MessageArgs::new())?,
-            "Aide"
-        );
+        let mut messages = catalogs.messages(&locale.parse()?)?;
+        assert_eq!(messages.welcome("Ada")?, welcome);
+        assert_eq!(messages.help()?, "Aide");
+        assert_eq!(messages.items(42)?, "Articles : 42");
     }
     Ok(())
 }

@@ -24,7 +24,9 @@
 //! The application needs only the runtime, available with the default features.
 //!
 //! The [embedded catalog example](https://github.com/forest-rs/message-format/tree/main/examples/embedded-catalog)
-//! includes the Cargo manifest, build script, JSON translations and a fallback test.
+//! checks the application's declared argument names against the source catalog
+//! at build time. It generates typed methods such as `messages.welcome("Ada")`
+//! using [`MessageFormatter::prepare`] and a Rust macro in the application.
 //!
 //! # Compile a message at runtime
 //!
