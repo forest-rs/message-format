@@ -77,8 +77,10 @@
 //!
 //! # Rich Output
 //!
-//! Use [`MessageFormatter::format_by_id`] for a fresh string. For repeated
-//! calls, resolve the message once with [`MessageFormatter::resolve`].
+//! Use [`MessageFormatter::format_by_id`] for best-effort text or
+//! [`MessageFormatter::format_by_id_strict`] when a formatting diagnostic
+//! should trigger your own fallback. For repeated calls, resolve the message
+//! once with [`MessageFormatter::resolve`].
 //! [`MessageFormatter::format_to`] accepts a reusable string or a custom
 //! [`runtime::FormatSink`] for markup. Supply a [`runtime::DiagnosticsSink`]
 //! to distinguish clean output from successful fallback rendering.

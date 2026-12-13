@@ -7,6 +7,15 @@ use icu_locale_core::Locale;
 
 use crate::{Catalog, MessageArgs, runtime};
 
+#[derive(Default)]
+struct FirstDiagnostic(Option<runtime::FormatError>);
+
+impl runtime::DiagnosticsSink for FirstDiagnostic {
+    fn record(&mut self, error: runtime::FormatError) {
+        self.0.get_or_insert(error);
+    }
+}
+
 /// Reusable formatter that resolves messages across one or more catalogs.
 ///
 /// When multiple catalogs are provided, messages are resolved by searching
@@ -125,8 +134,8 @@ impl<'a> MessageFormatter<'a> {
     ///
     /// Arguments are resolved against the catalog that owns the matched
     /// message. Recoverable diagnostics from fallback rendering are ignored
-    /// in this convenience API. Markup is flattened away; use
-    /// [`Self::format_to`] for structured output.
+    /// here. Use [`Self::format_strict`] to reject them or [`Self::format_to`]
+    /// to preserve markup.
     pub fn format(
         &mut self,
         message: runtime::MultiMessageHandle,
@@ -137,6 +146,24 @@ impl<'a> MessageFormatter<'a> {
         let mut out = String::new();
         self.format_to(message, args, &mut out, None)?;
         Ok(out)
+    }
+
+    /// Render a resolved message only if formatting produces no diagnostics.
+    ///
+    /// Uses the same message lookup and markup flattening as [`Self::format`].
+    /// Extra arguments are ignored. A fatal error takes precedence over any
+    /// earlier recoverable diagnostics. Otherwise, the first diagnostic is
+    /// returned as an error and the partial output is discarded.
+    /// Use [`Self::format_to`] to collect every diagnostic and the output.
+    pub fn format_strict(
+        &mut self,
+        message: runtime::MultiMessageHandle,
+        args: &MessageArgs,
+    ) -> Result<String, runtime::FormatError> {
+        let mut out = String::new();
+        let mut first = FirstDiagnostic::default();
+        self.format_to(message, args, &mut out, Some(&mut first))?;
+        first.0.map_or(Ok(out), Err)
     }
 
     /// Append a resolved message to a [`String`] or stream it to a
@@ -197,8 +224,8 @@ impl<'a> MessageFormatter<'a> {
     /// Format one message by id.
     ///
     /// Recoverable diagnostics from fallback rendering are ignored in this
-    /// convenience API. Markup is flattened away; use
-    /// [`Self::format_to`] for structured output.
+    /// convenience API. Use [`Self::format_by_id_strict`] to reject them or
+    /// [`Self::format_to`] to preserve markup.
     pub fn format_by_id(
         &mut self,
         message_id: &str,
@@ -208,5 +235,81 @@ impl<'a> MessageFormatter<'a> {
         profiling::function_scope!();
         let message = self.resolve(message_id)?;
         self.format(message, args)
+    }
+
+    /// Render by ID, returning the first formatting diagnostic as an error.
+    ///
+    /// Locale fallback still applies. Use this when your application has its
+    /// own fallback text for incomplete output. See [`Self::format_strict`]
+    /// for error precedence and [`Self::format_by_id`] for best-effort text.
+    ///
+    /// ```
+    /// # #[cfg(feature = "compile")]
+    /// # {
+    /// use message_format::{Catalog, MessageArgs, runtime::FormatError};
+    ///
+    /// let catalog = Catalog::compile_str("Hello {$name}!").unwrap();
+    /// let mut fmt = catalog.formatter_for_locale(&"en".parse().unwrap()).unwrap();
+    /// let args = MessageArgs::new();
+    /// assert_eq!(fmt.format_by_id("main", &args).unwrap(), "Hello {$name}!");
+    /// assert_eq!(fmt.format_by_id_strict("main", &args),
+    ///            Err(FormatError::MissingArg("name".into())));
+    /// # }
+    /// ```
+    pub fn format_by_id_strict(
+        &mut self,
+        message_id: &str,
+        args: &MessageArgs,
+    ) -> Result<String, runtime::FormatError> {
+        let message = self.resolve(message_id)?;
+        self.format_strict(message, args)
+    }
+}
+
+#[cfg(all(test, feature = "compile"))]
+mod tests {
+    use super::*;
+    use runtime::{FormatError, Trap};
+
+    #[test]
+    fn strict_formatting_reports_the_first_diagnostic_and_allows_retry() {
+        let catalog = Catalog::compile_str("{$first} {$last}").unwrap();
+        let mut fmt = catalog
+            .formatter_for_locale(&"en".parse().unwrap())
+            .unwrap();
+        let message = fmt.resolve("main").unwrap();
+        let mut args = MessageArgs::new();
+        assert_eq!(
+            fmt.format_strict(message, &args),
+            Err(FormatError::MissingArg("first".into()))
+        );
+        assert_eq!(fmt.format(message, &args).unwrap(), "{$first} {$last}");
+        args.push("first", "Ada");
+        args.push("last", "Lovelace");
+        args.push("unused", true);
+        assert_eq!(fmt.format_strict(message, &args).unwrap(), "Ada Lovelace");
+        assert_eq!(
+            fmt.format_by_id_strict("unknown", &args),
+            Err(FormatError::UnknownMessageId("unknown".into()))
+        );
+    }
+
+    #[test]
+    fn fatal_error_takes_precedence_over_a_recoverable_diagnostic() {
+        let catalog = Catalog::compile_str("{$missing} remainder").unwrap();
+        let mut fmt = catalog
+            .formatter_for_locale(&"en".parse().unwrap())
+            .unwrap();
+        let message = fmt.resolve("main").unwrap();
+        let args = MessageArgs::new();
+        fmt.set_fuel(Some(1));
+        let mut errors = alloc::vec::Vec::new();
+        let fatal = fmt.format_to(message, &args, &mut String::new(), Some(&mut errors));
+        assert_eq!(errors, [FormatError::MissingArg("missing".into())]);
+        assert_eq!(fatal, Err(FormatError::Trap(Trap::FuelExhausted)));
+        assert_eq!(
+            fmt.format_strict(message, &args),
+            Err(FormatError::Trap(Trap::FuelExhausted))
+        );
     }
 }
