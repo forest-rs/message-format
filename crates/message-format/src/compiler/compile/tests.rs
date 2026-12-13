@@ -3370,6 +3370,28 @@ fn optionless_string_reannotation_reports_cascading_bad_operand() {
 }
 
 #[test]
+fn option_references_obey_declaration_scope_with_whitespace_and_bidi_controls() {
+    for separator in ["=", " = ", "=\t", "=\u{2066}"] {
+        for operand in ["1", "$n"] {
+            let source = format!(
+                ".local $x = {{{operand} :number minimumFractionDigits{separator}$x}} {{{{x}}}}"
+            );
+            assert!(
+                matches!(
+                    compile_str(&source),
+                    Err(CompileError::DuplicateDeclaration {
+                        expected: Some("no self-reference in .local"),
+                        ..
+                    })
+                ),
+                "{source:?}"
+            );
+        }
+    }
+    compile_str(".local $x = {1 :f k = |$x|} {{x}}").expect("quoted text is not a reference");
+}
+
+#[test]
 fn function_options_allow_grammar_whitespace_around_equals() {
     for source in ["{:f k= v}", "{:f k = v}"] {
         let bytes = compile_str(source).expect("compiled");
