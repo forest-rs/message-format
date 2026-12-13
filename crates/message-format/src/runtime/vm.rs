@@ -237,22 +237,22 @@ impl<'a> FunctionOptions<'a> {
             .find_map(|(candidate, value)| (candidate == key).then_some(value))
     }
 
+    /// Include unresolved options when checking how a key was supplied.
+    pub(super) fn raw(self) -> impl Iterator<Item = (u32, &'a Value)> {
+        (0..self.raw_len()).filter_map(move |index| self.raw_at(index))
+    }
+
     /// Whether this call supplied a runtime option with `key`.
     #[must_use]
     pub fn was_dynamic(self, key: u32) -> bool {
-        (0..self.raw_len()).any(|index| {
-            self.raw_at(index)
-                .is_some_and(|(candidate, _)| candidate == key)
-        })
+        self.raw().any(|(candidate, _)| candidate == key)
     }
 
     /// Whether the runtime option with `key` resolved to a fallback.
     #[must_use]
     pub fn was_unresolved(self, key: u32) -> bool {
-        (0..self.raw_len()).any(|index| {
-            self.raw_at(index)
-                .is_some_and(|(candidate, value)| candidate == key && value.is_fallback())
-        })
+        self.raw()
+            .any(|(candidate, value)| candidate == key && value.is_fallback())
     }
 
     pub(crate) fn has_raw_options(self) -> bool {
@@ -262,13 +262,7 @@ impl<'a> FunctionOptions<'a> {
 
 impl fmt::Debug for FunctionOptions<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let mut list = f.debug_list();
-        for index in 0..self.raw_len() {
-            if let Some(option) = self.raw_at(index) {
-                list.entry(&option);
-            }
-        }
-        list.finish()
+        f.debug_list().entries(self.raw()).finish()
     }
 }
 
