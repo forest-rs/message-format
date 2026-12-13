@@ -120,42 +120,20 @@ fn lower_expression_node_to_part_with_context(
     plan: Option<&DeclarationPlan>,
     excluded: Option<&str>,
 ) -> Result<Part, CompileError> {
-    let Some(payload) = &expr.payload else {
-        return infer_non_select_payload_error(source, expr, context.ctx);
-    };
-    lower_expression_payload_node_to_part(source, payload, context, plan, excluded)
-}
-
-fn infer_non_select_payload_error(
-    source: &str,
-    expr: &crate::compiler::syntax::ast::ExpressionNode<'_>,
-    ctx: SourceContext,
-) -> Result<Part, CompileError> {
-    let (line, column) = ctx.location(source, expr.span.start);
-    if let Some(hint) = expr.diag_hint {
-        return match hint {
-            crate::compiler::syntax::ast::ExpressionDiagnosticHint::FunctionNameRequiredAfterColon => {
-                Err(CompileError::invalid_expr_detail(
-                    line,
-                    column,
-                    "function name after ':'",
-                    "end of expression",
-                ))
+    use crate::compiler::syntax::ast::ExpressionDiagnosticHint;
+    let payload = expr.payload.as_ref().map_err(|hint| {
+        let (line, column) = context.ctx.location(source, expr.span.start);
+        let (expected, found) = match hint {
+            ExpressionDiagnosticHint::FunctionNameRequiredAfterColon => {
+                ("function name after ':'", "end of expression")
             }
-            _ => Err(CompileError::invalid_expr_detail(
-                line,
-                column,
-                "typed expression payload",
-                "missing expression payload",
-            )),
+            ExpressionDiagnosticHint::NonSelectPayloadUnavailable => {
+                ("typed expression payload", "missing expression payload")
+            }
         };
-    }
-    Err(CompileError::invalid_expr_detail(
-        line,
-        column,
-        "typed expression payload",
-        "missing expression payload",
-    ))
+        CompileError::invalid_expr_detail(line, column, expected, found)
+    })?;
+    lower_expression_payload_node_to_part(source, payload, context, plan, excluded)
 }
 
 fn lower_expression_payload_node_to_part(
@@ -187,32 +165,17 @@ fn lower_expression_payload_node_to_part(
                 ctx,
             )?;
             func_spec.origin = function_spec_origin(&call.function, source, context);
-            match &call.operand {
-                crate::compiler::syntax::ast::CallOperandNode::Var(var) => {
-                    let dollar_byte = var.name_span.start.saturating_sub(1);
-                    let (line, column) = ctx.location(source, dollar_byte);
-                    let var =
-                        crate::compiler::syntax::semantic::variable_name(var.name, line, column)?;
-                    let mut call = CallExpr {
-                        operand: Operand::Var(var.to_string()),
-                        func: func_spec,
-                        fallback: None,
-                    };
-                    resolve_call(&mut call, plan, excluded);
-                    Ok(Part::Call(call))
-                }
-                crate::compiler::syntax::ast::CallOperandNode::Literal { .. } => {
-                    let mut call = CallExpr {
-                        operand: lower_operand_literal(source, &call.operand, line)?,
-                        func: func_spec,
-                        fallback: None,
-                    };
-                    if let Some(plan) = plan {
-                        resolve_call_options(&mut call, plan);
-                    }
-                    Ok(Part::Call(call))
-                }
-            }
+            let var = &call.operand;
+            let dollar_byte = var.name_span.start.saturating_sub(1);
+            let (line, column) = ctx.location(source, dollar_byte);
+            let var = crate::compiler::syntax::semantic::variable_name(var.name, line, column)?;
+            let mut call = CallExpr {
+                operand: Operand::Var(var.to_string()),
+                func: func_spec,
+                fallback: None,
+            };
+            resolve_call(&mut call, plan, excluded);
+            Ok(Part::Call(call))
         }
         crate::compiler::syntax::ast::ExpressionPayloadNode::Markup(markup) => {
             let options = lower_markup_options(source, &markup.options, ctx)?;
@@ -232,9 +195,6 @@ fn lower_expression_payload_node_to_part(
             }
         }
         crate::compiler::syntax::ast::ExpressionPayloadNode::Literal(literal) => {
-            if literal.is_markup {
-                return Ok(Part::Literal(String::new()));
-            }
             if let Some(func) = &literal.function {
                 let mut func_spec =
                     crate::compiler::syntax::semantic::parse_function_spec_node(source, func, ctx)?;
@@ -355,21 +315,6 @@ fn resolve_call_options(call: &mut CallExpr, plan: &DeclarationPlan) {
     }
     if let Operand::Call(nested) = &mut call.operand {
         resolve_call_options(nested, plan);
-    }
-}
-
-fn lower_operand_literal(
-    source: &str,
-    operand: &crate::compiler::syntax::ast::CallOperandNode<'_>,
-    line: usize,
-) -> Result<Operand, CompileError> {
-    match operand {
-        crate::compiler::syntax::ast::CallOperandNode::Var(_) => {
-            unreachable!("caller only passes literals")
-        }
-        crate::compiler::syntax::ast::CallOperandNode::Literal { value, value_span } => Ok(
-            lower_literal_expression_operand(value_span, parse_literal_text(value, line)?, source),
-        ),
     }
 }
 

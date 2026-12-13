@@ -131,20 +131,10 @@ pub(crate) enum PatternSegmentNode<'a> {
 pub(crate) struct ExpressionNode<'a> {
     pub(crate) raw_span: Range<usize>,
     pub(crate) span: Range<usize>,
-    pub(crate) kind: ExpressionKindNode,
-    pub(crate) payload: Option<ExpressionPayloadNode<'a>>,
-    pub(crate) diag_hint: Option<ExpressionDiagnosticHint>,
+    /// Retain the span on a failed parse so the caller can report it in context.
+    pub(crate) payload: Result<ExpressionPayloadNode<'a>, ExpressionDiagnosticHint>,
 }
 
-/// Parsed expression shape.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ExpressionKindNode {
-    Var,
-    Call,
-    Literal,
-}
-
-/// Parser-provided diagnostic hints for malformed expressions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ExpressionDiagnosticHint {
     NonSelectPayloadUnavailable,
@@ -167,25 +157,11 @@ pub(crate) struct VarExpressionNode<'a> {
     pub(crate) name: &'a str,
 }
 
-/// Parsed call expression payload.
+/// A variable with a function annotation. Literal expressions carry their own annotation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct CallExpressionNode<'a> {
-    pub(crate) operand: CallOperandNode<'a>,
+    pub(crate) operand: VarExpressionNode<'a>,
     pub(crate) function: FunctionSpecNode<'a>,
-}
-
-/// Parsed call operand payload.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum CallOperandNode<'a> {
-    Var(VarExpressionNode<'a>),
-    #[allow(
-        dead_code,
-        reason = "Literal operands are represented for semantic checks and future lowering paths."
-    )]
-    Literal {
-        value_span: Range<usize>,
-        value: &'a str,
-    },
 }
 
 /// Parsed literal expression payload.
@@ -194,7 +170,6 @@ pub(crate) struct LiteralExpressionNode<'a> {
     pub(crate) value_span: Range<usize>,
     pub(crate) value: &'a str,
     pub(crate) function: Option<FunctionSpecNode<'a>>,
-    pub(crate) is_markup: bool,
 }
 
 /// Parsed function name and option token spans.

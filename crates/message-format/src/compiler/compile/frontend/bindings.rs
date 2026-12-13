@@ -9,8 +9,8 @@ use super::lower_expression_node_to_part;
 use super::pattern::FunctionOriginContext;
 use crate::common::text::{normalized_name, parse_number_literal};
 use crate::compiler::syntax::ast::{
-    CallOperandNode, DeclarationPayloadNode, ExpressionNode, ExpressionPayloadNode, PatternNode,
-    PatternSegmentNode, SyntaxDocument,
+    DeclarationPayloadNode, ExpressionNode, ExpressionPayloadNode, PatternNode, PatternSegmentNode,
+    SyntaxDocument,
 };
 use crate::compiler::syntax::ident::strip_boundary_bidi_controls;
 use crate::compiler::syntax::semantic::collect_var_refs;
@@ -300,20 +300,17 @@ fn inlined_string_functions(
 fn is_optionless_call(expression: &ExpressionNode<'_>, name: &str) -> bool {
     matches!(
         &expression.payload,
-        Some(ExpressionPayloadNode::Call(call))
+        Ok(ExpressionPayloadNode::Call(call))
             if call.function.name == name && call.function.options.is_empty()
     )
 }
 
 fn is_numeric_consumer_of(expression: &ExpressionNode<'_>, producer: &str) -> bool {
-    let Some(ExpressionPayloadNode::Call(call)) = &expression.payload else {
-        return false;
-    };
-    let CallOperandNode::Var(var) = &call.operand else {
+    let Ok(ExpressionPayloadNode::Call(call)) = &expression.payload else {
         return false;
     };
     matches!(call.function.name, "number" | "integer" | "offset")
-        && canonical_reference(var.name).as_deref() == Some(producer)
+        && canonical_reference(call.operand.name).as_deref() == Some(producer)
 }
 
 fn declaration_reference_counts(
@@ -384,7 +381,7 @@ fn count_references(expression: &ExpressionNode<'_>, counts: &mut BTreeMap<Strin
     for name in collect_var_refs(expression) {
         *counts.entry(name).or_default() += 1;
     }
-    if let Some(ExpressionPayloadNode::Markup(markup)) = &expression.payload {
+    if let Ok(ExpressionPayloadNode::Markup(markup)) = &expression.payload {
         for option in &markup.options {
             if let crate::compiler::syntax::ast::OptionValue::Variable(name) = option.value
                 && let Some(name) = canonical_reference(name)
@@ -401,11 +398,7 @@ fn canonical_reference(name: &str) -> Option<String> {
 
 fn local_literal_kind(source: &str, expr: &ExpressionNode<'_>) -> Option<OperandLiteralKind> {
     let literal = match &expr.payload {
-        Some(ExpressionPayloadNode::Literal(literal))
-            if !literal.is_markup && literal.function.is_none() =>
-        {
-            literal
-        }
+        Ok(ExpressionPayloadNode::Literal(literal)) if literal.function.is_none() => literal,
         _ => return None,
     };
 
