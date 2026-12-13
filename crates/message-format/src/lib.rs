@@ -135,9 +135,6 @@ fn sync_enables_thread_safe_formatters() {
 #[cfg(test)]
 mod tests {
     #[cfg(feature = "compile")]
-    use crate::catalog::locale_candidates;
-
-    #[cfg(feature = "compile")]
     use super::runtime::{FormatError, Trap};
     #[cfg(feature = "compile")]
     use super::*;
@@ -610,7 +607,7 @@ mod tests {
         // though the catalog itself has no locale.
         let catalog = Catalog::compile_str("{ $n }").expect("compile");
 
-        let candidates = locale_candidates(&locale("fr"));
+        let candidates = runtime::locale_fallback_candidates(&locale("fr"));
         let mut formatter =
             MessageFormatter::new(core::iter::once(&catalog), &candidates).expect("formatter");
 

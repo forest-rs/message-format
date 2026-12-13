@@ -669,6 +669,10 @@ impl BuiltinHost {
 /// (rather than naive subtag truncation which would skip `pt-PT`).
 #[must_use]
 pub fn locale_fallback_candidates(locale: &Locale) -> Vec<Locale> {
+    fallback_locales(locale).collect()
+}
+
+pub(crate) fn fallback_locales(locale: &Locale) -> impl Iterator<Item = Locale> {
     use icu_locale::fallback::LocaleFallbacker;
 
     let fallbacker = LocaleFallbacker::new();
@@ -676,15 +680,17 @@ pub fn locale_fallback_candidates(locale: &Locale) -> Vec<Locale> {
         .for_config(icu_locale::fallback::LocaleFallbackConfig::default())
         .fallback_for(locale.into());
 
-    let mut out = Vec::new();
-    loop {
-        out.push(iter.get().into_locale());
-        if iter.get().is_unknown() {
-            break;
+    let mut first = true;
+    core::iter::from_fn(move || {
+        if !first {
+            if iter.get().is_unknown() {
+                return None;
+            }
+            iter.step();
         }
-        iter.step();
-    }
-    out
+        first = false;
+        Some(iter.get().into_locale())
+    })
 }
 
 impl Host for BuiltinHost {

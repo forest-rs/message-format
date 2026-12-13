@@ -1,7 +1,8 @@
 // Copyright 2026 the Message Format Authors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-use alloc::string::String;
+use alloc::{string::String, vec::Vec};
+use core::borrow::Borrow;
 
 use icu_locale_core::Locale;
 
@@ -84,36 +85,42 @@ impl<'a> MessageFormatter<'a> {
     /// ```
     pub fn from_lookup(
         locale: &Locale,
-        lookup: impl FnMut(&Locale) -> Option<&'a Catalog>,
+        mut lookup: impl FnMut(&Locale) -> Option<&'a Catalog>,
         mut fallback: Option<&'a Catalog>,
     ) -> Result<Self, runtime::FormatError> {
-        let candidates = runtime::locale_fallback_candidates(locale);
-        let mut matches = candidates.iter().filter_map(lookup);
-        let mut catalogs = core::iter::from_fn(|| {
-            let Some(catalog) = matches.next() else {
-                return fallback.take();
-            };
-            if fallback.is_some_and(|source| core::ptr::eq(source, catalog)) {
-                fallback = None;
+        // Keep only the matching references. A request can find number
+        // data before it finds a translation, or vice versa.
+        let mut catalogs = Vec::new();
+        let mut host = Err(runtime::FormatError::Trap(runtime::Trap::UnsupportedLocale));
+        for candidate in runtime::fallback_locales(locale) {
+            if host.is_err() {
+                host = runtime::BuiltinHost::new(&candidate);
             }
-            Some(catalog)
-        })
-        .peekable();
-        if catalogs.peek().is_none() {
+            if let Some(catalog) = lookup(&candidate) {
+                if fallback.is_some_and(|source| core::ptr::eq(source, catalog)) {
+                    fallback = None;
+                }
+                catalogs.push(catalog);
+            }
+        }
+        catalogs.extend(fallback);
+        if catalogs.is_empty() {
             return Err(runtime::FormatError::Trap(
                 runtime::Trap::MissingLocaleCatalog,
             ));
         }
-        Self::new(catalogs, &candidates)
+        Ok(Self {
+            inner: runtime::MultiFormatter::new(catalogs, host?.into())?,
+        })
     }
 
     pub(crate) fn new(
         catalogs: impl IntoIterator<Item = &'a Catalog>,
-        candidates: &[Locale],
+        candidates: impl IntoIterator<Item = impl Borrow<Locale>>,
     ) -> Result<Self, runtime::FormatError> {
         let mut last_err = None;
         for candidate in candidates {
-            match runtime::BuiltinHost::new(candidate) {
+            match runtime::BuiltinHost::new(candidate.borrow()) {
                 Ok(host) => {
                     return Ok(Self {
                         inner: runtime::MultiFormatter::new(catalogs, host.into())?,
@@ -317,7 +324,7 @@ mod tests {
         let message = fmt.resolve("main").unwrap();
         let args = MessageArgs::new();
         fmt.set_fuel(Some(1));
-        let mut errors = alloc::vec::Vec::new();
+        let mut errors = Vec::new();
         let fatal = fmt.format_to(message, &args, &mut String::new(), Some(&mut errors));
         assert_eq!(errors, [FormatError::MissingArg("missing".into())]);
         assert_eq!(fatal, Err(FormatError::Trap(Trap::FuelExhausted)));
