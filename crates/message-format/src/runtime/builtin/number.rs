@@ -906,8 +906,10 @@ impl BuiltinHostCatalogIndex {
             PluralCategory::Many => 4,
             PluralCategory::Other => 5,
         };
-        self.category_pool_ids[index]
-            .map_or_else(|| Value::from(CATEGORY_NAMES[index]), Value::StrRef)
+        self.category_pool_ids[index].map_or_else(
+            || Value::from(CATEGORY_NAMES[index]),
+            |id| Value::StrRef(id.get() - 1),
+        )
     }
 }
 

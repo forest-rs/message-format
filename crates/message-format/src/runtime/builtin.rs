@@ -5,7 +5,7 @@
 
 use alloc::{borrow::Cow, boxed::Box, format, string::String, string::ToString, vec::Vec};
 use core::fmt::Write as _;
-use core::{fmt, ops::Range};
+use core::{fmt, num::NonZeroU32, ops::Range};
 
 use icu_locale::{Direction, LocaleDirectionality};
 use icu_locale_core::Locale;
@@ -340,8 +340,9 @@ pub struct BuiltinHostCatalogIndex {
     by_id: Vec<Option<BuiltinEntry>>,
     // Each entry indexes its own contiguous slice of the catalog's options.
     static_options: Vec<StaticOption>,
-    /// Pool IDs in the same order as `CATEGORY_NAMES`.
-    category_pool_ids: [Option<u32>; CATEGORY_NAMES.len()],
+    // Store one-based IDs so a missing category takes no extra space.
+    // The pool count is a u32, so even the last ID fits after adding one.
+    category_pool_ids: [Option<NonZeroU32>; CATEGORY_NAMES.len()],
 }
 
 impl BuiltinHostCatalogIndex {
@@ -416,7 +417,7 @@ impl BuiltinHostCatalogIndex {
             by_id,
             static_options,
             category_pool_ids: if has_numeric_selector {
-                CATEGORY_NAMES.map(|name| catalog.string_id(name))
+                CATEGORY_NAMES.map(|name| NonZeroU32::new(catalog.string_id(name)? + 1))
             } else {
                 [None; CATEGORY_NAMES.len()]
             },
@@ -539,6 +540,7 @@ impl BuiltinHost {
         Ok(host)
     }
 
+    #[inline]
     fn plural_rules(&mut self, kind: PluralRuleType) -> Result<&PluralRules, FormatError> {
         let slot = if kind == PluralRuleType::Ordinal {
             &mut self.ordinal_rules
