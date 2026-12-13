@@ -71,7 +71,12 @@ impl StringPool {
 /// by its zero-based ID in constant time.
 #[derive(Debug, Clone)]
 pub struct Catalog {
-    bytes: Vec<u8>,
+    bytes: Cow<'static, [u8]>,
+    tables: CatalogTables,
+}
+
+#[derive(Debug, Clone)]
+struct CatalogTables {
     strings: StringPool,
     lits_bytes: Option<Range<usize>>,
     messages: Vec<MessageEntry>,
@@ -82,7 +87,8 @@ pub struct Catalog {
 impl Catalog {
     /// Decode and verify a catalog from a slice, copying its bytes into the catalog.
     ///
-    /// Use [`Self::from_vec`] when you own the buffer.
+    /// Use [`Self::from_vec`] for an owned buffer or [`Self::from_static`] for
+    /// embedded bytes.
     ///
     /// This reader accepts version 1 catalogs, including later minor versions
     /// that use supported instructions. It skips unknown chunks after checking
@@ -90,7 +96,21 @@ impl Catalog {
     /// [`CatalogError::UnknownOpcode`]. A different major version returns
     /// [`CatalogError::UnsupportedVersion`].
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, CatalogError> {
-        Self::decode(Cow::Borrowed(bytes))
+        Ok(Self {
+            tables: CatalogTables::decode(bytes)?,
+            bytes: Cow::Owned(bytes.to_vec()),
+        })
+    }
+
+    /// Verify embedded bytes in place, allocating only the lookup tables and
+    /// verification scratch space. Clones share the bytes and copy the tables.
+    ///
+    /// Use this for a single `include_bytes!` catalog.
+    pub fn from_static(bytes: &'static [u8]) -> Result<Self, CatalogError> {
+        Ok(Self {
+            tables: CatalogTables::decode(bytes)?,
+            bytes: Cow::Borrowed(bytes),
+        })
     }
 
     /// Decode and verify a catalog, taking ownership of the byte buffer.
@@ -107,11 +127,15 @@ impl Catalog {
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     pub fn from_vec(bytes: Vec<u8>) -> Result<Self, CatalogError> {
-        Self::decode(Cow::Owned(bytes))
+        Ok(Self {
+            tables: CatalogTables::decode(&bytes)?,
+            bytes: Cow::Owned(bytes),
+        })
     }
+}
 
-    fn decode(payload: Cow<'_, [u8]>) -> Result<Self, CatalogError> {
-        let bytes = payload.as_ref();
+impl CatalogTables {
+    fn decode(bytes: &[u8]) -> Result<Self, CatalogError> {
         #[cfg(feature = "profiling")]
         profiling::function_scope!();
         if bytes.len() < HEADER_LEN {
@@ -146,14 +170,23 @@ impl Catalog {
             return Err(CatalogError::ChunkOutOfBounds);
         };
 
-        let mut chunks = Vec::with_capacity(chunk_count);
+        // The writer emits at most five chunks. Extended tables must also
+        // check unknown chunks for overlap, so retain space for every range.
+        let mut inline = [const { 0..0 }; 5];
+        let mut extended;
+        let chunks = if let Some(ranges) = inline.get_mut(..chunk_count) {
+            ranges
+        } else {
+            extended = alloc::vec![0..0; chunk_count];
+            &mut extended[..]
+        };
         let mut strings_range = None;
         let mut msgs_range = None;
         let mut code_range = None;
         let mut lits_range = None;
         let mut func_range = None;
 
-        for entry in chunk_table {
+        for (entry, slot) in chunk_table.iter().zip(chunks.iter_mut()) {
             let tag: [u8; 4] = entry[0..4].try_into().unwrap();
             let offset = u32::from_le_bytes(entry[4..8].try_into().unwrap()) as usize;
             let length = u32::from_le_bytes(entry[8..12].try_into().unwrap()) as usize;
@@ -187,7 +220,7 @@ impl Catalog {
                 _ => {}
             };
 
-            chunks.push(range);
+            *slot = range;
         }
         if has_overlapping_chunks(chunks) {
             return Err(CatalogError::ChunkOutOfBounds);
@@ -212,37 +245,39 @@ impl Catalog {
         validate_message_table(bytes, &strings, &messages)?;
         validate_func_table(&strings.entries, &funcs)?;
 
-        if let Some(lits) = &lits_range {
-            str::from_utf8(&bytes[lits.clone()]).map_err(|_| CatalogError::InvalidUtf8)?;
-        }
-        let catalog = Self {
-            bytes: payload.into_owned(),
+        let literals = lits_range
+            .as_ref()
+            .map(|range| str::from_utf8(&bytes[range.clone()]))
+            .transpose()
+            .map_err(|_| CatalogError::InvalidUtf8)?;
+        verify_code(
+            &bytes[code_bytes.clone()],
+            &messages,
+            strings.entries.len(),
+            literals,
+            funcs.len(),
+        )?;
+        Ok(Self {
             strings,
             lits_bytes: lits_range,
             messages,
             funcs,
             code_bytes,
-        };
-        let literals = catalog.literals();
-        verify_code(
-            &catalog.bytes[catalog.code_bytes.clone()],
-            &catalog.messages,
-            catalog.string_count(),
-            literals,
-            catalog.funcs.len(),
-        )?;
-        Ok(catalog)
+        })
     }
+}
 
+impl Catalog {
     /// Get the entry point in [`Self::code`] for a message ID.
     ///
     /// Multiple message IDs can share the same program counter.
     #[must_use]
     pub fn message_pc(&self, message_id: &str) -> Option<u32> {
-        self.messages
+        self.tables
+            .messages
             .binary_search_by(|entry| self.string(entry.name_str_id).unwrap_or("").cmp(message_id))
             .ok()
-            .map(|idx| self.messages[idx].entry_pc)
+            .map(|idx| self.tables.messages[idx].entry_pc)
     }
 
     /// Resolve a string-pool ID by exact string contents.
@@ -256,37 +291,38 @@ impl Catalog {
     /// this returns its lowest ID.
     #[must_use]
     pub fn string_id(&self, value: &str) -> Option<StrId> {
-        let index = self.strings.find(&self.bytes, value.as_bytes())?;
+        let index = self.tables.strings.find(&self.bytes, value.as_bytes())?;
         StrId::try_from(index).ok()
     }
 
     /// Return all message entries.
     #[must_use]
     pub fn messages(&self) -> &[MessageEntry] {
-        &self.messages
+        &self.tables.messages
     }
 
     /// Number of entries in the string pool.
     #[must_use]
     pub fn string_count(&self) -> usize {
-        self.strings.entries.len()
+        self.tables.strings.entries.len()
     }
 
     /// Number of entries in the function table.
     #[must_use]
     pub fn func_count(&self) -> usize {
-        self.funcs.len()
+        self.tables.funcs.len()
     }
 
     /// Get a function table entry by index.
     #[must_use]
     pub fn func(&self, fn_id: u16) -> Option<&FuncEntry> {
-        self.funcs.get(fn_id as usize)
+        self.tables.funcs.get(fn_id as usize)
     }
 
     /// Get a string pool entry by id.
     pub fn string(&self, id: u32) -> Result<&str, CatalogError> {
         let slice = self
+            .tables
             .strings
             .get(&self.bytes, id)
             .ok_or(CatalogError::ChunkOutOfBounds)?;
@@ -302,7 +338,7 @@ impl Catalog {
     /// Return code bytes.
     #[must_use]
     pub fn code(&self) -> &[u8] {
-        &self.bytes[self.code_bytes.clone()]
+        &self.bytes[self.tables.code_bytes.clone()]
     }
 
     pub(crate) fn pool_string_opt(&self, id: u32) -> Option<&str> {
@@ -310,7 +346,8 @@ impl Catalog {
     }
 
     pub(crate) fn pool_string_len_opt(&self, id: u32) -> Option<usize> {
-        self.strings
+        self.tables
+            .strings
             .entries
             .get(id as usize)
             .map(|(_, len)| *len as usize)
@@ -324,6 +361,7 @@ impl Catalog {
 impl Catalog {
     fn literal_slice(&self, off: u32, len: u32) -> Result<&str, CatalogError> {
         let lits = self
+            .tables
             .lits_bytes
             .as_ref()
             .ok_or(CatalogError::MissingChunk("LITS"))?;
@@ -343,7 +381,7 @@ impl Catalog {
     }
 
     fn literals(&self) -> Option<&str> {
-        let range = self.lits_bytes.as_ref()?;
+        let range = self.tables.lits_bytes.as_ref()?;
         // SAFETY: decode verifies the complete LITS chunk as
         // UTF-8 before calling this helper or returning the catalog.
         Some(unsafe { str::from_utf8_unchecked(&self.bytes[range.clone()]) })
@@ -748,16 +786,9 @@ fn stack_effect(code: &[u8], decoded: vm::Decoded) -> (u32, u32) {
     }
 }
 
-fn has_overlapping_chunks(mut ranges: Vec<Range<usize>>) -> bool {
+fn has_overlapping_chunks(ranges: &mut [Range<usize>]) -> bool {
     ranges.sort_by_key(|range| range.start);
-    for pair in ranges.windows(2) {
-        let left = &pair[0];
-        let right = &pair[1];
-        if left.end > right.start {
-            return true;
-        }
-    }
-    false
+    ranges.windows(2).any(|pair| pair[0].end > pair[1].start)
 }
 
 #[derive(Default)]
@@ -1201,6 +1232,19 @@ mod tests {
                 CatalogError::InvalidMessageOrder { index: 1 }
             );
         }
+    }
+
+    #[test]
+    fn static_catalog_borrows_verified_bytes_even_when_cloned() {
+        let bytes = include_bytes!("testdata/catalog-v1.mfcat");
+        let catalog = Catalog::from_static(bytes).unwrap();
+        assert_eq!(catalog.bytes.as_ptr(), bytes.as_ptr());
+        assert_eq!(catalog.clone().code().as_ptr(), catalog.code().as_ptr());
+        assert_eq!(catalog.code(), Catalog::from_bytes(bytes).unwrap().code());
+        assert_eq!(
+            Catalog::from_static(&bytes[..32]).unwrap_err(),
+            CatalogError::ChunkOutOfBounds
+        );
     }
 
     #[test]
@@ -2388,70 +2432,31 @@ mod tests {
     }
 
     #[test]
-    fn unknown_chunk_tag_is_ignored() {
-        let code = [Opcode::Halt as u8];
-        let bytes = build_catalog(
-            &["main"],
-            "",
-            &[MessageEntry {
-                name_str_id: 0,
-                entry_pc: 0,
-            }],
-            &code,
-        );
-
-        // Rebuild with an extra unknown chunk by patching the binary:
-        // 1. Parse the original to get chunk table structure.
-        // 2. Insert a new chunk entry + payload.
-        let orig_chunk_count = u32::from_le_bytes(bytes[16..20].try_into().unwrap());
-        let extra_payload = b"unknown data";
-        let extra_tag = *b"XTRA";
-
-        // New binary: header + (orig_chunk_count+1) chunk entries + original payloads + extra payload.
-        let new_chunk_count = orig_chunk_count + 1;
-        let old_table_end = HEADER_LEN + (orig_chunk_count as usize * CHUNK_ENTRY_LEN);
-        let shift = CHUNK_ENTRY_LEN; // extra entry shifts payloads
-        let shift_u32 = u32::try_from(shift).expect("shift must fit into u32");
-
-        let mut patched = Vec::new();
-        // Copy header, update chunk_count.
-        patched.extend_from_slice(&bytes[..16]);
-        patched.extend_from_slice(&new_chunk_count.to_le_bytes());
-        patched.extend_from_slice(&bytes[20..24]);
-
-        // Copy original chunk table entries, shifting each payload offset.
-        for i in 0..orig_chunk_count as usize {
-            let entry_start = HEADER_LEN + i * CHUNK_ENTRY_LEN;
-            let tag = &bytes[entry_start..entry_start + 4];
-            let orig_off =
-                u32::from_le_bytes(bytes[entry_start + 4..entry_start + 8].try_into().unwrap());
-            let len = &bytes[entry_start + 8..entry_start + 12];
-            let reserved = &bytes[entry_start + 12..entry_start + 16];
-            patched.extend_from_slice(tag);
-            patched.extend_from_slice(&(orig_off + shift_u32).to_le_bytes());
-            patched.extend_from_slice(len);
-            patched.extend_from_slice(reserved);
+    fn extended_chunk_tables_check_unknown_chunks_for_overlap() {
+        // Insert a sixth entry and shift all five existing payloads by one slot.
+        let mut bytes = include_bytes!("testdata/catalog-v1.mfcat").to_vec();
+        let extra = chunk_entry_offset(5);
+        bytes[16..20].copy_from_slice(&6_u32.to_le_bytes());
+        bytes.splice(extra..extra, [0; CHUNK_ENTRY_LEN]);
+        for i in 0..5 {
+            let pos = chunk_entry_offset(i) + 4;
+            let offset = read_u32(&bytes, pos).unwrap() + u32::try_from(CHUNK_ENTRY_LEN).unwrap();
+            bytes[pos..pos + 4].copy_from_slice(&offset.to_le_bytes());
         }
+        let end = u32::try_from(bytes.len()).unwrap();
+        bytes[extra..extra + 4].copy_from_slice(b"XTRA");
+        bytes[extra + 4..extra + 8].copy_from_slice(&end.to_le_bytes());
+        bytes[extra + 8..extra + 12].copy_from_slice(&1_u32.to_le_bytes());
+        bytes.push(0);
+        let catalog = Catalog::from_bytes(&bytes).unwrap();
+        assert!(catalog.message_pc("greeting").is_some());
 
-        // Append extra chunk table entry pointing after all original payloads.
-        let extra_offset =
-            u32::try_from(bytes.len() + shift).expect("catalog bytes must fit into u32");
-        patched.extend_from_slice(&extra_tag);
-        patched.extend_from_slice(&extra_offset.to_le_bytes());
-        patched.extend_from_slice(
-            &u32::try_from(extra_payload.len())
-                .expect("extra payload length must fit into u32")
-                .to_le_bytes(),
+        let first = read_u32(&bytes, chunk_entry_offset(0) + 4).unwrap();
+        bytes[extra + 4..extra + 8].copy_from_slice(&first.to_le_bytes());
+        assert_eq!(
+            Catalog::from_bytes(&bytes).unwrap_err(),
+            CatalogError::ChunkOutOfBounds
         );
-        patched.extend_from_slice(&0_u32.to_le_bytes());
-
-        // Copy original payloads.
-        patched.extend_from_slice(&bytes[old_table_end..]);
-        // Append extra payload.
-        patched.extend_from_slice(extra_payload);
-
-        let catalog = Catalog::from_bytes(&patched).expect("unknown chunk should be ignored");
-        assert_eq!(catalog.message_pc("main"), Some(0));
     }
 
     #[test]

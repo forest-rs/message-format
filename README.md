@@ -14,13 +14,13 @@ The application requests Canadian French. It prints `Allô Ada !` from the
 regional catalog and finds `Aide` and `Articles : 42` in the French source catalog.
 
 ```rust,ignore
-let mut messages = catalogs.messages(&"fr-CA".parse()?)?;
+let mut messages = Messages::new(catalogs.formatter(&"fr-CA".parse()?)?)?;
 let greeting = messages.welcome("Ada")?;
 let label = messages.items(42)?;
 ```
 
 The example declares Rust method names, parameter types and message IDs in
-[`messages.rs`](examples/embedded-catalog/messages.rs). Its build script checks
+[`messages.rs`](https://github.com/forest-rs/message-format/blob/main/examples/embedded-catalog/messages.rs). Its build script checks
 the declared names against `CatalogBuilder::message_arguments()`. A small Rust
 macro generates the methods and prepares their argument bindings once per
 formatter. The application chooses the Rust types because a placeholder alone
@@ -28,7 +28,8 @@ can accept several kinds of value.
 
 The example's `build.rs` tracks two JSON files and compiles each to a separate
 `.mfcat` file in Cargo's `OUT_DIR`. The application embeds those bytes with
-`include_bytes!` and loads them with `Catalog::from_bytes`. Only the build
+`include_bytes!` and verifies them once with `CatalogSet::from_static`. Each
+formatter borrows its catalogs from the set. Only the build
 script needs the `compile` feature and the JSON adapter.
 
 The build script calls `regional.unexpected_arguments(&parent)` before

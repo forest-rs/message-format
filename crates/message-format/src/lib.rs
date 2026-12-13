@@ -19,8 +19,8 @@
 //! For translations shipped with an application, enable `compile` on the
 //! `message-format` build dependency. A build script can compile one catalog per
 //! locale into Cargo's `OUT_DIR`. In the application, load the embedded bytes with
-//! [`Catalog::from_bytes`] once. Use [`MessageFormatter::from_lookup`] to borrow
-//! these catalogs for each request or [`CatalogBundle`] to own a locale's catalogs.
+//! [`CatalogSet::from_static`] once. Call [`CatalogSet::formatter`] for each
+//! request. For a single embedded catalog use [`Catalog::from_static`].
 //! The application needs only the runtime, available with the default features.
 //!
 //! The [embedded catalog example](https://github.com/forest-rs/message-format/tree/main/examples/embedded-catalog)
@@ -109,7 +109,7 @@ mod catalog_compile;
 mod common;
 mod formatter;
 pub use args::MessageArgs;
-pub use catalog::{CatalogBundle, LocalizedCatalog, LookupError};
+pub use catalog::{CatalogBundle, CatalogSet, CatalogSetError, LocalizedCatalog, LookupError};
 pub use formatter::{MessageFormatter, PreparedMessage};
 pub use runtime::Catalog;
 

@@ -5,40 +5,27 @@
 
 mod accessors;
 
-use std::{collections::HashMap, error::Error};
+use std::error::Error;
 
 use accessors::Messages;
-use message_format::{Catalog, Locale, MessageFormatter, runtime::FormatError};
+use message_format::{CatalogSet, CatalogSetError};
 
-struct Translations {
-    french: Catalog,
-    regional: HashMap<Locale, Catalog>,
-}
-
-impl Translations {
-    fn load() -> Result<Self, Box<dyn Error>> {
-        let french = Catalog::from_bytes(include_bytes!(concat!(env!("OUT_DIR"), "/fr.mfcat")))?;
-        let canadian =
-            Catalog::from_bytes(include_bytes!(concat!(env!("OUT_DIR"), "/fr-CA.mfcat")))?;
-        Ok(Self {
-            french,
-            regional: HashMap::from([("fr-CA".parse()?, canadian)]),
-        })
-    }
-
-    fn messages(&self, locale: &Locale) -> Result<Messages<'_>, FormatError> {
-        let formatter = MessageFormatter::from_lookup(
-            locale,
-            |tag| self.regional.get(tag),
-            Some(&self.french),
-        )?;
-        Messages::new(formatter)
-    }
+fn load() -> Result<CatalogSet, CatalogSetError> {
+    CatalogSet::from_static(
+        "fr",
+        &[
+            ("fr", include_bytes!(concat!(env!("OUT_DIR"), "/fr.mfcat"))),
+            (
+                "fr-CA",
+                include_bytes!(concat!(env!("OUT_DIR"), "/fr-CA.mfcat")),
+            ),
+        ],
+    )
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
-    let catalogs = Translations::load()?;
-    let mut messages = catalogs.messages(&"fr-CA".parse()?)?;
+    let catalogs = load()?;
+    let mut messages = Messages::new(catalogs.formatter(&"fr-CA".parse()?)?)?;
     println!("{}", messages.welcome("Ada")?);
     println!("{}", messages.help()?);
     println!("{}", messages.items(42)?);
@@ -47,13 +34,13 @@ fn main() -> Result<(), Box<dyn Error>> {
 
 #[test]
 fn regional_catalog_overrides_only_its_own_messages() -> Result<(), Box<dyn Error>> {
-    let catalogs = Translations::load()?;
+    let catalogs = load()?;
     for (locale, welcome) in [
         ("fr", "Bonjour Ada !"),
         ("fr-CA", "Allô Ada !"),
         ("de", "Bonjour Ada !"),
     ] {
-        let mut messages = catalogs.messages(&locale.parse()?)?;
+        let mut messages = Messages::new(catalogs.formatter(&locale.parse()?)?)?;
         assert_eq!(messages.welcome("Ada")?, welcome);
         assert_eq!(messages.help()?, "Aide");
         assert_eq!(messages.items(42)?, "Articles : 42");
