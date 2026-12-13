@@ -471,6 +471,13 @@ pub struct BuiltinHostCatalogIndex {
 }
 
 impl BuiltinHostCatalogIndex {
+    fn entry(&self, fn_id: u16) -> Result<&BuiltinEntry, HostCallError> {
+        self.by_id
+            .get(usize::from(fn_id))
+            .and_then(Option::as_ref)
+            .ok_or(HostCallError::UnknownFunction { fn_id })
+    }
+
     fn new(catalog: &Catalog) -> Result<Self, FormatError> {
         let mut by_id = Vec::with_capacity(catalog.func_count());
         let mut static_options = Vec::new();
@@ -684,6 +691,43 @@ impl BuiltinHost {
         Ok(())
     }
 
+    fn resolve(
+        &mut self,
+        catalog: &Catalog,
+        index: &BuiltinHostCatalogIndex,
+        entry: &BuiltinEntry,
+        args: &[Value],
+        opts: FunctionOptions<'_>,
+        on_error: &mut dyn FnMut(MessageFunctionError),
+    ) -> Result<Value, HostCallError> {
+        if !opts.has_raw_options()
+            && entry.options.is_empty()
+            && let Some(direction) = entry.direction
+        {
+            match (entry.func, args.first()) {
+                (BuiltinFn::Number | BuiltinFn::Integer, Some(Value::Int(value))) => {
+                    let mut number = ResolvedNumber::new(
+                        NumberValue::Integer(*value),
+                        NumberFormatOptions::DEFAULT,
+                        NumberSelection::Plural,
+                        false,
+                    );
+                    number.direction = direction;
+                    return Ok(Value::Number(number));
+                }
+                (BuiltinFn::String, Some(operand))
+                    if !matches!(operand, Value::FunctionFallback(_)) =>
+                {
+                    let direction = direction.or_inherit(operand);
+                    return Ok(Value::String(format_string(catalog, operand, direction)));
+                }
+                _ => {}
+            }
+        }
+        self.apply(catalog, index, entry, args, opts, false, on_error)
+            .map_err(into_host_call_error)
+    }
+
     fn apply(
         &mut self,
         catalog: &Catalog,
@@ -699,7 +743,7 @@ impl BuiltinHost {
         let direction = options.validate_and_resolve_direction(entry, raw_arg, on_error)?;
 
         let mut result = match entry.func {
-            BuiltinFn::String => Ok(Value::String(format_string(catalog, raw_arg, direction))),
+            BuiltinFn::String => Value::String(format_string(catalog, raw_arg, direction)),
             BuiltinFn::Number | BuiltinFn::Integer => {
                 let integer_only = entry.func == BuiltinFn::Integer;
                 // call_select already rejected dynamic selection before dispatch.
@@ -712,7 +756,7 @@ impl BuiltinHost {
                     dynamic_select,
                     on_error,
                 )?;
-                Ok(Value::Number(resolved))
+                Value::Number(resolved)
             }
             BuiltinFn::Percent => {
                 let (source, selection) = resolve_percent(raw_arg, catalog, &options)?;
@@ -721,48 +765,48 @@ impl BuiltinHost {
                     &mut self.icu_formatters,
                     NumberInput::ScaledPercent(&selection),
                 )?;
-                Ok(Value::Formatted(Box::new(ResolvedFormatted::from_parts(
+                Value::Formatted(Box::new(ResolvedFormatted::from_parts(
                     Value::Number(source),
                     text,
                     ResolvedPresentation::Percent { selection, layout },
-                ))))
+                )))
             }
             BuiltinFn::Currency => {
                 let mut output = CurrencyOutput::default();
                 let currency = render_currency(self, raw_arg, &options, &mut output)?;
-                Ok(formatted(
+                formatted(
                     raw_arg,
                     output.text,
                     ResolvedPresentation::Currency {
                         options: currency,
                         layout: output.layout,
                     },
-                ))
+                )
             }
-            BuiltinFn::Offset => Ok(Value::Number(resolve_offset(raw_arg, catalog, &options)?)),
-            BuiltinFn::TestSelect => Ok(Value::ResolvedSelect(Box::new(ResolvedSelect::new(
+            BuiltinFn::Offset => Value::Number(resolve_offset(raw_arg, catalog, &options)?),
+            BuiltinFn::TestSelect => Value::ResolvedSelect(Box::new(ResolvedSelect::new(
                 format_test_select(raw_arg, catalog, &options, selecting)?,
-            )))),
-            BuiltinFn::TestFunction => format_test_function(raw_arg, catalog, &options),
+            ))),
+            BuiltinFn::TestFunction => format_test_function(raw_arg, catalog, &options)?,
             BuiltinFn::TestFormat if selecting => {
-                Err(implementation_failure(ImplementationFailure::TestFormat))
+                return Err(implementation_failure(ImplementationFailure::TestFormat));
             }
-            BuiltinFn::TestFormat => Ok(Value::ResolvedSelect(Box::new(ResolvedSelect::new(
+            BuiltinFn::TestFormat => Value::ResolvedSelect(Box::new(ResolvedSelect::new(
                 format_test_select(raw_arg, catalog, &options, false)?,
-            )))),
+            ))),
             BuiltinFn::Date | BuiltinFn::Time | BuiltinFn::DateTime => {
                 let mut output = DateTimeOutput::new(entry.func, opts.needs_fields());
                 let operand = render_temporal(self, entry.func, raw_arg, &options, &mut output)?;
-                Ok(formatted(
+                formatted(
                     raw_arg,
                     output.text,
                     ResolvedPresentation::DateTime {
                         operand,
                         parts: output.parts,
                     },
-                ))
+                )
             }
-        }?;
+        };
         match &mut result {
             Value::Number(number) => number.direction = direction,
             Value::Formatted(value) => value.direction = direction,
@@ -838,35 +882,8 @@ impl Host for BuiltinHost {
         opts: FunctionOptions<'_>,
         on_error: &mut dyn FnMut(MessageFunctionError),
     ) -> Result<Value, HostCallError> {
-        let Some(entry) = index.by_id.get(usize::from(fn_id)).and_then(Option::as_ref) else {
-            return Err(HostCallError::UnknownFunction { fn_id });
-        };
-        if !opts.has_raw_options()
-            && entry.options.is_empty()
-            && let Some(direction) = entry.direction
-        {
-            match (entry.func, args.first()) {
-                (BuiltinFn::Number | BuiltinFn::Integer, Some(Value::Int(value))) => {
-                    let mut number = ResolvedNumber::new(
-                        NumberValue::Integer(*value),
-                        NumberFormatOptions::DEFAULT,
-                        NumberSelection::Plural,
-                        false,
-                    );
-                    number.direction = direction;
-                    return Ok(Value::Number(number));
-                }
-                (BuiltinFn::String, Some(operand))
-                    if !matches!(operand, Value::FunctionFallback(_)) =>
-                {
-                    let direction = direction.or_inherit(operand);
-                    return Ok(Value::String(format_string(catalog, operand, direction)));
-                }
-                _ => {}
-            }
-        }
-        self.apply(catalog, index, entry, args, opts, false, on_error)
-            .map_err(into_host_call_error)
+        let entry = index.entry(fn_id)?;
+        self.resolve(catalog, index, entry, args, opts, on_error)
     }
 
     fn call_to(
@@ -879,9 +896,7 @@ impl Host for BuiltinHost {
         on_error: &mut dyn FnMut(MessageFunctionError),
         sink: &mut dyn FormatSink,
     ) -> Result<Option<Value>, HostCallError> {
-        let Some(entry) = index.by_id.get(usize::from(fn_id)).and_then(Option::as_ref) else {
-            return Err(HostCallError::UnknownFunction { fn_id });
-        };
+        let entry = index.entry(fn_id)?;
         if !opts.has_raw_options()
             && entry.options.is_empty()
             && let Some(direction) = entry.direction
@@ -914,7 +929,7 @@ impl Host for BuiltinHost {
             BuiltinFn::Currency | BuiltinFn::Date | BuiltinFn::Time | BuiltinFn::DateTime
         ) {
             return self
-                .call(catalog, index, fn_id, args, opts, on_error)
+                .resolve(catalog, index, entry, args, opts, on_error)
                 .map(Some);
         }
         let raw_arg = operand(args).map_err(into_host_call_error)?;
@@ -941,9 +956,7 @@ impl Host for BuiltinHost {
         opts: FunctionOptions<'_>,
         on_error: &mut dyn FnMut(MessageFunctionError),
     ) -> Result<Value, HostCallError> {
-        let Some(entry) = index.by_id.get(usize::from(fn_id)).and_then(Option::as_ref) else {
-            return Err(HostCallError::UnknownFunction { fn_id });
-        };
+        let entry = index.entry(fn_id)?;
         if !opts.has_raw_options()
             && matches!(entry.func, BuiltinFn::Number | BuiltinFn::Integer)
             && entry.direction.is_some()
@@ -1007,9 +1020,7 @@ impl Host for BuiltinHost {
         value: &Value,
         on_error: &mut dyn FnMut(MessageFunctionError),
     ) -> Result<Value, HostCallError> {
-        let Some(entry) = index.by_id.get(usize::from(fn_id)).and_then(Option::as_ref) else {
-            return Err(HostCallError::UnknownFunction { fn_id });
-        };
+        let entry = index.entry(fn_id)?;
         if entry.func == BuiltinFn::Percent
             && let Value::Formatted(value) = value
             && let Some(number) = value.selection()
