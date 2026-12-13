@@ -56,7 +56,7 @@ fn parse_locale(tag: &str) -> Locale {
     tag.parse::<Locale>().expect("locale parse failed")
 }
 
-fn resolve_args(catalog: &Catalog, args: &[(&str, Value)]) -> Vec<(u32, Value)> {
+fn resolve_args<'a>(catalog: &Catalog, args: &[(&str, Value<'a>)]) -> Vec<(u32, Value<'a>)> {
     args.iter()
         .filter_map(|(name, value)| catalog.string_id(name).map(|id| (id, value.clone())))
         .collect()
@@ -64,7 +64,7 @@ fn resolve_args(catalog: &Catalog, args: &[(&str, Value)]) -> Vec<(u32, Value)> 
 
 fn format_output_with_locale(
     source: &str,
-    args: &[(&str, Value)],
+    args: &[(&str, Value<'_>)],
     locale: &str,
 ) -> Result<runtime_helpers::FormatOutput, FormatError> {
     let bytes = compile_source(source).expect("compile failed");
@@ -78,7 +78,7 @@ fn format_output_with_locale(
 
 fn format_output_with_options_and_locale(
     source: &str,
-    args: &[(&str, Value)],
+    args: &[(&str, Value<'_>)],
     opts: CompileOptions,
     locale: &str,
 ) -> Result<runtime_helpers::FormatOutput, FormatError> {
@@ -92,30 +92,33 @@ fn format_output_with_options_and_locale(
 
 /// Format a single-message source and return the output string (bidi stripped).
 /// Uses `en` locale by default.
-pub(super) fn format(source: &str, args: &[(&str, Value)]) -> String {
+pub(super) fn format(source: &str, args: &[(&str, Value<'_>)]) -> String {
     format_locale(source, args, "en")
 }
 
 /// Format a single-message source and return both output and diagnostics.
-pub(super) fn format_output(source: &str, args: &[(&str, Value)]) -> runtime_helpers::FormatOutput {
+pub(super) fn format_output(
+    source: &str,
+    args: &[(&str, Value<'_>)],
+) -> runtime_helpers::FormatOutput {
     format_output_with_locale(source, args, "en").expect("format failed")
 }
 
 /// Format with an explicit locale (bidi stripped).
-pub(super) fn format_locale(source: &str, args: &[(&str, Value)], locale: &str) -> String {
+pub(super) fn format_locale(source: &str, args: &[(&str, Value<'_>)], locale: &str) -> String {
     let output = format_output_with_locale(source, args, locale).expect("format failed");
     strip_bidi(&output.value)
 }
 
 /// Format and return the raw output string (preserving bidi markers).
-pub(super) fn format_raw(source: &str, args: &[(&str, Value)]) -> String {
+pub(super) fn format_raw(source: &str, args: &[(&str, Value<'_>)]) -> String {
     format_output_with_locale(source, args, "en")
         .expect("format failed")
         .value
 }
 
 /// Assert that a source formats to expected output (bidi stripped).
-pub(super) fn assert_format(source: &str, args: &[(&str, Value)], expected: &str) {
+pub(super) fn assert_format(source: &str, args: &[(&str, Value<'_>)], expected: &str) {
     let actual = format(source, args);
     assert_eq!(actual, expected, "source: {source}");
 }
@@ -123,7 +126,7 @@ pub(super) fn assert_format(source: &str, args: &[(&str, Value)], expected: &str
 /// Assert with explicit locale (bidi stripped).
 pub(super) fn assert_format_locale(
     source: &str,
-    args: &[(&str, Value)],
+    args: &[(&str, Value<'_>)],
     locale: &str,
     expected: &str,
 ) {
@@ -143,7 +146,7 @@ pub(super) fn assert_compile_err(source: &str, check: impl Fn(&CompileError) -> 
 /// uses `format_with_diagnostics_by_id` to inspect collected errors.
 pub(super) fn assert_format_err(
     source: &str,
-    args: &[(&str, Value)],
+    args: &[(&str, Value<'_>)],
     check: impl Fn(&FormatError) -> bool,
 ) {
     match format_output_with_locale(source, args, "en") {
@@ -192,7 +195,7 @@ pub(super) fn assert_compiles(source: &str) {
 )]
 pub(super) fn format_with_options(
     source: &str,
-    args: &[(&str, Value)],
+    args: &[(&str, Value<'_>)],
     opts: CompileOptions,
 ) -> String {
     let output =
@@ -203,7 +206,7 @@ pub(super) fn format_with_options(
 /// Compile + format with `CompileOptions`, returning raw output (preserving bidi).
 pub(super) fn format_with_options_raw(
     source: &str,
-    args: &[(&str, Value)],
+    args: &[(&str, Value<'_>)],
     opts: CompileOptions,
 ) -> String {
     format_output_with_options_and_locale(source, args, opts, "en")

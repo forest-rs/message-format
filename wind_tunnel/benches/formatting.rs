@@ -83,7 +83,7 @@ fn arg_id(catalog: &Catalog, name: &str) -> u32 {
     catalog.string_id(name).expect("arg id")
 }
 
-fn message_args<'a>(catalog: &'a Catalog, entries: &[(&str, Value)]) -> MessageArgs<'a> {
+fn message_args<'a>(catalog: &'a Catalog, entries: &[(&str, Value<'a>)]) -> MessageArgs<'a> {
     let mut args = MessageArgs::with_capacity(catalog, entries.len());
     for (name, value) in entries {
         args.insert(name, value.clone()).expect("arg name");
@@ -743,7 +743,7 @@ fn bench_formatting(c: &mut Criterion) {
 
     for len in [16_usize, 64, 256, 1024] {
         let dynamic = "x".repeat(len);
-        let args = message_args(&plain_catalog, &[("name", Value::Str(dynamic))]);
+        let args = message_args(&plain_catalog, &[("name", Value::from(dynamic))]);
         group.bench_with_input(
             BenchmarkId::new("plain_varying_arg_len", len),
             &args,
@@ -783,7 +783,7 @@ fn bench_formatting(c: &mut Criterion) {
 
     group.bench_function("repeated_local_storage", |b| {
         let mut formatter = Formatter::new(&repeated_local_catalog, NoopHost).expect("formatter");
-        let empty_args: Vec<(u32, Value)> = Vec::new();
+        let empty_args: Vec<(u32, Value<'_>)> = Vec::new();
         b.iter(|| {
             let out = formatter
                 .format_by_id_for_bench("main", black_box(&empty_args))
@@ -801,7 +801,9 @@ fn bench_formatting(c: &mut Criterion) {
     call_group.bench_function("call_no_opts_passthrough", |b| {
         let mut formatter = Formatter::new(
             &call_catalog_no_opts,
-            HostFn(|_fn_id, args, _opts| Ok(args.first().cloned().unwrap_or(Value::Null))),
+            HostFn(|_fn_id, args, _opts| {
+                Ok(args.first().cloned().unwrap_or(Value::Null).into_owned())
+            }),
         )
         .expect("formatter");
         b.iter(|| {
@@ -814,7 +816,9 @@ fn bench_formatting(c: &mut Criterion) {
     call_group.bench_function("call_with_opts_passthrough", |b| {
         let mut formatter = Formatter::new(
             &call_catalog_with_opts,
-            HostFn(|_fn_id, args, _opts| Ok(args.first().cloned().unwrap_or(Value::Null))),
+            HostFn(|_fn_id, args, _opts| {
+                Ok(args.first().cloned().unwrap_or(Value::Null).into_owned())
+            }),
         )
         .expect("formatter");
         b.iter(|| {
@@ -838,7 +842,7 @@ fn bench_formatting(c: &mut Criterion) {
                     out.push('=');
                     out.push_str(&format!("{value:?}"));
                 }
-                Ok(Value::Str(out))
+                Ok(Value::from(out))
             }),
         )
         .expect("formatter");
@@ -1124,7 +1128,7 @@ fn bench_formatting(c: &mut Criterion) {
     output_group.throughput(Throughput::Elements(1));
     for len in [8_usize, 64, 256] {
         let dynamic = "z".repeat(len);
-        let args = message_args(&many_segments_catalog, &[("x", Value::Str(dynamic))]);
+        let args = message_args(&many_segments_catalog, &[("x", Value::from(dynamic))]);
         output_group.bench_with_input(
             BenchmarkId::new("many_segments_arg_len", len),
             &args,
@@ -1161,7 +1165,7 @@ fn bench_formatting(c: &mut Criterion) {
         let mut formatter =
             Formatter::new(&markup_option_literal_catalog, NoopHost).expect("formatter");
         let mut sink = CountingSink::default();
-        let empty_args: Vec<(u32, Value)> = Vec::new();
+        let empty_args: Vec<(u32, Value<'_>)> = Vec::new();
         b.iter(|| {
             sink.reset();
             formatter

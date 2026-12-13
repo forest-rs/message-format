@@ -94,7 +94,7 @@ fn format_to_self_closing_markup_through_compiler() {
     let errors = runtime_helpers::format_to_by_id(
         &mut formatter,
         "main",
-        &Vec::<(u32, Value)>::new(),
+        &Vec::<(u32, Value<'_>)>::new(),
         &mut sink,
     )
     .expect("format_to");

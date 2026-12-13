@@ -179,15 +179,15 @@ fn internal_observation(case: &DifferentialCase, error: String) -> DifferentialO
     )
 }
 
-fn differential_args(
+fn differential_args<'a>(
     catalog: &Catalog,
-    params: &BTreeMap<String, serde_json::Value>,
-) -> Result<Vec<(u32, Value)>, String> {
+    params: &'a BTreeMap<String, serde_json::Value>,
+) -> Result<Vec<(u32, Value<'a>)>, String> {
     params
         .iter()
         .filter_map(|(name, value)| {
             let value = match value {
-                serde_json::Value::String(value) => Value::Str(value.clone()),
+                serde_json::Value::String(value) => Value::from(value.as_str()),
                 serde_json::Value::Bool(value) => Value::Bool(*value),
                 serde_json::Value::Null => Value::Null,
                 serde_json::Value::Number(value) => value.as_i64().map_or_else(
@@ -199,7 +199,7 @@ fn differential_args(
                         .get("$datetime")
                         .is_some_and(serde_json::Value::is_string) =>
                 {
-                    Value::Str(value["$datetime"].as_str().unwrap_or_default().to_string())
+                    Value::from(value["$datetime"].as_str().unwrap_or_default())
                 }
                 serde_json::Value::Array(_) | serde_json::Value::Object(_) => {
                     return Some(Err(format!("unsupported-parameter:{name}")));

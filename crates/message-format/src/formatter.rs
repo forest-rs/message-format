@@ -152,7 +152,7 @@ impl<'a> MessageFormatter<'a> {
     pub fn format(
         &mut self,
         message: runtime::MultiMessageHandle,
-        args: &MessageArgs,
+        args: &MessageArgs<'_>,
     ) -> Result<String, runtime::FormatError> {
         #[cfg(feature = "profiling")]
         profiling::function_scope!();
@@ -171,7 +171,7 @@ impl<'a> MessageFormatter<'a> {
     pub fn format_strict(
         &mut self,
         message: runtime::MultiMessageHandle,
-        args: &MessageArgs,
+        args: &MessageArgs<'_>,
     ) -> Result<String, runtime::FormatError> {
         strict_text(|out, first| self.format_to(message, args, out, Some(first)))
     }
@@ -222,7 +222,7 @@ impl<'a> MessageFormatter<'a> {
     pub fn format_to<S: runtime::FormatSink + ?Sized>(
         &mut self,
         message: runtime::MultiMessageHandle,
-        args: &MessageArgs,
+        args: &MessageArgs<'_>,
         sink: &mut S,
         diagnostics: Option<&mut dyn runtime::DiagnosticsSink>,
     ) -> Result<(), runtime::FormatError> {
@@ -239,7 +239,7 @@ impl<'a> MessageFormatter<'a> {
     pub fn format_by_id(
         &mut self,
         message_id: &str,
-        args: &MessageArgs,
+        args: &MessageArgs<'_>,
     ) -> Result<String, runtime::FormatError> {
         #[cfg(feature = "profiling")]
         profiling::function_scope!();
@@ -269,7 +269,7 @@ impl<'a> MessageFormatter<'a> {
     pub fn format_by_id_strict(
         &mut self,
         message_id: &str,
-        args: &MessageArgs,
+        args: &MessageArgs<'_>,
     ) -> Result<String, runtime::FormatError> {
         let message = self.resolve(message_id)?;
         self.format_strict(message, args)

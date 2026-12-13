@@ -17,7 +17,7 @@ fn decimal(text: &str) -> Decimal {
 
 fn facade_format(
     source: &str,
-    value: impl Into<message_format::runtime::Value>,
+    value: impl Into<message_format::runtime::OwnedValue>,
     locale: &str,
 ) -> String {
     let catalog = Catalog::compile_str(source).expect("compile");
@@ -26,7 +26,7 @@ fn facade_format(
         .formatter_for_locale(&locale)
         .expect("facade formatter");
     let mut args = MessageArgs::new();
-    args.insert("amount", value);
+    args.insert("amount", value.into());
     formatter
         .format_by_id("main", &args)
         .expect("facade format")
@@ -34,7 +34,7 @@ fn facade_format(
 
 fn runtime_format(
     source: &str,
-    value: impl Into<message_format::runtime::Value>,
+    value: impl Into<message_format::runtime::OwnedValue>,
     locale: &str,
 ) -> String {
     let catalog = Catalog::compile_str(source).expect("compile");
@@ -43,7 +43,7 @@ fn runtime_format(
     let mut formatter = Formatter::new(&catalog, host).expect("runtime formatter");
     let message = formatter.resolve("main").expect("message");
     let mut args = RuntimeMessageArgs::new(&catalog);
-    args.insert("amount", value).expect("known argument");
+    args.insert("amount", value.into()).expect("known argument");
     let mut output = String::new();
     formatter
         .format_to(message, &args, &mut output, None)

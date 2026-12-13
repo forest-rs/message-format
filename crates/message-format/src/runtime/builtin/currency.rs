@@ -5,8 +5,8 @@
 
 use super::{
     BorrowedFields, BuiltinHost, BuiltinOptionKey, Catalog, EffectiveOptions, FormatError,
-    FormatFieldKind, ImplementationFailure, NumberValue, PresentationOutput, ResolvedPresentation,
-    Value, bad_operand, bad_option, formatted, implementation_failure,
+    FormatFieldKind, ImplementationFailure, NumberValue, OwnedValue, PresentationOutput,
+    ResolvedPresentation, Value, bad_operand, bad_option, formatted, implementation_failure,
     number::{is_number_digit, parse_number_value},
     numeric_source,
 };
@@ -36,9 +36,9 @@ pub(super) struct CachedCurrencyFormatter {
 #[inline]
 pub(super) fn resolve(
     host: &mut BuiltinHost,
-    value: &Value,
+    value: &Value<'_>,
     options: &EffectiveOptions<'_>,
-) -> Result<Value, FormatError> {
+) -> Result<OwnedValue, FormatError> {
     let mut output = CurrencyOutput::default();
     let currency = render(host, value, options, &mut output)?;
     Ok(formatted(
@@ -54,7 +54,7 @@ pub(super) fn resolve(
 #[inline]
 pub(super) fn render(
     host: &mut BuiltinHost,
-    value: &Value,
+    value: &Value<'_>,
     options: &EffectiveOptions<'_>,
     output: &mut impl PresentationOutput,
 ) -> Result<ResolvedCurrencyOptions, FormatError> {
@@ -66,7 +66,7 @@ pub(super) fn render(
 }
 
 fn resolve_currency<'a>(
-    value: &'a Value,
+    value: &'a Value<'a>,
     catalog: &Catalog,
     options: &EffectiveOptions<'_>,
 ) -> Result<(Cow<'a, Decimal>, ResolvedCurrencyOptions), FormatError> {

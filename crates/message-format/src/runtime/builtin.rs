@@ -20,8 +20,9 @@ use crate::runtime::{
         UnsupportedOperation,
     },
     value::{
-        NumberFormatOptions, NumberGrouping, NumberSelection, NumberValue, ResolvedFormatted,
-        ResolvedNumber, ResolvedPresentation, ResolvedString, Value, ValueDirection,
+        NumberFormatOptions, NumberGrouping, NumberSelection, NumberValue, OwnedValue,
+        ResolvedFormatted, ResolvedNumber, ResolvedPresentation, ResolvedString, Value,
+        ValueDirection,
     },
     vm::{
         ExpressionWriter, FormatDirection, FormatField, FormatFieldKind, FormatSink,
@@ -278,7 +279,7 @@ enum BuiltinFn {
 #[derive(Debug)]
 struct StaticOption {
     key: BuiltinOptionKey,
-    value: Value,
+    value: OwnedValue,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -399,7 +400,7 @@ impl BuiltinHostCatalogIndex {
                     direction = ValueDirection::parse(normalized.as_deref().unwrap_or(value));
                     continue;
                 }
-                let value = normalized.map_or(Value::StrRef(value_str_id), Value::Str);
+                let value = normalized.map_or(Value::StrRef(value_str_id), Value::from);
                 static_options.push(StaticOption { key, value });
             }
             let options = start..static_options.len();
@@ -553,7 +554,11 @@ impl BuiltinHost {
         }
     }
 
-    fn default_text<'a>(&mut self, catalog: &Catalog, value: &'a Value) -> Option<Cow<'a, str>> {
+    fn default_text<'a>(
+        &mut self,
+        catalog: &Catalog,
+        value: &'a Value<'a>,
+    ) -> Option<Cow<'a, str>> {
         match value {
             Value::String(value) => Some(Cow::Borrowed(value.text())),
             Value::Formatted(value) => Some(Cow::Borrowed(value.text())),
@@ -582,10 +587,10 @@ impl BuiltinHost {
         catalog: &Catalog,
         index: &BuiltinHostCatalogIndex,
         entry: &BuiltinEntry,
-        args: &[Value],
+        args: &[Value<'_>],
         opts: FunctionOptions<'_>,
         on_error: &mut dyn FnMut(MessageFunctionError),
-    ) -> Result<Value, HostCallError> {
+    ) -> Result<OwnedValue, HostCallError> {
         if !opts.has_raw_options()
             && entry.options.is_empty()
             && let Some(direction) = entry.direction
@@ -619,11 +624,11 @@ impl BuiltinHost {
         catalog: &Catalog,
         index: &BuiltinHostCatalogIndex,
         entry: &BuiltinEntry,
-        args: &[Value],
+        args: &[Value<'_>],
         opts: FunctionOptions<'_>,
         selecting: bool,
         on_error: &mut dyn FnMut(MessageFunctionError),
-    ) -> Result<Value, FormatError> {
+    ) -> Result<OwnedValue, FormatError> {
         let raw_arg = operand(args)?;
         let options = EffectiveOptions::new(entry, opts, catalog, index, on_error);
         let direction = options.validate_and_resolve_direction(entry, raw_arg, on_error)?;
@@ -724,10 +729,10 @@ impl Host for BuiltinHost {
         catalog: &Catalog,
         index: &BuiltinHostCatalogIndex,
         fn_id: u16,
-        args: &[Value],
+        args: &[Value<'_>],
         opts: FunctionOptions<'_>,
         on_error: &mut dyn FnMut(MessageFunctionError),
-    ) -> Result<Value, HostCallError> {
+    ) -> Result<OwnedValue, HostCallError> {
         let entry = index.entry(fn_id)?;
         self.resolve(catalog, index, entry, args, opts, on_error)
     }
@@ -737,11 +742,11 @@ impl Host for BuiltinHost {
         catalog: &Catalog,
         index: &BuiltinHostCatalogIndex,
         fn_id: u16,
-        args: &[Value],
+        args: &[Value<'_>],
         opts: FunctionOptions<'_>,
         on_error: &mut dyn FnMut(MessageFunctionError),
         sink: &mut dyn FormatSink,
-    ) -> Result<Option<Value>, HostCallError> {
+    ) -> Result<Option<OwnedValue>, HostCallError> {
         let entry = index.entry(fn_id)?;
         if !opts.has_raw_options()
             && entry.options.is_empty()
@@ -787,10 +792,10 @@ impl Host for BuiltinHost {
         catalog: &Catalog,
         index: &BuiltinHostCatalogIndex,
         fn_id: u16,
-        args: &[Value],
+        args: &[Value<'_>],
         opts: FunctionOptions<'_>,
         on_error: &mut dyn FnMut(MessageFunctionError),
-    ) -> Result<Value, HostCallError> {
+    ) -> Result<OwnedValue, HostCallError> {
         let entry = index.entry(fn_id)?;
         if !opts.has_raw_options()
             && matches!(entry.func, BuiltinFn::Number | BuiltinFn::Integer)
@@ -809,7 +814,7 @@ impl Host for BuiltinHost {
                 let category = rules.category_for(*value);
                 return Ok(
                     index.category_pool_ids[category_index(category)].map_or_else(
-                        || Value::Str(category_name(category).to_string()),
+                        || Value::from(category_name(category).to_string()),
                         Value::StrRef,
                     ),
                 );
@@ -852,9 +857,9 @@ impl Host for BuiltinHost {
         catalog: &Catalog,
         index: &BuiltinHostCatalogIndex,
         fn_id: u16,
-        value: &Value,
+        value: &Value<'_>,
         on_error: &mut dyn FnMut(MessageFunctionError),
-    ) -> Result<Value, HostCallError> {
+    ) -> Result<OwnedValue, HostCallError> {
         let entry = index.entry(fn_id)?;
         if entry.func == BuiltinFn::Percent
             && let Value::Formatted(value) = value
@@ -902,7 +907,7 @@ impl Host for BuiltinHost {
         &mut self,
         catalog: &Catalog,
         _index: &BuiltinHostCatalogIndex,
-        value: &Value,
+        value: &Value<'_>,
     ) -> Option<String> {
         let text = self.default_text(catalog, value)?;
         let direction = value.direction();
@@ -918,7 +923,7 @@ impl Host for BuiltinHost {
         &mut self,
         catalog: &Catalog,
         _index: &BuiltinHostCatalogIndex,
-        value: &Value,
+        value: &Value<'_>,
         sink: &mut dyn FormatSink,
     ) -> bool {
         if sink.wants_structured_output() {
@@ -982,7 +987,7 @@ impl Host for BuiltinHost {
     }
 }
 
-fn plain_text<'a>(catalog: &'a Catalog, value: &'a Value) -> Cow<'a, str> {
+fn plain_text<'a>(catalog: &'a Catalog, value: &'a Value<'a>) -> Cow<'a, str> {
     // Keep text-backed values borrowed here so string-formatting paths only
     // allocate once for the final result instead of cloning into a temporary.
     match value {
@@ -990,7 +995,7 @@ fn plain_text<'a>(catalog: &'a Catalog, value: &'a Value) -> Cow<'a, str> {
         Value::Bool(v) => Cow::Owned(v.to_string()),
         Value::Int(v) => Cow::Owned(v.to_string()),
         Value::Float(v) => Cow::Owned(v.to_string()),
-        Value::Str(v) => Cow::Borrowed(v.as_str()),
+        Value::Str(v) => Cow::Borrowed(v.as_ref()),
         Value::String(v) => Cow::Borrowed(v.text()),
         Value::StrRef(id) => catalog
             .pool_string_opt(*id)
@@ -1026,7 +1031,7 @@ impl ValueDirection {
         }
     }
 
-    fn or_inherit(self, operand: &Value) -> Self {
+    fn or_inherit(self, operand: &Value<'_>) -> Self {
         match self {
             Self::Unspecified => operand.direction(),
             direction => direction,
@@ -1057,7 +1062,11 @@ fn parse_static_select_mode(
     }
 }
 
-fn format_string(catalog: &Catalog, value: &Value, direction: ValueDirection) -> ResolvedString {
+fn format_string(
+    catalog: &Catalog,
+    value: &Value<'_>,
+    direction: ValueDirection,
+) -> ResolvedString {
     if let Value::Int(value) = value {
         let text = format_i64(*value);
         return ResolvedString::from_integer(text.as_str(), *value, direction);
@@ -1069,7 +1078,7 @@ fn format_string(catalog: &Catalog, value: &Value, direction: ValueDirection) ->
     }
 }
 
-fn value_text<'a>(catalog: &'a Catalog, value: &'a Value) -> Option<&'a str> {
+fn value_text<'a>(catalog: &'a Catalog, value: &'a Value<'a>) -> Option<&'a str> {
     match value {
         Value::Str(value) => Some(value),
         Value::StrRef(id) => catalog.pool_string_opt(*id),
@@ -1083,7 +1092,7 @@ fn value_text<'a>(catalog: &'a Catalog, value: &'a Value) -> Option<&'a str> {
     }
 }
 
-fn operand(args: &[Value]) -> Result<&Value, FormatError> {
+fn operand<'a>(args: &'a [Value<'a>]) -> Result<&'a Value<'a>, FormatError> {
     match args.first() {
         None | Some(Value::FunctionFallback(_)) => Err(bad_operand()),
         Some(value) => Ok(value),
@@ -1091,13 +1100,13 @@ fn operand(args: &[Value]) -> Result<&Value, FormatError> {
 }
 
 /// Retain the original operand when reannotating a stored presentation.
-fn formatted(value: &Value, text: String, presentation: ResolvedPresentation) -> Value {
+fn formatted(value: &Value<'_>, text: String, presentation: ResolvedPresentation) -> OwnedValue {
     let source = match value {
         Value::Formatted(value) => &value.source,
         value => value,
     };
     Value::Formatted(Box::new(ResolvedFormatted::from_parts(
-        source.clone(),
+        source.clone().into_owned(),
         text,
         presentation,
     )))
@@ -1229,7 +1238,7 @@ fn push_owned_field(
     }
 }
 
-fn numeric_source(mut value: &Value) -> &Value {
+fn numeric_source<'a>(mut value: &'a Value<'a>) -> &'a Value<'a> {
     while let Value::Formatted(formatted) = value {
         value = &formatted.source;
     }
