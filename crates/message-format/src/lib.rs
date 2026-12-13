@@ -44,9 +44,15 @@
 //!
 //! let mut args = MessageArgs::new();
 //! args.insert("name", "World");
-//! assert_eq!(formatter.format_by_id("main", &args).unwrap(), "Hello World!");
+//! assert_eq!(formatter.format_by_id("main", &args).unwrap(), "Hello \u{2068}World\u{2069}!");
 //! # }
 //! ```
+//!
+//! By default the compiler isolates placeholders for bidirectional display.
+//! The two controls in the greeting are invisible. If your rendering system
+//! handles direction itself, set `default_bidi_isolation: false` in
+//! `CompileOptions` or pass `--no-bidi-isolation` to the CLI when compiling.
+//! Explicit `u:dir` annotations still apply.
 //!
 //! # Fall back across locales
 //!
@@ -73,7 +79,7 @@
 //! let mut formatter = bundle.formatter().unwrap();
 //! let mut args = MessageArgs::new();
 //! args.insert("name", "Ada");
-//! assert_eq!(formatter.format_by_id("main", &args).unwrap(), "Salut Ada");
+//! assert_eq!(formatter.format_by_id("main", &args).unwrap(), "Salut \u{2068}Ada\u{2069}");
 //! # }
 //! ```
 //!
@@ -284,7 +290,7 @@ mod tests {
         args.insert("name", "Ada");
         assert_eq!(
             formatter.format_by_id("main", &args).expect("format"),
-            "Salut Ada"
+            "Salut \u{2068}Ada\u{2069}"
         );
     }
 
@@ -324,7 +330,7 @@ mod tests {
 
         assert_eq!(
             formatter.format_by_id("main", &args).expect("format"),
-            "Hello Ada"
+            "Hello \u{2068}Ada\u{2069}"
         );
     }
 
@@ -354,7 +360,7 @@ mod tests {
         args.insert("name", "Ada");
         assert_eq!(
             formatter.format_by_id("main", &args).expect("format"),
-            "Olá Ada"
+            "Olá \u{2068}Ada\u{2069}"
         );
     }
 
@@ -408,7 +414,10 @@ mod tests {
         assert_eq!(fmt.format_by_id("main", &args).unwrap(), "Olá");
         assert_eq!(fmt.format_by_id("help", &args).unwrap(), "Help");
         args.insert("who", "Ada");
-        assert_eq!(fmt.format_by_id("bye", &args).unwrap(), "Bye Ada");
+        assert_eq!(
+            fmt.format_by_id("bye", &args).unwrap(),
+            "Bye \u{2068}Ada\u{2069}"
+        );
     }
 
     #[cfg(feature = "compile")]
@@ -484,7 +493,7 @@ mod tests {
         // interned and silently dropped, producing fallback "{$recipient}".
         assert_eq!(
             formatter.format_by_id("farewell", &args).expect("format"),
-            "Adeus Ada"
+            "Adeus \u{2068}Ada\u{2069}"
         );
     }
 
@@ -527,7 +536,10 @@ mod tests {
         formatter
             .format_to(welcome, &args, &mut rich, Some(&mut errors))
             .unwrap();
-        assert_eq!(rich.0, "Bonjour <b>Ada</b> {$extra}");
+        assert_eq!(
+            rich.0,
+            "Bonjour <b>\u{2068}Ada\u{2069}</b> \u{2068}{$extra}\u{2069}"
+        );
         assert_eq!(errors, [FormatError::MissingArg("extra".into())]);
 
         args.insert("extra", "!");
@@ -536,7 +548,7 @@ mod tests {
         formatter
             .format_to(welcome, &args, &mut text, Some(&mut errors))
             .unwrap();
-        assert_eq!(text, "FR: Bonjour Ada !");
+        assert_eq!(text, "FR: Bonjour \u{2068}Ada\u{2069} \u{2068}!\u{2069}");
         assert!(errors.is_empty());
     }
 
@@ -621,7 +633,7 @@ mod tests {
 
         let result = formatter.format_by_id("main", &args).expect("format");
 
-        assert_eq!(result, "1\u{202f}000\u{202f}000,5");
+        assert_eq!(result, "\u{2068}1\u{202f}000\u{202f}000,5\u{2069}");
     }
 
     #[cfg(feature = "compile")]
@@ -636,7 +648,7 @@ mod tests {
 
         assert_eq!(
             formatter.format_by_id("main", &args).expect("format"),
-            "1,000"
+            "\u{2068}1,000\u{2069}"
         );
     }
 }

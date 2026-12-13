@@ -218,7 +218,7 @@ fn local_fallback_reannotation_uses_current_variable_name() {
         ".local $a = {$missing}\n.local $b = {$a :number}\n{{{$b}}}",
         &[],
     );
-    assert_eq!(output.value, "{$b}");
+    assert_eq!(output.value, "\u{2068}{$b}\u{2069}");
     assert_errors_multiset(
         &output.errors,
         &[
@@ -235,6 +235,6 @@ fn local_fallback_aliases_use_each_variable_name() {
         ".local $a = {$missing}\n.local $b = {$a}\n{{{$a} {$b}}}",
         &[],
     );
-    assert_eq!(output.value, "{$a} {$b}");
+    assert_eq!(output.value, "\u{2068}{$a}\u{2069} \u{2068}{$b}\u{2069}");
     assert_errors_multiset(&output.errors, &[missing_arg("missing")]);
 }

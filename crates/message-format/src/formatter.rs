@@ -219,14 +219,14 @@ impl<'a> MessageFormatter<'a> {
     /// let mut errors = Vec::new();
     ///
     /// fmt.format_to(message, &args, &mut out, Some(&mut errors)).unwrap();
-    /// assert_eq!(out, "Hello {$name}!");
+    /// assert_eq!(out, "Hello \u{2068}{$name}\u{2069}!");
     /// assert!(matches!(errors.as_slice(), [FormatError::MissingArg(name)] if name == "name"));
     ///
     /// args.insert("name", "Ada");
     /// out.clear();
     /// errors.clear();
     /// fmt.format_to(message, &args, &mut out, Some(&mut errors)).unwrap();
-    /// assert_eq!(out, "Hello Ada!");
+    /// assert_eq!(out, "Hello \u{2068}Ada\u{2069}!");
     /// assert!(errors.is_empty());
     /// # }
     /// ```
@@ -260,7 +260,7 @@ impl<'a> MessageFormatter<'a> {
     /// let catalog = Catalog::compile_str("{$name}: {$count}").unwrap();
     /// let mut fmt = catalog.formatter_for_locale(&"en".parse().unwrap()).unwrap();
     /// let pairs = [("name", Value::from("Ada")), ("count", Value::from(3_i64))];
-    /// assert_eq!(fmt.format_named("main", pairs).unwrap(), "Ada: 3");
+    /// assert_eq!(fmt.format_named("main", pairs).unwrap(), "\u{2068}Ada\u{2069}: \u{2068}3\u{2069}");
     /// # }
     /// ```
     pub fn format_named<'v>(
@@ -327,7 +327,7 @@ impl<'a> MessageFormatter<'a> {
     /// let catalog = Catalog::compile_str("Hello {$name}!").unwrap();
     /// let mut fmt = catalog.formatter_for_locale(&"en".parse().unwrap()).unwrap();
     /// let args = MessageArgs::new();
-    /// assert_eq!(fmt.format_by_id("main", &args).unwrap(), "Hello {$name}!");
+    /// assert_eq!(fmt.format_by_id("main", &args).unwrap(), "Hello \u{2068}{$name}\u{2069}!");
     /// assert_eq!(fmt.format_by_id_strict("main", &args),
     ///            Err(FormatError::MissingArg("name".into())));
     /// # }
@@ -362,7 +362,7 @@ mod tests {
                 .chain([(tag.as_str(), value.as_str())]);
             assert_eq!(
                 fmt.format_named_strict("main", pairs).unwrap(),
-                "last middle last"
+                "\u{2068}last\u{2069} \u{2068}middle\u{2069} \u{2068}last\u{2069}"
             );
         }
     }
@@ -375,7 +375,10 @@ mod tests {
             .unwrap();
         let mut input = [Some(("a", "A")), None, Some(("b", "B"))].into_iter();
         let pairs = core::iter::from_fn(|| input.next().flatten());
-        assert_eq!(fmt.format_named("main", pairs).unwrap(), "A {$b}");
+        assert_eq!(
+            fmt.format_named("main", pairs).unwrap(),
+            "\u{2068}A\u{2069} \u{2068}{$b}\u{2069}"
+        );
         assert_eq!(input.next(), Some(Some(("b", "B"))));
         assert_eq!(
             fmt.format_named_strict("main", [("a", "A")]),
@@ -399,11 +402,17 @@ mod tests {
             fmt.format_strict(message, &args),
             Err(FormatError::MissingArg("first".into()))
         );
-        assert_eq!(fmt.format(message, &args).unwrap(), "{$first} {$last}");
+        assert_eq!(
+            fmt.format(message, &args).unwrap(),
+            "\u{2068}{$first}\u{2069} \u{2068}{$last}\u{2069}"
+        );
         args.push("first", "Ada");
         args.push("last", "Lovelace");
         args.push("unused", true);
-        assert_eq!(fmt.format_strict(message, &args).unwrap(), "Ada Lovelace");
+        assert_eq!(
+            fmt.format_strict(message, &args).unwrap(),
+            "\u{2068}Ada\u{2069} \u{2068}Lovelace\u{2069}"
+        );
         assert_eq!(
             fmt.format_by_id_strict("unknown", &args),
             Err(FormatError::UnknownMessageId("unknown".into()))

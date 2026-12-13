@@ -236,7 +236,14 @@ mod tests {
                 "2 1.00",
             ),
         ] {
-            let catalog = runtime::Catalog::compile_str(source).unwrap();
+            let catalog = runtime::Catalog::compile(
+                source,
+                crate::compiler::CompileOptions {
+                    default_bidi_isolation: false,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
             let mut facade = catalog.formatter_for_locale(&locale).unwrap();
             let host = runtime::BuiltinHost::new(&locale).unwrap();
             let mut formatter = runtime::Formatter::new(&catalog, host).unwrap();

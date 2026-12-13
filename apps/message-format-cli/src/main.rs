@@ -56,7 +56,7 @@ fn run(args: impl IntoIterator<Item = String>) -> Result<RunOutcome, String> {
             source_map_output,
             functions_manifest,
             check_only,
-            literal_deduplication,
+            options,
             literal_stats,
         } => {
             compile_command(
@@ -66,7 +66,7 @@ fn run(args: impl IntoIterator<Item = String>) -> Result<RunOutcome, String> {
                 source_map_output.as_deref(),
                 functions_manifest.as_deref(),
                 check_only,
-                literal_deduplication,
+                options,
                 literal_stats,
             )?;
             Ok(RunOutcome::Done)
@@ -84,7 +84,7 @@ enum Command {
         source_map_output: Option<PathBuf>,
         functions_manifest: Option<PathBuf>,
         check_only: bool,
-        literal_deduplication: LiteralDeduplication,
+        options: CompileOptions,
         literal_stats: bool,
     },
 }
@@ -120,7 +120,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Command, String>
     let mut source_map_output = None;
     let mut functions_manifest = None;
     let mut check_only = false;
-    let mut literal_deduplication = LiteralDeduplication::Enabled;
+    let mut options = CompileOptions::default();
     let mut literal_stats = false;
 
     while let Some(arg) = args.next() {
@@ -152,11 +152,14 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Command, String>
             "--check" => {
                 check_only = true;
             }
+            "--no-bidi-isolation" => {
+                options.default_bidi_isolation = false;
+            }
             "--no-lits-dedup" => {
-                literal_deduplication = LiteralDeduplication::Disabled;
+                options.literal_deduplication = LiteralDeduplication::Disabled;
             }
             "--measure-lits-dedup" => {
-                literal_deduplication = LiteralDeduplication::MeasureOnly;
+                options.literal_deduplication = LiteralDeduplication::MeasureOnly;
             }
             "--literal-stats" => {
                 literal_stats = true;
@@ -187,7 +190,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Command, String>
         source_map_output,
         functions_manifest,
         check_only,
-        literal_deduplication,
+        options,
         literal_stats,
     })
 }
@@ -199,7 +202,7 @@ fn compile_command(
     source_map_output: Option<&Path>,
     functions_manifest: Option<&Path>,
     check_only: bool,
-    literal_deduplication: LiteralDeduplication,
+    options: CompileOptions,
     literal_stats: bool,
 ) -> Result<(), String> {
     let manifest = if let Some(path) = functions_manifest {
@@ -210,19 +213,16 @@ fn compile_command(
 
     let compiled = match input_format {
         InputFormat::ResourceToml => {
-            compile_toml_resource_inputs(input_paths, manifest.as_ref(), literal_deduplication)
+            compile_toml_resource_inputs(input_paths, manifest.as_ref(), options)
         }
-        InputFormat::JsonFlat => compile_json_resource_inputs(
-            input_paths,
-            manifest.as_ref(),
-            JsonProfile::Flat,
-            literal_deduplication,
-        ),
+        InputFormat::JsonFlat => {
+            compile_json_resource_inputs(input_paths, manifest.as_ref(), JsonProfile::Flat, options)
+        }
         InputFormat::JsonChrome => compile_json_resource_inputs(
             input_paths,
             manifest.as_ref(),
             JsonProfile::Chrome,
-            literal_deduplication,
+            options,
         ),
     };
     if compiled.has_errors() {
@@ -265,14 +265,14 @@ fn compile_command(
 fn compile_toml_resource_inputs(
     input_paths: &[PathBuf],
     manifest: Option<&FunctionManifest>,
-    literal_deduplication: LiteralDeduplication,
+    options: CompileOptions,
 ) -> CompileReport {
     compile_resource_inputs(
         input_paths,
         manifest,
         parse_resource_toml,
         "resource-toml",
-        literal_deduplication,
+        options,
     )
 }
 
@@ -295,7 +295,7 @@ fn compile_json_resource_inputs(
     input_paths: &[PathBuf],
     manifest: Option<&FunctionManifest>,
     profile: JsonProfile,
-    literal_deduplication: LiteralDeduplication,
+    options: CompileOptions,
 ) -> CompileReport {
     let label = match profile {
         JsonProfile::Flat => "json-flat",
@@ -306,7 +306,7 @@ fn compile_json_resource_inputs(
         manifest,
         |name, source| parse_json_resource(name, source, profile),
         label,
-        literal_deduplication,
+        options,
     )
 }
 
@@ -315,7 +315,7 @@ fn compile_resource_inputs<E>(
     manifest: Option<&FunctionManifest>,
     parse: impl Fn(String, &str) -> Result<ResourceInput, E>,
     label: &str,
-    literal_deduplication: LiteralDeduplication,
+    options: CompileOptions,
 ) -> CompileReport
 where
     E: std::fmt::Display,
@@ -349,10 +349,6 @@ where
         }
     }
 
-    let options = CompileOptions {
-        literal_deduplication,
-        ..CompileOptions::default()
-    };
     let mut report = if let Some(manifest) = manifest {
         compile_resources_with_manifest(inputs, options, manifest)
     } else {
@@ -472,13 +468,13 @@ fn json_escape(value: &str) -> String {
 
 fn usage() -> String {
     String::from(
-        "usage:\n  message-format-cli compile [--check] [--literal-stats] [--no-lits-dedup|--measure-lits-dedup] --input-format resource-toml|json-flat|json-chrome [-o OUTPUT] [--source-map PATH] [--functions PATH] INPUT...",
+        "usage:\n  message-format-cli compile [--check] [--no-bidi-isolation] [--literal-stats] [--no-lits-dedup|--measure-lits-dedup] --input-format resource-toml|json-flat|json-chrome [-o OUTPUT] [--source-map PATH] [--functions PATH] INPUT...",
     )
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Command, InputFormat, LiteralDeduplication, parse_args, run};
+    use super::{Command, CompileOptions, InputFormat, LiteralDeduplication, parse_args, run};
     use std::path::{Path, PathBuf};
     use std::{
         fs,
@@ -529,7 +525,7 @@ mod tests {
                 source_map_output: Some(PathBuf::from("out.map.json")),
                 functions_manifest: Some(PathBuf::from("functions.toml")),
                 check_only: true,
-                literal_deduplication: LiteralDeduplication::Enabled,
+                options: CompileOptions::default(),
                 literal_stats: false,
             }
         );
@@ -541,6 +537,7 @@ mod tests {
             String::from("compile"),
             String::from("--literal-stats"),
             String::from("--measure-lits-dedup"),
+            String::from("--no-bidi-isolation"),
             String::from("--input-format"),
             String::from("resource-toml"),
             String::from("messages.toml"),
@@ -556,7 +553,10 @@ mod tests {
                 source_map_output: None,
                 functions_manifest: None,
                 check_only: false,
-                literal_deduplication: LiteralDeduplication::MeasureOnly,
+                options: CompileOptions {
+                    literal_deduplication: LiteralDeduplication::MeasureOnly,
+                    default_bidi_isolation: false
+                },
                 literal_stats: true,
             }
         );
@@ -581,7 +581,7 @@ mod tests {
                 source_map_output: None,
                 functions_manifest: None,
                 check_only: false,
-                literal_deduplication: LiteralDeduplication::Enabled,
+                options: CompileOptions::default(),
                 literal_stats: false,
             }
         );
@@ -606,7 +606,7 @@ mod tests {
                 source_map_output: None,
                 functions_manifest: None,
                 check_only: false,
-                literal_deduplication: LiteralDeduplication::Enabled,
+                options: CompileOptions::default(),
                 literal_stats: false,
             }
         );

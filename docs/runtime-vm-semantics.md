@@ -62,11 +62,19 @@ Failure state is attached to the value rather than to the following instruction.
 failure from a missing or propagated operand, preventing duplicate selector
 diagnostics while retaining the current expression's fallback text.
 Resolved strings retain raw text and any requested direction metadata
-separately. Later annotations consume the raw text. When default isolation
-is enabled, the compiler emits `OutArgIsolated`, `OutExprIsolated` or
-`OutValIsolated` at the output site. The VM wraps the same sink events in
-first-strong and pop-directional isolates. A resolved string with explicit
-direction supplies its own controls, so it receives only one pair.
+separately. Later annotations consume the raw text. The compiler defaults to
+`OutArgIsolated`, `OutExprIsolated` and `OutValIsolated` at output sites.
+Unknown text direction, including expression fallback, uses first-strong
+isolation. Locale-formatted output uses `Host::locale_direction()`. Left-to-right
+output in a left-to-right locale needs no controls, right-to-left output uses
+a right-to-left isolate, and an unknown locale direction uses first-strong
+isolation. Explicit direction supplies its own controls exactly once.
+Direct output applies these rules when the host writes the expression, so
+failed calls never leave a dangling isolate.
+
+Set `CompileOptions::default_bidi_isolation` to `false` or pass
+`--no-bidi-isolation` to the CLI for destinations that handle direction
+themselves. Explicit direction annotations still apply.
 
 Optionless built-in `:string` resolution uses `ResolveString`, so its semantic
 text and fallback behavior do not depend on a host implementation. A single

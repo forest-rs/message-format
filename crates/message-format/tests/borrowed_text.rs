@@ -40,7 +40,7 @@ fn host_receives_original_operand_and_dynamic_option() {
     args.push("title", title.as_str()).unwrap();
     let mut out = String::new();
     formatter.format_to(message, &args, &mut out, None).unwrap();
-    assert_eq!(out, name);
+    assert_eq!(out, format!("\u{2068}{name}\u{2069}"));
 }
 
 #[test]
@@ -53,7 +53,10 @@ fn input_and_formatter_lifetimes_are_independent() {
         .formatter_for_locale(&"en".parse().unwrap())
         .unwrap();
     let message = fmt.prepare("main", ["kind", "name"]).unwrap();
-    for (kind, expected) in [("formal", "Hello Ada"), ("casual", "Hi Ada")] {
+    for (kind, expected) in [
+        ("formal", "Hello \u{2068}Ada\u{2069}"),
+        ("casual", "Hi \u{2068}Ada\u{2069}"),
+    ] {
         let kind = String::from(kind);
         let name = String::from("Ada");
         let mut args = MessageArgs::new();
@@ -96,7 +99,7 @@ fn owned_values_can_share_a_buffer_with_short_lived_input() {
         args.push("name", text.as_str());
         assert_eq!(
             fmt.format_by_id_strict("main", &args).unwrap(),
-            format!("Ada {number}")
+            format!("\u{2068}Ada\u{2069} \u{2068}{number}\u{2069}")
         );
     }
 }

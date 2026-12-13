@@ -35,9 +35,9 @@ fn main() -> Result<(), Box<dyn Error>> {
 fn regional_catalog_overrides_only_its_own_messages() -> Result<(), Box<dyn Error>> {
     let catalogs = load()?;
     for (locale, welcome) in [
-        ("fr", "Bonjour Ada !"),
-        ("fr-CA", "Allô Ada !"),
-        ("de", "Bonjour Ada !"),
+        ("fr", "Bonjour \u{2068}Ada\u{2069} !"),
+        ("fr-CA", "Allô \u{2068}Ada\u{2069} !"),
+        ("de", "Bonjour \u{2068}Ada\u{2069} !"),
     ] {
         let mut messages = Messages::new(catalogs.formatter(&locale.parse()?)?);
         assert_eq!(messages.welcome("Ada")?, welcome);
@@ -57,7 +57,10 @@ fn messages_reuse_bindings_across_calls_and_recover_after_errors() -> Result<(),
     messages.set_fuel(None);
     for name in ["Ada", "Lou"] {
         let input = name.to_owned();
-        assert_eq!(messages.welcome(&input)?, format!("Bonjour {name} !"));
+        assert_eq!(
+            messages.welcome(&input)?,
+            format!("Bonjour \u{2068}{name}\u{2069} !")
+        );
     }
     Ok(())
 }

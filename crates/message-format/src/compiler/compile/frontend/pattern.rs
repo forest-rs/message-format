@@ -29,15 +29,6 @@ pub(super) fn lower_pattern_node_to_parts(
         return Err(CompileError::invalid_expr(line));
     }
     let pattern_source = &source[pattern.span.clone()];
-    if pattern_source.trim() == "." {
-        let (line, col) = ctx.position();
-        return Err(CompileError::invalid_expr_detail(
-            line,
-            col,
-            "pattern content",
-            "\".\"",
-        ));
-    }
     let (line, _) = ctx.position();
     validate_balanced_braces(pattern_source, line)?;
 

@@ -120,7 +120,7 @@ pub use compile::{
     compile_inputs_with_manifest, compile_resources, compile_resources_with_manifest, compile_str,
     compile_with_manifest,
 };
-pub use emit::escape_text;
+pub use emit::{escape_fragment, escape_text};
 pub use manifest::{
     FunctionManifest, FunctionOperandKind, FunctionOptionSchema, FunctionOptionValueKind,
     FunctionSchema, FunctionSelectorKeyKind, ManifestParseError,

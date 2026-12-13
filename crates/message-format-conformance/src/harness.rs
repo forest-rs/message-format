@@ -11,7 +11,7 @@ use crate::{
 };
 use message_format::{
     Locale,
-    compiler::{CompileOptions, compile, compile_str},
+    compiler::{CompileOptions, compile},
     runtime::{Catalog, Formatter, HostFn, NoopHost, Value},
 };
 use serde::Deserialize;
@@ -46,7 +46,15 @@ fn run_case(case: &Case) -> Result<(), String> {
         .strip_suffix("\r\n")
         .or_else(|| case.source.strip_suffix('\n'))
         .unwrap_or(case.source);
-    let bytes = compile_str(source).map_err(|err| format!("compile failed: {err:?}"))?;
+    // These host fixtures compare the expression text without display controls.
+    let bytes = compile(
+        source,
+        CompileOptions {
+            default_bidi_isolation: false,
+            ..CompileOptions::default()
+        },
+    )
+    .map_err(|err| format!("compile failed: {err:?}"))?;
     let catalog = Catalog::from_bytes(&bytes).map_err(|err| format!("catalog failed: {err:?}"))?;
     let args = resolve_case_args(&catalog, &case.args)?;
 
@@ -666,6 +674,7 @@ fn expected_errors_match(expected: Option<&[WgError]>, actual: &[&'static str]) 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use message_format::compiler::compile_str;
     use message_format::runtime::{FormatError, MessageFunctionError, UnsupportedOperation};
 
     fn wg_tests_root() -> Option<std::path::PathBuf> {
