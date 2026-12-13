@@ -170,14 +170,23 @@ impl CatalogTables {
             return Err(CatalogError::ChunkOutOfBounds);
         };
 
-        let mut chunks = Vec::with_capacity(chunk_count);
+        // The writer emits at most five chunks. Extended tables must also
+        // check unknown chunks for overlap, so retain space for every range.
+        let mut inline = [const { 0..0 }; 5];
+        let mut extended;
+        let chunks = if let Some(ranges) = inline.get_mut(..chunk_count) {
+            ranges
+        } else {
+            extended = alloc::vec![0..0; chunk_count];
+            &mut extended[..]
+        };
         let mut strings_range = None;
         let mut msgs_range = None;
         let mut code_range = None;
         let mut lits_range = None;
         let mut func_range = None;
 
-        for entry in chunk_table {
+        for (entry, slot) in chunk_table.iter().zip(chunks.iter_mut()) {
             let tag: [u8; 4] = entry[0..4].try_into().unwrap();
             let offset = u32::from_le_bytes(entry[4..8].try_into().unwrap()) as usize;
             let length = u32::from_le_bytes(entry[8..12].try_into().unwrap()) as usize;
@@ -211,7 +220,7 @@ impl CatalogTables {
                 _ => {}
             };
 
-            chunks.push(range);
+            *slot = range;
         }
         if has_overlapping_chunks(chunks) {
             return Err(CatalogError::ChunkOutOfBounds);
@@ -777,16 +786,9 @@ fn stack_effect(code: &[u8], decoded: vm::Decoded) -> (u32, u32) {
     }
 }
 
-fn has_overlapping_chunks(mut ranges: Vec<Range<usize>>) -> bool {
+fn has_overlapping_chunks(ranges: &mut [Range<usize>]) -> bool {
     ranges.sort_by_key(|range| range.start);
-    for pair in ranges.windows(2) {
-        let left = &pair[0];
-        let right = &pair[1];
-        if left.end > right.start {
-            return true;
-        }
-    }
-    false
+    ranges.windows(2).any(|pair| pair[0].end > pair[1].start)
 }
 
 #[derive(Default)]
@@ -2430,70 +2432,31 @@ mod tests {
     }
 
     #[test]
-    fn unknown_chunk_tag_is_ignored() {
-        let code = [Opcode::Halt as u8];
-        let bytes = build_catalog(
-            &["main"],
-            "",
-            &[MessageEntry {
-                name_str_id: 0,
-                entry_pc: 0,
-            }],
-            &code,
-        );
-
-        // Rebuild with an extra unknown chunk by patching the binary:
-        // 1. Parse the original to get chunk table structure.
-        // 2. Insert a new chunk entry + payload.
-        let orig_chunk_count = u32::from_le_bytes(bytes[16..20].try_into().unwrap());
-        let extra_payload = b"unknown data";
-        let extra_tag = *b"XTRA";
-
-        // New binary: header + (orig_chunk_count+1) chunk entries + original payloads + extra payload.
-        let new_chunk_count = orig_chunk_count + 1;
-        let old_table_end = HEADER_LEN + (orig_chunk_count as usize * CHUNK_ENTRY_LEN);
-        let shift = CHUNK_ENTRY_LEN; // extra entry shifts payloads
-        let shift_u32 = u32::try_from(shift).expect("shift must fit into u32");
-
-        let mut patched = Vec::new();
-        // Copy header, update chunk_count.
-        patched.extend_from_slice(&bytes[..16]);
-        patched.extend_from_slice(&new_chunk_count.to_le_bytes());
-        patched.extend_from_slice(&bytes[20..24]);
-
-        // Copy original chunk table entries, shifting each payload offset.
-        for i in 0..orig_chunk_count as usize {
-            let entry_start = HEADER_LEN + i * CHUNK_ENTRY_LEN;
-            let tag = &bytes[entry_start..entry_start + 4];
-            let orig_off =
-                u32::from_le_bytes(bytes[entry_start + 4..entry_start + 8].try_into().unwrap());
-            let len = &bytes[entry_start + 8..entry_start + 12];
-            let reserved = &bytes[entry_start + 12..entry_start + 16];
-            patched.extend_from_slice(tag);
-            patched.extend_from_slice(&(orig_off + shift_u32).to_le_bytes());
-            patched.extend_from_slice(len);
-            patched.extend_from_slice(reserved);
+    fn extended_chunk_tables_check_unknown_chunks_for_overlap() {
+        // Insert a sixth entry and shift all five existing payloads by one slot.
+        let mut bytes = include_bytes!("testdata/catalog-v1.mfcat").to_vec();
+        let extra = chunk_entry_offset(5);
+        bytes[16..20].copy_from_slice(&6_u32.to_le_bytes());
+        bytes.splice(extra..extra, [0; CHUNK_ENTRY_LEN]);
+        for i in 0..5 {
+            let pos = chunk_entry_offset(i) + 4;
+            let offset = read_u32(&bytes, pos).unwrap() + u32::try_from(CHUNK_ENTRY_LEN).unwrap();
+            bytes[pos..pos + 4].copy_from_slice(&offset.to_le_bytes());
         }
+        let end = u32::try_from(bytes.len()).unwrap();
+        bytes[extra..extra + 4].copy_from_slice(b"XTRA");
+        bytes[extra + 4..extra + 8].copy_from_slice(&end.to_le_bytes());
+        bytes[extra + 8..extra + 12].copy_from_slice(&1_u32.to_le_bytes());
+        bytes.push(0);
+        let catalog = Catalog::from_bytes(&bytes).unwrap();
+        assert!(catalog.message_pc("greeting").is_some());
 
-        // Append extra chunk table entry pointing after all original payloads.
-        let extra_offset =
-            u32::try_from(bytes.len() + shift).expect("catalog bytes must fit into u32");
-        patched.extend_from_slice(&extra_tag);
-        patched.extend_from_slice(&extra_offset.to_le_bytes());
-        patched.extend_from_slice(
-            &u32::try_from(extra_payload.len())
-                .expect("extra payload length must fit into u32")
-                .to_le_bytes(),
+        let first = read_u32(&bytes, chunk_entry_offset(0) + 4).unwrap();
+        bytes[extra + 4..extra + 8].copy_from_slice(&first.to_le_bytes());
+        assert_eq!(
+            Catalog::from_bytes(&bytes).unwrap_err(),
+            CatalogError::ChunkOutOfBounds
         );
-        patched.extend_from_slice(&0_u32.to_le_bytes());
-
-        // Copy original payloads.
-        patched.extend_from_slice(&bytes[old_table_end..]);
-        // Append extra payload.
-        patched.extend_from_slice(extra_payload);
-
-        let catalog = Catalog::from_bytes(&patched).expect("unknown chunk should be ignored");
-        assert_eq!(catalog.message_pc("main"), Some(0));
     }
 
     #[test]
