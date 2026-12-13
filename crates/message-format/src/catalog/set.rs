@@ -63,6 +63,15 @@ impl CatalogSet {
         Ok(Self { catalogs, source })
     }
 
+    /// The authored translations in input order, including the source once.
+    ///
+    /// Use this to list available locales or inspect message coverage.
+    /// Fallback does not add an entry for `und` or any other locale.
+    #[must_use]
+    pub fn catalogs(&self) -> &[LocalizedCatalog] {
+        &self.catalogs
+    }
+
     /// Look up an exact locale without fallback. Use with
     /// [`MessageFormatter::from_lookup`] for application-specific aliases.
     #[must_use]
@@ -127,6 +136,17 @@ mod tests {
     use crate::MessageArgs;
 
     const BYTES: &[u8] = include_bytes!("../runtime/testdata/catalog-v1.mfcat");
+
+    #[test]
+    fn authored_catalogs_preserve_order_without_synthetic_fallback() {
+        let set = CatalogSet::from_static("en", &[("fr", BYTES), ("en", BYTES)]).unwrap();
+        let [first, second] = set.catalogs() else {
+            panic!("expected two authored locales")
+        };
+        assert_eq!(first.locale, "fr".parse::<Locale>().unwrap());
+        assert!(core::ptr::eq(&second.catalog, set.source()));
+        assert!(set.get(&"und".parse().unwrap()).is_none());
+    }
 
     #[test]
     fn source_supplies_text_while_request_controls_numbers() {
