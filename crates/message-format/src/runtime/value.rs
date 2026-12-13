@@ -3,8 +3,13 @@
 
 //! Runtime value and argument model.
 
-use alloc::string::ToString;
-use alloc::{boxed::Box, collections::BTreeMap, string::String, vec::Vec};
+use alloc::{
+    borrow::Cow,
+    boxed::Box,
+    collections::BTreeMap,
+    string::{String, ToString},
+    vec::Vec,
+};
 use core::{error::Error, fmt, num::NonZeroU8, ops::Range};
 
 use crate::common::text::normalized_name;
@@ -20,14 +25,24 @@ use icu_normalizer::ComposingNormalizer;
 /// String-pool identifier.
 pub type StrId = u32;
 
+/// A result independent of the caller's input buffers.
+///
+/// Hosts may return a moved [`String`], a static string, or an input
+/// converted with [`Value::into_owned`]. Catalog IDs still refer to the
+/// catalog that supplied them.
+pub type OwnedValue = Value<'static>;
+
 /// Runtime value model used by the VM.
+///
+/// [`Value::from`] borrows a `&str` and takes ownership of a `String`.
+/// Use [`Self::into_owned`] to keep a value beyond its input's lifetime.
 ///
 /// `Value::Float` is used for locale-aware default interpolation paths.
 /// [`Value::Number`] can also originate directly from an owned or borrowed
 /// [`fixed_decimal::Decimal`] parameter. Direct decimal parameters retain
 /// their sign, magnitude, and trailing zeros.
 #[derive(Debug, Clone, PartialEq)]
-pub enum Value {
+pub enum Value<'a> {
     /// No value.
     Null,
     /// Boolean scalar.
@@ -36,8 +51,8 @@ pub enum Value {
     Int(i64),
     /// Floating-point scalar.
     Float(f64),
-    /// Owned UTF-8 string.
-    Str(String),
+    /// UTF-8 input borrowed for one call or stored as an owned string.
+    Str(Cow<'a, str>),
     /// String resolved by the `string` function, retaining direction metadata.
     String(ResolvedString),
     /// Reference to a catalog string-pool entry.
@@ -78,7 +93,7 @@ pub enum Value {
 /// Output of a built-in formatter with its source value intact.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ResolvedFormatted {
-    pub(crate) source: Value,
+    pub(crate) source: OwnedValue,
     pub(crate) formatted: String,
     pub(crate) direction: ValueDirection,
     pub(crate) presentation: ResolvedPresentation,
@@ -151,7 +166,7 @@ pub(crate) enum CurrencySign {
 
 impl ResolvedFormatted {
     pub(crate) fn from_parts(
-        source: Value,
+        source: OwnedValue,
         formatted: String,
         presentation: ResolvedPresentation,
     ) -> Self {
@@ -187,7 +202,28 @@ impl ResolvedFormatted {
     }
 }
 
-impl Value {
+impl Value<'_> {
+    /// Move the value into independent storage, copying only borrowed text.
+    #[must_use]
+    pub fn into_owned(self) -> OwnedValue {
+        match self {
+            Self::Str(text) => Value::Str(Cow::Owned(text.into_owned())),
+            Self::Null => Value::Null,
+            Self::Bool(v) => Value::Bool(v),
+            Self::Int(v) => Value::Int(v),
+            Self::Float(v) => Value::Float(v),
+            Self::String(v) => Value::String(v),
+            Self::StrRef(id) => Value::StrRef(id),
+            Self::Fallback(id) => Value::Fallback(id),
+            Self::FunctionFallback(id) => Value::FunctionFallback(id),
+            Self::LitRef { off, len } => Value::LitRef { off, len },
+            Self::Number(v) => Value::Number(v),
+            Self::Formatted(v) => Value::Formatted(v),
+            #[cfg(any(test, feature = "conformance"))]
+            Self::ResolvedSelect(v) => Value::ResolvedSelect(v),
+        }
+    }
+
     pub(crate) fn direction(&self) -> ValueDirection {
         match self {
             Self::String(value) => value.direction,
@@ -500,7 +536,8 @@ impl Error for ArgNameError {}
 /// Convenience argument buffer that resolves `&str` names through a borrowed
 /// catalog and stores the resulting [`StrId`] pairs for reuse.
 ///
-/// This is an ergonomic layer on top of the runtime's id-keyed [`Args`] model.
+/// The buffer can borrow text alongside its catalog. Pass a `String` by
+/// value to move it into the buffer, or a `&str` to borrow it.
 /// [`MessageArgs::insert`] and [`MessageArgs::push`] compare names using Unicode
 /// canonical equivalence (NFC). Case and argument values are preserved.
 /// Pass this buffer directly as [`Args`] to resolve alternate spellings in
@@ -519,7 +556,7 @@ impl Error for ArgNameError {}
 #[derive(Debug)]
 pub struct MessageArgs<'a> {
     catalog: &'a Catalog,
-    values: Vec<(StrId, Value)>,
+    values: Vec<(StrId, Value<'a>)>,
 }
 
 impl<'a> MessageArgs<'a> {
@@ -545,8 +582,8 @@ impl<'a> MessageArgs<'a> {
     pub fn insert(
         &mut self,
         name: &str,
-        value: impl Into<Value>,
-    ) -> Result<Option<Value>, ArgNameError> {
+        value: impl Into<Value<'a>>,
+    ) -> Result<Option<Value<'a>>, ArgNameError> {
         let key = self
             .catalog
             .argument_id(name)
@@ -555,7 +592,7 @@ impl<'a> MessageArgs<'a> {
     }
 
     /// Appends one argument by name and ignores any replaced value.
-    pub fn push(&mut self, name: &str, value: impl Into<Value>) -> Result<(), ArgNameError> {
+    pub fn push(&mut self, name: &str, value: impl Into<Value<'a>>) -> Result<(), ArgNameError> {
         let _ = self.insert(name, value)?;
         Ok(())
     }
@@ -564,7 +601,7 @@ impl<'a> MessageArgs<'a> {
     ///
     /// When looking up a value, an exact ID takes precedence over any
     /// canonically equivalent name.
-    pub fn insert_id(&mut self, key: StrId, value: Value) -> Option<Value> {
+    pub fn insert_id(&mut self, key: StrId, value: Value<'a>) -> Option<Value<'a>> {
         if let Some((_, existing)) = self.values.iter_mut().find(|(id, _)| *id == key) {
             return Some(core::mem::replace(existing, value));
         }
@@ -577,13 +614,13 @@ impl<'a> MessageArgs<'a> {
         self.values.clear();
     }
 
-    /// Returns the buffered `(StrId, Value)` pairs as a slice.
-    pub fn as_slice(&self) -> &[(StrId, Value)] {
+    /// Returns the buffered `(StrId, Value<'a>)` pairs as a slice.
+    pub fn as_slice(&self) -> &[(StrId, Value<'a>)] {
         self.values.as_slice()
     }
 
-    /// Consumes the buffer and returns the owned `(StrId, Value)` pairs.
-    pub fn into_vec(self) -> Vec<(StrId, Value)> {
+    /// Consumes the buffer. Borrowed strings still refer to their input.
+    pub fn into_vec(self) -> Vec<(StrId, Value<'a>)> {
         self.values
     }
 }
@@ -610,8 +647,8 @@ impl Catalog {
     pub(crate) fn equivalent_argument<'a>(
         &self,
         key: StrId,
-        mut values: impl Iterator<Item = (StrId, &'a Value)>,
-    ) -> Option<&'a Value> {
+        mut values: impl Iterator<Item = (StrId, &'a Value<'a>)>,
+    ) -> Option<&'a Value<'a>> {
         let name = self.pool_string_opt(key)?;
         let ascii = name.is_ascii();
         let nfc = ComposingNormalizer::new_nfc();
@@ -632,37 +669,38 @@ impl Catalog {
 /// Resolve argument names to [`StrId`] once from a [`Catalog`]
 /// and reuse those ids across formatting calls.
 pub trait Args {
-    /// Returns a borrowed value for a given argument id.
-    fn get_ref(&self, key: StrId) -> Option<&Value>;
+    /// Returns a borrowed value for a given argument ID. Any text in the
+    /// value only needs to live as long as this borrow.
+    fn get_ref(&self, key: StrId) -> Option<&Value<'_>>;
 }
 
-impl Args for [(StrId, Value)] {
-    fn get_ref(&self, key: StrId) -> Option<&Value> {
+impl Args for [(StrId, Value<'_>)] {
+    fn get_ref(&self, key: StrId) -> Option<&Value<'_>> {
         self.iter()
             .find_map(|(id, value)| (*id == key).then_some(value))
     }
 }
 
-impl Args for Vec<(StrId, Value)> {
-    fn get_ref(&self, key: StrId) -> Option<&Value> {
+impl Args for Vec<(StrId, Value<'_>)> {
+    fn get_ref(&self, key: StrId) -> Option<&Value<'_>> {
         Args::get_ref(self.as_slice(), key)
     }
 }
 
-impl Args for BTreeMap<StrId, Value> {
-    fn get_ref(&self, key: StrId) -> Option<&Value> {
+impl Args for BTreeMap<StrId, Value<'_>> {
+    fn get_ref(&self, key: StrId) -> Option<&Value<'_>> {
         self.get(&key)
     }
 }
 
-impl<const N: usize> Args for [(StrId, Value); N] {
-    fn get_ref(&self, key: StrId) -> Option<&Value> {
+impl<const N: usize> Args for [(StrId, Value<'_>); N] {
+    fn get_ref(&self, key: StrId) -> Option<&Value<'_>> {
         Args::get_ref(self.as_slice(), key)
     }
 }
 
 impl Args for MessageArgs<'_> {
-    fn get_ref(&self, key: StrId) -> Option<&Value> {
+    fn get_ref(&self, key: StrId) -> Option<&Value<'_>> {
         if let Some(value) = Args::get_ref(self.values.as_slice(), key) {
             return Some(value);
         }
@@ -671,39 +709,37 @@ impl Args for MessageArgs<'_> {
     }
 }
 
-impl From<String> for Value {
+impl From<String> for Value<'_> {
     fn from(value: String) -> Self {
-        Self::Str(value)
+        Self::Str(Cow::Owned(value))
     }
 }
 
-impl From<&str> for Value {
-    fn from(value: &str) -> Self {
-        // User-provided strings are still owned in the runtime input model.
-        // Borrowed caller text would require a separate input value view type.
-        Self::Str(value.into())
+impl<'a, 's: 'a> From<&'s str> for Value<'a> {
+    fn from(value: &'s str) -> Self {
+        Self::Str(Cow::Borrowed(value))
     }
 }
 
-impl From<bool> for Value {
+impl From<bool> for Value<'_> {
     fn from(value: bool) -> Self {
         Self::Bool(value)
     }
 }
 
-impl From<i64> for Value {
+impl From<i64> for Value<'_> {
     fn from(value: i64) -> Self {
         Self::Int(value)
     }
 }
 
-impl From<f64> for Value {
+impl From<f64> for Value<'_> {
     fn from(value: f64) -> Self {
         Self::Float(value)
     }
 }
 
-impl From<Decimal> for Value {
+impl From<Decimal> for Value<'_> {
     fn from(value: Decimal) -> Self {
         Self::Number(ResolvedNumber::new(
             NumberValue::Decimal(Box::new(value)),
@@ -714,7 +750,7 @@ impl From<Decimal> for Value {
     }
 }
 
-impl From<&Decimal> for Value {
+impl From<&Decimal> for Value<'_> {
     fn from(value: &Decimal) -> Self {
         Self::from(value.clone())
     }

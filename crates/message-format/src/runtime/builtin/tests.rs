@@ -119,9 +119,9 @@ impl TestBuiltinHost {
     fn call(
         &mut self,
         fn_id: u16,
-        args: &[Value],
+        args: &[Value<'_>],
         opts: FunctionOptions<'_>,
-    ) -> Result<Value, HostCallError> {
+    ) -> Result<OwnedValue, HostCallError> {
         Host::call(
             &mut self.host,
             &self.catalog,
@@ -136,9 +136,9 @@ impl TestBuiltinHost {
     fn call_select(
         &mut self,
         fn_id: u16,
-        args: &[Value],
+        args: &[Value<'_>],
         opts: FunctionOptions<'_>,
-    ) -> Result<Value, HostCallError> {
+    ) -> Result<OwnedValue, HostCallError> {
         Host::call_select(
             &mut self.host,
             &self.catalog,
@@ -150,7 +150,11 @@ impl TestBuiltinHost {
         )
     }
 
-    fn project_select(&mut self, fn_id: u16, value: &Value) -> Result<Value, HostCallError> {
+    fn project_select(
+        &mut self,
+        fn_id: u16,
+        value: &Value<'_>,
+    ) -> Result<OwnedValue, HostCallError> {
         Host::project_select(
             &mut self.host,
             &self.catalog,
@@ -161,7 +165,7 @@ impl TestBuiltinHost {
         )
     }
 
-    fn structured(&mut self, value: &Value) -> StructuredSink {
+    fn structured(&mut self, value: &Value<'_>) -> StructuredSink {
         let mut sink = StructuredSink::default();
         assert!(Host::format_default_to(
             &mut self.host,
@@ -283,7 +287,7 @@ fn assert_function_error(err: HostCallError, expected: MessageFunctionError) {
     assert_eq!(err, HostCallError::Function(expected));
 }
 
-fn assert_selector_result(catalog: &Catalog, result: Value, expected: &str) {
+fn assert_selector_result(catalog: &Catalog, result: Value<'_>, expected: &str) {
     match result {
         Value::StrRef(id) => {
             let value = catalog.string(id).expect("category in pool");
@@ -294,7 +298,7 @@ fn assert_selector_result(catalog: &Catalog, result: Value, expected: &str) {
     }
 }
 
-fn assert_number_rendered(host: &mut TestBuiltinHost, value: Value, expected: &str) {
+fn assert_number_rendered(host: &mut TestBuiltinHost, value: Value<'_>, expected: &str) {
     assert!(
         matches!(value, Value::Number(_)),
         "expected resolved number"
@@ -306,7 +310,7 @@ fn assert_number_rendered(host: &mut TestBuiltinHost, value: Value, expected: &s
     assert_eq!(rendered, expected);
 }
 
-fn assert_string_resolved(value: Value, expected_text: &str) {
+fn assert_string_resolved(value: Value<'_>, expected_text: &str) {
     match value {
         Value::String(value) => assert_eq!(value.text(), expected_text),
         other => panic!("expected resolved string, got {other:?}"),
@@ -1762,9 +1766,7 @@ fn offset_rejects_large_integer_that_exceeds_checked_range() {
     let err = huge
         .call(
             0,
-            &[Value::Str(
-                "99999999999999999999999999999999999999999".to_string(),
-            )],
+            &[Value::from("99999999999999999999999999999999999999999")],
             FunctionOptions::new(&[]),
         )
         .expect_err("must exceed checked range");

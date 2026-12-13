@@ -23,7 +23,7 @@ use crate::runtime::{
     catalog::{Catalog, read_i32},
     error::{FormatError, HostCallError, MessageFunctionError, Trap},
     schema::decode_opcode_and_next_pc,
-    value::{Args, ResolvedString, StrId, Value, ValueDirection},
+    value::{Args, OwnedValue, ResolvedString, StrId, Value, ValueDirection},
 };
 
 #[derive(Debug)]
@@ -74,12 +74,12 @@ impl PartIdBuffer {
 
 #[derive(Debug)]
 enum StoredValueSource {
-    Owned(Value),
+    Owned(OwnedValue),
     Argument(StrId),
 }
 
 impl StoredValue {
-    fn value<'a>(&'a self, args: &'a dyn Args) -> Option<&'a Value> {
+    fn value<'a>(&'a self, args: &'a dyn Args) -> Option<&'a Value<'a>> {
         match &self.value {
             StoredValueSource::Owned(value) => Some(value),
             StoredValueSource::Argument(key) => args.get_ref(*key),
@@ -87,11 +87,15 @@ impl StoredValue {
     }
 }
 
-fn store_value(values: &mut Vec<StoredValue>, value: Value) -> usize {
+fn store_value(values: &mut Vec<StoredValue>, value: OwnedValue) -> usize {
     store_value_with_id(values, value, None)
 }
 
-fn store_value_with_id(values: &mut Vec<StoredValue>, value: Value, id: Option<PartId>) -> usize {
+fn store_value_with_id(
+    values: &mut Vec<StoredValue>,
+    value: OwnedValue,
+    id: Option<PartId>,
+) -> usize {
     let index = values.len();
     values.push(StoredValue {
         value: StoredValueSource::Owned(value),
@@ -119,7 +123,7 @@ fn stored_value<'a>(
     values: &'a [StoredValue],
     args: &'a dyn Args,
     id: usize,
-) -> Result<&'a Value, FormatError> {
+) -> Result<&'a Value<'a>, FormatError> {
     stored(values, id)?
         .value(args)
         .ok_or(FormatError::Trap(Trap::InvalidValueIndex))
@@ -142,7 +146,7 @@ pub struct FunctionOptions<'a>(OptionSource<'a>);
 
 #[derive(Clone, Copy)]
 enum OptionSource<'a> {
-    Direct(&'a [(u32, Value)]),
+    Direct(&'a [(u32, Value<'a>)]),
     Stored {
         options: &'a [(u32, usize)],
         values: &'a [StoredValue],
@@ -158,7 +162,7 @@ impl<'a> FunctionOptions<'a> {
     /// fallbacks. Literal options are stored separately in the catalog's
     /// function entry.
     #[must_use]
-    pub fn new(raw: &'a [(u32, Value)]) -> Self {
+    pub fn new(raw: &'a [(u32, Value<'a>)]) -> Self {
         Self(OptionSource::Direct(raw))
     }
 
@@ -195,7 +199,7 @@ impl<'a> FunctionOptions<'a> {
         }
     }
 
-    fn raw_at(self, index: usize) -> Option<(u32, &'a Value)> {
+    fn raw_at(self, index: usize) -> Option<(u32, &'a Value<'a>)> {
         match self.0 {
             OptionSource::Direct(raw) => raw.get(index).map(|(key, value)| (*key, value)),
             OptionSource::Stored {
@@ -232,13 +236,13 @@ impl<'a> FunctionOptions<'a> {
 
     /// Return a resolved option by key.
     #[must_use]
-    pub fn get(self, key: u32) -> Option<&'a Value> {
+    pub fn get(self, key: u32) -> Option<&'a Value<'a>> {
         self.iter()
             .find_map(|(candidate, value)| (candidate == key).then_some(value))
     }
 
     /// Include unresolved options when checking how a key was supplied.
-    pub(super) fn raw(self) -> impl Iterator<Item = (u32, &'a Value)> {
+    pub(super) fn raw(self) -> impl Iterator<Item = (u32, &'a Value<'a>)> {
         (0..self.raw_len()).filter_map(move |index| self.raw_at(index))
     }
 
@@ -274,7 +278,7 @@ pub struct FunctionOptionsIter<'a> {
 }
 
 impl<'a> Iterator for FunctionOptionsIter<'a> {
-    type Item = (u32, &'a Value);
+    type Item = (u32, &'a Value<'a>);
 
     fn next(&mut self) -> Option<Self::Item> {
         while let Some((key, value)) = self.options.raw_at(self.index) {
@@ -288,7 +292,7 @@ impl<'a> Iterator for FunctionOptionsIter<'a> {
 }
 
 impl<'a> IntoIterator for FunctionOptions<'a> {
-    type Item = (u32, &'a Value);
+    type Item = (u32, &'a Value<'a>);
     type IntoIter = FunctionOptionsIter<'a>;
 
     fn into_iter(self) -> Self::IntoIter {
@@ -310,6 +314,10 @@ impl MessageHandle {
 ///
 /// Implement this trait to provide function behavior for [`Opcode::CallFunc`].
 /// The VM also consults [`Host::format_default_to`] for plain interpolation output.
+///
+/// Operands and dynamic options can borrow caller text during a callback.
+/// Return an [`OwnedValue`] so that storing a result cannot retain an input
+/// borrow. To return an input unchanged, use `value.clone().into_owned()`.
 pub trait Host {
     /// Catalog-specific data computed once and reused across format calls.
     type CatalogIndex;
@@ -358,10 +366,10 @@ pub trait Host {
         catalog: &Catalog,
         index: &Self::CatalogIndex,
         fn_id: u16,
-        args: &[Value],
+        args: &[Value<'_>],
         opts: FunctionOptions<'_>,
         on_error: &mut dyn FnMut(MessageFunctionError),
-    ) -> Result<Value, HostCallError>;
+    ) -> Result<OwnedValue, HostCallError>;
 
     /// Call a function whose result is immediately interpolated.
     ///
@@ -375,11 +383,11 @@ pub trait Host {
         catalog: &Catalog,
         index: &Self::CatalogIndex,
         fn_id: u16,
-        args: &[Value],
+        args: &[Value<'_>],
         opts: FunctionOptions<'_>,
         on_error: &mut dyn FnMut(MessageFunctionError),
         _sink: &mut dyn FormatSink,
-    ) -> Result<Option<Value>, HostCallError> {
+    ) -> Result<Option<OwnedValue>, HostCallError> {
         self.call(catalog, index, fn_id, args, opts, on_error)
             .map(Some)
     }
@@ -397,10 +405,10 @@ pub trait Host {
         catalog: &Catalog,
         index: &Self::CatalogIndex,
         fn_id: u16,
-        args: &[Value],
+        args: &[Value<'_>],
         opts: FunctionOptions<'_>,
         on_error: &mut dyn FnMut(MessageFunctionError),
-    ) -> Result<Value, HostCallError> {
+    ) -> Result<OwnedValue, HostCallError> {
         self.call(catalog, index, fn_id, args, opts, on_error)
     }
 
@@ -415,9 +423,9 @@ pub trait Host {
         catalog: &Catalog,
         index: &Self::CatalogIndex,
         fn_id: u16,
-        value: &Value,
+        value: &Value<'_>,
         on_error: &mut dyn FnMut(MessageFunctionError),
-    ) -> Result<Value, HostCallError> {
+    ) -> Result<OwnedValue, HostCallError> {
         self.call_select(
             catalog,
             index,
@@ -435,7 +443,7 @@ pub trait Host {
         &mut self,
         _catalog: &Catalog,
         _index: &Self::CatalogIndex,
-        _value: &Value,
+        _value: &Value<'_>,
     ) -> Option<String> {
         None
     }
@@ -450,7 +458,7 @@ pub trait Host {
         &mut self,
         catalog: &Catalog,
         index: &Self::CatalogIndex,
-        value: &Value,
+        value: &Value<'_>,
         sink: &mut dyn FormatSink,
     ) -> bool {
         let Some(formatted) = self.format_default(catalog, index, value) else {
@@ -492,10 +500,10 @@ impl<H: Host + ?Sized> Host for Box<H> {
         catalog: &Catalog,
         index: &Self::CatalogIndex,
         fn_id: u16,
-        args: &[Value],
+        args: &[Value<'_>],
         opts: FunctionOptions<'_>,
         on_error: &mut dyn FnMut(MessageFunctionError),
-    ) -> Result<Value, HostCallError> {
+    ) -> Result<OwnedValue, HostCallError> {
         H::call(self, catalog, index, fn_id, args, opts, on_error)
     }
 
@@ -504,11 +512,11 @@ impl<H: Host + ?Sized> Host for Box<H> {
         catalog: &Catalog,
         index: &Self::CatalogIndex,
         fn_id: u16,
-        args: &[Value],
+        args: &[Value<'_>],
         opts: FunctionOptions<'_>,
         on_error: &mut dyn FnMut(MessageFunctionError),
         sink: &mut dyn FormatSink,
-    ) -> Result<Option<Value>, HostCallError> {
+    ) -> Result<Option<OwnedValue>, HostCallError> {
         H::call_to(self, catalog, index, fn_id, args, opts, on_error, sink)
     }
 
@@ -517,10 +525,10 @@ impl<H: Host + ?Sized> Host for Box<H> {
         catalog: &Catalog,
         index: &Self::CatalogIndex,
         fn_id: u16,
-        args: &[Value],
+        args: &[Value<'_>],
         opts: FunctionOptions<'_>,
         on_error: &mut dyn FnMut(MessageFunctionError),
-    ) -> Result<Value, HostCallError> {
+    ) -> Result<OwnedValue, HostCallError> {
         H::call_select(self, catalog, index, fn_id, args, opts, on_error)
     }
 
@@ -529,9 +537,9 @@ impl<H: Host + ?Sized> Host for Box<H> {
         catalog: &Catalog,
         index: &Self::CatalogIndex,
         fn_id: u16,
-        value: &Value,
+        value: &Value<'_>,
         on_error: &mut dyn FnMut(MessageFunctionError),
-    ) -> Result<Value, HostCallError> {
+    ) -> Result<OwnedValue, HostCallError> {
         H::project_select(self, catalog, index, fn_id, value, on_error)
     }
 
@@ -539,7 +547,7 @@ impl<H: Host + ?Sized> Host for Box<H> {
         &mut self,
         catalog: &Catalog,
         index: &Self::CatalogIndex,
-        value: &Value,
+        value: &Value<'_>,
     ) -> Option<String> {
         H::format_default(self, catalog, index, value)
     }
@@ -548,7 +556,7 @@ impl<H: Host + ?Sized> Host for Box<H> {
         &mut self,
         catalog: &Catalog,
         index: &Self::CatalogIndex,
-        value: &Value,
+        value: &Value<'_>,
         sink: &mut dyn FormatSink,
     ) -> bool {
         H::format_default_to(self, catalog, index, value, sink)
@@ -580,10 +588,10 @@ impl Host for NoopHost {
         _catalog: &Catalog,
         _index: &(),
         fn_id: u16,
-        _args: &[Value],
+        _args: &[Value<'_>],
         _opts: FunctionOptions<'_>,
         _on_error: &mut dyn FnMut(MessageFunctionError),
-    ) -> Result<Value, HostCallError> {
+    ) -> Result<OwnedValue, HostCallError> {
         Err(HostCallError::UnknownFunction { fn_id })
     }
 }
@@ -594,11 +602,11 @@ impl Host for NoopHost {
 #[expect(missing_debug_implementations, reason = "Can't Debug an FnMut")]
 pub struct HostFn<F>(pub F)
 where
-    F: FnMut(u16, &[Value], FunctionOptions<'_>) -> Result<Value, HostCallError>;
+    F: FnMut(u16, &[Value<'_>], FunctionOptions<'_>) -> Result<OwnedValue, HostCallError>;
 
 impl<F> Host for HostFn<F>
 where
-    F: FnMut(u16, &[Value], FunctionOptions<'_>) -> Result<Value, HostCallError>,
+    F: FnMut(u16, &[Value<'_>], FunctionOptions<'_>) -> Result<OwnedValue, HostCallError>,
 {
     type CatalogIndex = ();
 
@@ -611,10 +619,10 @@ where
         _catalog: &Catalog,
         _index: &(),
         fn_id: u16,
-        args: &[Value],
+        args: &[Value<'_>],
         opts: FunctionOptions<'_>,
         _on_error: &mut dyn FnMut(MessageFunctionError),
-    ) -> Result<Value, HostCallError> {
+    ) -> Result<OwnedValue, HostCallError> {
         (self.0)(fn_id, args, opts)
     }
 }
@@ -1062,7 +1070,7 @@ impl DiagnosticsSink for Vec<FormatError> {
 }
 
 enum SelectorValue<'a> {
-    Borrowed(&'a Value),
+    Borrowed(&'a Value<'a>),
     EmptyString,
     Invalid,
     Local(usize),
@@ -1169,7 +1177,7 @@ impl ExprState {
         }
     }
 
-    fn take_fallback(&mut self, catalog: &Catalog) -> Result<Value, FormatError> {
+    fn take_fallback(&mut self, catalog: &Catalog) -> Result<OwnedValue, FormatError> {
         match self.fallback_id.take() {
             Some(id) => Ok(Value::Fallback(checked_fallback_id(catalog, id)?)),
             None => Ok(Value::Null),
@@ -1206,9 +1214,9 @@ pub(super) struct VmState {
     pub(super) values: Vec<StoredValue>,
     pub(super) stack: Vec<usize>,
     pub(super) locals: Vec<usize>,
-    call_args: Vec<Value>,
+    call_args: Vec<OwnedValue>,
     call_options: Vec<(u32, usize)>,
-    markup_options: Vec<(u32, Value)>,
+    markup_options: Vec<(u32, OwnedValue)>,
 }
 
 impl VmState {
@@ -1509,7 +1517,7 @@ fn record_diagnostic(diagnostics: &mut Option<&mut dyn DiagnosticsSink>, error: 
     }
 }
 
-fn check_selector_value(value: &Value, diagnostics: &mut Option<&mut dyn DiagnosticsSink>) {
+fn check_selector_value(value: &Value<'_>, diagnostics: &mut Option<&mut dyn DiagnosticsSink>) {
     if matches!(value, Value::Number(number) if number.selection == NumberSelection::Invalid) {
         // The declaration already reported the option error. The local
         // selector contributes only its own selector diagnostic.
@@ -1672,11 +1680,11 @@ fn load_string_selector_value<'a>(
 }
 
 fn resolve_optionless_string(
-    value: &Value,
+    value: &Value<'_>,
     catalog: &Catalog,
     diagnostics: &mut Option<&mut dyn DiagnosticsSink>,
     expr_state: &mut ExprState,
-) -> Result<Value, FormatError> {
+) -> Result<OwnedValue, FormatError> {
     let function_fallback = matches!(value, Value::FunctionFallback(_));
     if expr_state.missing_operand.is_some() || value.is_fallback() {
         expr_state.report_operands(catalog, diagnostics);
@@ -1710,7 +1718,7 @@ fn decode_call_args(
     args: &dyn Args,
     stack: &mut Vec<usize>,
     arg_count: usize,
-    call_args: &mut Vec<Value>,
+    call_args: &mut Vec<OwnedValue>,
 ) -> Result<(), FormatError> {
     call_args.clear();
     for _ in 0..arg_count {
@@ -1720,7 +1728,8 @@ fn decode_call_args(
                 args,
                 stack.pop().ok_or(FormatError::StackUnderflow)?,
             )?
-            .clone(),
+            .clone()
+            .into_owned(),
         );
     }
     call_args.reverse();
@@ -1760,8 +1769,8 @@ fn decode_option_pairs(
     stack: &mut Vec<usize>,
     catalog: &Catalog,
     optc: usize,
-    options: &mut Vec<(u32, Value)>,
-    resolve_key: fn(Value, &Catalog) -> Result<u32, FormatError>,
+    options: &mut Vec<(u32, OwnedValue)>,
+    resolve_key: fn(OwnedValue, &Catalog) -> Result<u32, FormatError>,
 ) -> Result<(), FormatError> {
     options.clear();
     for _ in 0..optc {
@@ -1770,13 +1779,15 @@ fn decode_option_pairs(
             args,
             stack.pop().ok_or(FormatError::StackUnderflow)?,
         )?
-        .clone();
+        .clone()
+        .into_owned();
         let key = stored_value(
             values,
             args,
             stack.pop().ok_or(FormatError::StackUnderflow)?,
         )?
-        .clone();
+        .clone()
+        .into_owned();
         let key_id = resolve_key(key, catalog)?;
         options.push((key_id, value));
     }
@@ -1784,7 +1795,7 @@ fn decode_option_pairs(
     Ok(())
 }
 
-fn resolve_call_option_key(key: &Value, catalog: &Catalog) -> Result<u32, FormatError> {
+fn resolve_call_option_key(key: &Value<'_>, catalog: &Catalog) -> Result<u32, FormatError> {
     match key {
         Value::Int(id) if *id >= 0 => {
             u32::try_from(*id).map_err(|_| FormatError::Trap(Trap::CallOptionKeyOutOfRange))
@@ -1797,7 +1808,7 @@ fn resolve_call_option_key(key: &Value, catalog: &Catalog) -> Result<u32, Format
     }
 }
 
-fn resolve_markup_option_key(key: Value, _catalog: &Catalog) -> Result<u32, FormatError> {
+fn resolve_markup_option_key(key: OwnedValue, _catalog: &Catalog) -> Result<u32, FormatError> {
     match key {
         Value::Int(id) if id >= 0 => {
             u32::try_from(id).map_err(|_| FormatError::Trap(Trap::MarkupOptionKeyOutOfRange))
@@ -1816,7 +1827,7 @@ fn handle_call_opcode<H: Host>(
     opcode: Opcode,
     base: usize,
     code: &[u8],
-    call_args: &mut Vec<Value>,
+    call_args: &mut Vec<OwnedValue>,
     call_options: &mut Vec<(u32, usize)>,
     args: &dyn Args,
     diagnostics: &mut Option<&mut dyn DiagnosticsSink>,
@@ -1923,7 +1934,7 @@ fn handle_markup_instruction<S>(
     opcode: Opcode,
     base: usize,
     code: &[u8],
-    call_options: &mut Vec<(u32, Value)>,
+    call_options: &mut Vec<(u32, OwnedValue)>,
     args: &dyn Args,
     diagnostics: &mut Option<&mut dyn DiagnosticsSink>,
 ) -> Result<(), FormatError>
@@ -1959,13 +1970,13 @@ fn handle_call_instruction<H: Host>(
     index: &H::CatalogIndex,
     opcode: Opcode,
     fn_id: u16,
-    call_args: &[Value],
+    call_args: &[Value<'_>],
     call_options: FunctionOptions<'_>,
     catalog: &Catalog,
     diagnostics: &mut Option<&mut dyn DiagnosticsSink>,
     expr_state: &mut ExprState,
     direct_sink: Option<&mut dyn FormatSink>,
-) -> Result<Option<Value>, FormatError> {
+) -> Result<Option<OwnedValue>, FormatError> {
     // If a missing variable was loaded as an operand for this function call,
     // skip the call and use the expression fallback (e.g. `{$varname}`) per
     // TR35 §16.
@@ -2044,13 +2055,13 @@ fn handle_resolved_call<H: Host>(
     index: &H::CatalogIndex,
     opcode: Opcode,
     fn_id: u16,
-    call_args: &[Value],
+    call_args: &[Value<'_>],
     call_options: FunctionOptions<'_>,
     catalog: &Catalog,
     diagnostics: &mut Option<&mut dyn DiagnosticsSink>,
     expr_state: &mut ExprState,
     direct_sink: Option<&mut dyn FormatSink>,
-) -> Result<Option<Value>, FormatError> {
+) -> Result<Option<OwnedValue>, FormatError> {
     for id in expr_state.missing_options.drain(..) {
         record_missing_arg(diagnostics, catalog, id);
     }
@@ -2175,7 +2186,7 @@ fn emit_markup<S: FormatSink + ?Sized>(
     sink: &mut S,
     catalog: &Catalog,
     name_id: u32,
-    options: &[(u32, Value)],
+    options: &[(u32, Value<'_>)],
     opcode: Opcode,
     diagnostics: &mut Option<&mut dyn DiagnosticsSink>,
 ) {
@@ -2218,7 +2229,7 @@ enum ValueView<'a> {
 }
 
 impl<'a> ValueView<'a> {
-    fn from_value(value: &'a Value, catalog: &'a Catalog) -> Option<Self> {
+    fn from_value(value: &'a Value<'a>, catalog: &'a Catalog) -> Option<Self> {
         match value {
             Value::Null => Some(Self::Null),
             Value::Bool(v) => Some(Self::Bool(*v)),
@@ -2513,7 +2524,7 @@ fn display_matches_case(value: &impl fmt::Display, case: &str) -> bool {
     writer.equal && writer.position == writer.expected.len()
 }
 
-fn emit_value_ref<S: FormatSink + ?Sized>(sink: &mut S, catalog: &Catalog, value: &Value) {
+fn emit_value_ref<S: FormatSink + ?Sized>(sink: &mut S, catalog: &Catalog, value: &Value<'_>) {
     if sink.wants_structured_output() {
         let part = match value {
             Value::String(text) => Some((FormattedValueKind::String, Cow::Borrowed(text.text()))),
@@ -2587,7 +2598,7 @@ fn emit_output_value<H: Host, S: FormatSink + ?Sized>(
     host: &mut H,
     index: &H::CatalogIndex,
     catalog: &Catalog,
-    value: &Value,
+    value: &Value<'_>,
     id: Option<&str>,
     isolate: bool,
 ) {
@@ -2614,7 +2625,7 @@ fn emit_missing_arg<S: FormatSink + ?Sized>(sink: &mut S, catalog: &Catalog, key
 }
 
 fn resolve_markup_options<'a>(
-    options: &'a [(u32, Value)],
+    options: &'a [(u32, Value<'a>)],
     catalog: &'a Catalog,
 ) -> Vec<FormatOption<'a>> {
     options
@@ -2629,7 +2640,7 @@ fn resolve_markup_options<'a>(
         .collect()
 }
 
-fn format_value_display<'a>(value: &'a Value, catalog: &'a Catalog) -> Cow<'a, str> {
+fn format_value_display<'a>(value: &'a Value<'a>, catalog: &'a Catalog) -> Cow<'a, str> {
     ValueView::from_value(value, catalog).map_or(Cow::Borrowed(""), ValueView::format_display)
 }
 
@@ -2769,7 +2780,7 @@ fn truncate_decimal_string(value: &str) -> Option<String> {
     Some(format!("{sign}{integer}"))
 }
 
-fn is_falsey(value: &Value, catalog: &Catalog) -> bool {
+fn is_falsey(value: &Value<'_>, catalog: &Catalog) -> bool {
     ValueView::from_value(value, catalog).is_none_or(ValueView::is_falsey)
 }
 
@@ -2979,7 +2990,7 @@ mod tests {
 
     #[test]
     fn invalid_execution_value_indices_have_their_own_trap() {
-        let args: [(u32, Value); 0] = [];
+        let args: [(u32, Value<'_>); 0] = [];
         assert_eq!(
             stored_value(&[], &args, 0).expect_err("empty arena must reject an index"),
             FormatError::Trap(Trap::InvalidValueIndex)
@@ -3003,10 +3014,10 @@ mod tests {
                 _catalog: &Catalog,
                 _index: &Self::CatalogIndex,
                 _fn_id: u16,
-                _args: &[Value],
+                _args: &[Value<'_>],
                 _opts: FunctionOptions<'_>,
                 _on_error: &mut dyn FnMut(MessageFunctionError),
-            ) -> Result<Value, HostCallError> {
+            ) -> Result<OwnedValue, HostCallError> {
                 panic!("stored projection must not use the ordinary call path")
             }
 
@@ -3015,9 +3026,9 @@ mod tests {
                 _catalog: &Catalog,
                 _index: &Self::CatalogIndex,
                 _fn_id: u16,
-                value: &Value,
+                value: &Value<'_>,
                 _on_error: &mut dyn FnMut(MessageFunctionError),
-            ) -> Result<Value, HostCallError> {
+            ) -> Result<OwnedValue, HostCallError> {
                 assert_eq!(value, &Value::Int(1));
                 Ok(Value::StrRef(2))
             }
@@ -3069,10 +3080,10 @@ mod tests {
                 _catalog: &Catalog,
                 _index: &Self::CatalogIndex,
                 _fn_id: u16,
-                _args: &[Value],
+                _args: &[Value<'_>],
                 _opts: FunctionOptions<'_>,
                 _on_error: &mut dyn FnMut(MessageFunctionError),
-            ) -> Result<Value, HostCallError> {
+            ) -> Result<OwnedValue, HostCallError> {
                 panic!("projection should delegate to call_select")
             }
 
@@ -3081,10 +3092,10 @@ mod tests {
                 _catalog: &Catalog,
                 _index: &Self::CatalogIndex,
                 fn_id: u16,
-                args: &[Value],
+                args: &[Value<'_>],
                 opts: FunctionOptions<'_>,
                 _on_error: &mut dyn FnMut(MessageFunctionError),
-            ) -> Result<Value, HostCallError> {
+            ) -> Result<OwnedValue, HostCallError> {
                 assert_eq!(fn_id, 0);
                 assert_eq!(args, &[Value::Int(1)]);
                 assert!(opts.is_empty());
@@ -3717,10 +3728,10 @@ mod tests {
                 _catalog: &Catalog,
                 _index: &(),
                 _fn_id: u16,
-                _args: &[Value],
+                _args: &[Value<'_>],
                 _opts: FunctionOptions<'_>,
                 _on_error: &mut dyn FnMut(MessageFunctionError),
-            ) -> Result<Value, HostCallError> {
+            ) -> Result<OwnedValue, HostCallError> {
                 panic!("call_select opcode must not dispatch to call()")
             }
 
@@ -3729,10 +3740,10 @@ mod tests {
                 _catalog: &Catalog,
                 _index: &(),
                 _fn_id: u16,
-                _args: &[Value],
+                _args: &[Value<'_>],
                 _opts: FunctionOptions<'_>,
                 _on_error: &mut dyn FnMut(MessageFunctionError),
-            ) -> Result<Value, HostCallError> {
+            ) -> Result<OwnedValue, HostCallError> {
                 Err(HostCallError::Function(MessageFunctionError::BadOperand))
             }
         }
@@ -3818,7 +3829,7 @@ mod tests {
         let catalog = catalog_for_test(&["main", "k", "v"], "", &code);
         let mut formatter = Formatter::new(
             &catalog,
-            HostFn(|_fn_id, _args, opts| Ok(Value::Str(opts.len().to_string()))),
+            HostFn(|_fn_id, _args, opts| Ok(Value::from(opts.len().to_string()))),
         )
         .expect("host");
         let out = formatter
@@ -3848,11 +3859,11 @@ mod tests {
     #[test]
     fn out_arg_uses_borrowed_lookup_when_available() {
         struct RefOnlyArgs {
-            value: Value,
+            value: OwnedValue,
         }
 
         impl Args for RefOnlyArgs {
-            fn get_ref(&self, key: u32) -> Option<&Value> {
+            fn get_ref(&self, key: u32) -> Option<&Value<'_>> {
                 (key == 1).then_some(&self.value)
             }
         }
@@ -4057,10 +4068,10 @@ mod tests {
                 _catalog: &Catalog,
                 _index: &(),
                 _fn_id: u16,
-                _args: &[Value],
+                _args: &[Value<'_>],
                 _opts: FunctionOptions<'_>,
                 _on_error: &mut dyn FnMut(MessageFunctionError),
-            ) -> Result<Value, HostCallError> {
+            ) -> Result<OwnedValue, HostCallError> {
                 panic!("call_select opcode must not dispatch to call()")
             }
 
@@ -4069,10 +4080,10 @@ mod tests {
                 _catalog: &Catalog,
                 _index: &(),
                 _fn_id: u16,
-                _args: &[Value],
+                _args: &[Value<'_>],
                 _opts: FunctionOptions<'_>,
                 _on_error: &mut dyn FnMut(MessageFunctionError),
-            ) -> Result<Value, HostCallError> {
+            ) -> Result<OwnedValue, HostCallError> {
                 // Return StrRef pointing to "yes" (str_id=2)
                 Ok(Value::StrRef(2))
             }
@@ -4129,10 +4140,10 @@ mod tests {
                 _catalog: &Catalog,
                 _index: &(),
                 _fn_id: u16,
-                _args: &[Value],
+                _args: &[Value<'_>],
                 _opts: FunctionOptions<'_>,
                 _on_error: &mut dyn FnMut(MessageFunctionError),
-            ) -> Result<Value, HostCallError> {
+            ) -> Result<OwnedValue, HostCallError> {
                 unreachable!("plain interpolation should only use format_default")
             }
 
@@ -4140,7 +4151,7 @@ mod tests {
                 &mut self,
                 _catalog: &Catalog,
                 _index: &(),
-                value: &Value,
+                value: &Value<'_>,
             ) -> Option<String> {
                 match value {
                     Value::Int(v) => Some(format!("int:{v}")),

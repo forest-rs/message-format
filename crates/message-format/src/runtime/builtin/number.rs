@@ -7,9 +7,10 @@ use super::{
     BorrowedFields, BuiltinHost, BuiltinHostCatalogIndex, BuiltinOptionKey, Catalog, DirectOutput,
     EffectiveOptions, FormatError, FormatField, FormatFieldKind, FormatSink, IcuFormatterCache,
     ImplementationFailure, MessageFunctionError, NumberFormatOptions, NumberGrouping,
-    NumberSelection, NumberValue, PresentationOutput, ResolvedFormatted, ResolvedNumber,
-    ResolvedPresentation, UnsupportedOperation, Value, ValueDirection, bad_operand, bad_option,
-    emit_decimal, implementation_failure, numeric_source, unsupported_operation, value_text,
+    NumberSelection, NumberValue, OwnedValue, PresentationOutput, ResolvedFormatted,
+    ResolvedNumber, ResolvedPresentation, UnsupportedOperation, Value, ValueDirection, bad_operand,
+    bad_option, emit_decimal, implementation_failure, numeric_source, unsupported_operation,
+    value_text,
 };
 use crate::common::text::{SignDisplay, format_signed_string, parse_number_literal};
 use crate::runtime::value::{NumberLayout, NumberNotation, NumberSignDisplay, NumberStyle};
@@ -93,9 +94,9 @@ impl BuiltinHost {
 
     pub(super) fn format_percent(
         &mut self,
-        value: &Value,
+        value: &Value<'_>,
         options: &EffectiveOptions<'_>,
-    ) -> Result<Value, FormatError> {
+    ) -> Result<OwnedValue, FormatError> {
         let (source, selection) = resolve_percent(value, options.catalog, options)?;
         let (text, layout) = render_number_text(
             &self.locale,
@@ -111,7 +112,7 @@ impl BuiltinHost {
 }
 
 pub(super) fn resolve_number(
-    value: &Value,
+    value: &Value<'_>,
     catalog: &Catalog,
     integer_only: bool,
     options: &EffectiveOptions<'_>,
@@ -186,7 +187,7 @@ pub(super) fn resolve_number(
 }
 
 pub(super) fn resolve_percent(
-    value: &Value,
+    value: &Value<'_>,
     catalog: &Catalog,
     options: &EffectiveOptions<'_>,
 ) -> Result<(ResolvedNumber, ResolvedNumber), FormatError> {
@@ -228,7 +229,7 @@ pub(super) fn resolve_percent(
 }
 
 pub(super) fn parse_number_value(
-    value: &Value,
+    value: &Value<'_>,
     catalog: &Catalog,
 ) -> Result<NumberValue, FormatError> {
     let value = numeric_source(value);
@@ -918,7 +919,7 @@ pub(super) fn project_resolved_number(
     host: &BuiltinHost,
     index: &BuiltinHostCatalogIndex,
     number: &ResolvedNumber,
-) -> Result<Value, FormatError> {
+) -> Result<OwnedValue, FormatError> {
     match number.selection {
         NumberSelection::Exact | NumberSelection::None => Ok(Value::Number(number.clone())),
         NumberSelection::Plural | NumberSelection::Ordinal => {
@@ -931,7 +932,7 @@ pub(super) fn project_resolved_number(
             if let Some(str_id) = index.category_pool_ids[category_index(category)] {
                 Ok(Value::StrRef(str_id))
             } else {
-                Ok(Value::Str(category_name(category).to_string()))
+                Ok(Value::from(category_name(category).to_string()))
             }
         }
         NumberSelection::Invalid => Ok(Value::Null),
@@ -1150,7 +1151,7 @@ fn multiply_decimal_by_100(value: &str) -> Result<String, FormatError> {
 }
 
 pub(super) fn resolve_offset(
-    value: &Value,
+    value: &Value<'_>,
     catalog: &Catalog,
     options: &EffectiveOptions<'_>,
 ) -> Result<ResolvedNumber, FormatError> {

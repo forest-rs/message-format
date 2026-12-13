@@ -26,10 +26,10 @@ impl TestFn {
 
     pub(super) fn apply(
         self,
-        value: &Value,
+        value: &Value<'_>,
         options: &EffectiveOptions<'_>,
         selecting: bool,
-    ) -> Result<Value, FormatError> {
+    ) -> Result<OwnedValue, FormatError> {
         let catalog = options.catalog;
         match self {
             Self::Function => {
@@ -37,7 +37,7 @@ impl TestFn {
                     numeric_operand(value, catalog)?;
                     return Err(bad_option());
                 }
-                return Ok(Value::Str(plain_text(catalog, value).into_owned()));
+                return Ok(Value::from(plain_text(catalog, value).into_owned()));
             }
             Self::Format if selecting => {
                 return Err(implementation_failure(ImplementationFailure::TestFormat));
@@ -70,7 +70,7 @@ impl TestFn {
     }
 }
 
-fn numeric_operand(value: &Value, catalog: &Catalog) -> Result<f64, FormatError> {
+fn numeric_operand(value: &Value<'_>, catalog: &Catalog) -> Result<f64, FormatError> {
     let value = numeric_source(value);
     match value {
         Value::Int(v) if v.unsigned_abs() <= MAX_EXACT_I64_IN_F64 as u64 => Ok(*v as f64),

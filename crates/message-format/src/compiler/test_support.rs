@@ -41,6 +41,6 @@ pub(crate) fn format_simple_main(source: &str) -> String {
     let catalog = Catalog::from_bytes(&bytes).expect("catalog decode");
     let mut formatter = Formatter::new(&catalog, NoopHost).expect("formatter");
     formatter
-        .format_by_id_for_test("main", &Vec::<(u32, crate::runtime::Value)>::new())
+        .format_by_id_for_test("main", &Vec::<(u32, crate::runtime::Value<'_>)>::new())
         .expect("format_by_id_for_test")
 }

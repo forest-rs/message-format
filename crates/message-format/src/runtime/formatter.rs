@@ -368,8 +368,13 @@ mod tests {
         let mut mf = mf;
         let mut sink = String::new();
         assert_eq!(
-            mf.format_to(bad_handle, &vec![] as &Vec<(u32, Value)>, &mut sink, None)
-                .unwrap_err(),
+            mf.format_to(
+                bad_handle,
+                &vec![] as &Vec<(u32, Value<'_>)>,
+                &mut sink,
+                None
+            )
+            .unwrap_err(),
             FormatError::Trap(Trap::InvalidCatalogIndex)
         );
     }
@@ -418,7 +423,7 @@ mod tests {
         let message = formatter.resolve("main").unwrap();
         let mut first = String::new();
         formatter
-            .format_to(message, &vec![] as &Vec<(u32, Value)>, &mut first, None)
+            .format_to(message, &vec![] as &Vec<(u32, Value<'_>)>, &mut first, None)
             .unwrap();
         let values_capacity = formatter.vm.values.capacity();
         let stack_capacity = formatter.vm.stack.capacity();
@@ -432,7 +437,12 @@ mod tests {
 
         let mut second = String::new();
         formatter
-            .format_to(message, &vec![] as &Vec<(u32, Value)>, &mut second, None)
+            .format_to(
+                message,
+                &vec![] as &Vec<(u32, Value<'_>)>,
+                &mut second,
+                None,
+            )
             .unwrap();
         assert_eq!(formatter.vm.values.capacity(), values_capacity);
         assert_eq!(formatter.vm.stack.capacity(), stack_capacity);
@@ -469,7 +479,7 @@ mod tests {
         let second = formatter.resolve("second").unwrap();
         let mut sink = String::new();
         formatter
-            .format_to(first, &vec![] as &Vec<(u32, Value)>, &mut sink, None)
+            .format_to(first, &vec![] as &Vec<(u32, Value<'_>)>, &mut sink, None)
             .unwrap();
         let values_capacity = formatter.vm.values.capacity();
         let stack_capacity = formatter.vm.stack.capacity();
@@ -484,7 +494,7 @@ mod tests {
         formatter.set_fuel(Some(2));
         assert_eq!(
             formatter
-                .format_to(second, &vec![] as &Vec<(u32, Value)>, &mut sink, None)
+                .format_to(second, &vec![] as &Vec<(u32, Value<'_>)>, &mut sink, None)
                 .unwrap_err(),
             FormatError::Trap(Trap::FuelExhausted)
         );
@@ -497,7 +507,7 @@ mod tests {
 
         formatter.set_fuel(None);
         formatter
-            .format_to(second, &vec![] as &Vec<(u32, Value)>, &mut sink, None)
+            .format_to(second, &vec![] as &Vec<(u32, Value<'_>)>, &mut sink, None)
             .expect("rerun after clearing fuel");
         assert!(formatter.vm.values.is_empty());
         assert!(formatter.vm.stack.is_empty());
@@ -530,7 +540,12 @@ mod tests {
         let second_handle = formatter.resolve("second").unwrap();
         let mut sink = String::new();
         formatter
-            .format_to(first_handle, &vec![] as &Vec<(u32, Value)>, &mut sink, None)
+            .format_to(
+                first_handle,
+                &vec![] as &Vec<(u32, Value<'_>)>,
+                &mut sink,
+                None,
+            )
             .unwrap();
         let capacity = formatter.vm.locals.capacity();
         assert!(capacity >= 1);
@@ -540,7 +555,7 @@ mod tests {
             formatter
                 .format_to(
                     second_handle,
-                    &vec![] as &Vec<(u32, Value)>,
+                    &vec![] as &Vec<(u32, Value<'_>)>,
                     &mut sink,
                     None,
                 )
@@ -554,7 +569,7 @@ mod tests {
         formatter
             .format_to(
                 second_handle,
-                &vec![] as &Vec<(u32, Value)>,
+                &vec![] as &Vec<(u32, Value<'_>)>,
                 &mut sink,
                 None,
             )

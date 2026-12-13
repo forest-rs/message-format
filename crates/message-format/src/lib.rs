@@ -520,7 +520,7 @@ mod tests {
     }
 
     #[cfg(feature = "compile")]
-    fn compile_and_format(source: &str, args: &MessageArgs) -> String {
+    fn compile_and_format(source: &str, args: &MessageArgs<'_>) -> String {
         let catalog = Catalog::compile_str(source).expect("compile");
         let mut formatter = catalog
             .formatter_for_locale(&locale("en-US"))

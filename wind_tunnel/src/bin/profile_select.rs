@@ -174,7 +174,7 @@ fn build_datetime_catalog() -> Catalog {
     compile_catalog("main = { $date :datetime }")
 }
 
-fn message_args<'a>(catalog: &'a Catalog, entries: &[(&str, Value)]) -> MessageArgs<'a> {
+fn message_args<'a>(catalog: &'a Catalog, entries: &[(&str, Value<'a>)]) -> MessageArgs<'a> {
     let mut args = MessageArgs::with_capacity(catalog, entries.len());
     for (name, value) in entries {
         args.insert(name, value.clone()).expect("arg name");

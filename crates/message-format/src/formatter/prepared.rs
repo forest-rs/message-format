@@ -15,7 +15,8 @@ use crate::{
 ///
 /// Create one with [`MessageFormatter::prepare`]. It borrows the catalog,
 /// leaving the formatter free to prepare and render other messages.
-/// Supply exactly `N` values in the order used at preparation time.
+/// Supply exactly `N` values in the order used at preparation time. A
+/// string slice in that array only needs to live for the rendering call.
 ///
 /// Render with the original formatter. The prepared message always refers
 /// to the original catalog and entry point. Rendering fails with
@@ -71,7 +72,7 @@ impl<const N: usize> PreparedMessage<'_, N> {
     pub fn format(
         &self,
         formatter: &mut MessageFormatter<'_>,
-        values: &[Value; N],
+        values: &[Value<'_>; N],
     ) -> Result<String, FormatError> {
         let mut out = String::new();
         self.format_to(formatter, values, &mut out, None)?;
@@ -82,7 +83,7 @@ impl<const N: usize> PreparedMessage<'_, N> {
     pub fn format_strict(
         &self,
         formatter: &mut MessageFormatter<'_>,
-        values: &[Value; N],
+        values: &[Value<'_>; N],
     ) -> Result<String, FormatError> {
         strict_text(|out, first| self.format_to(formatter, values, out, Some(first)))
     }
@@ -91,7 +92,7 @@ impl<const N: usize> PreparedMessage<'_, N> {
     pub fn format_to<S: FormatSink + ?Sized>(
         &self,
         formatter: &mut MessageFormatter<'_>,
-        values: &[Value; N],
+        values: &[Value<'_>; N],
         sink: &mut S,
         diagnostics: Option<&mut dyn DiagnosticsSink>,
     ) -> Result<(), FormatError> {
@@ -113,11 +114,11 @@ impl<const N: usize> PreparedMessage<'_, N> {
 struct PreparedArgs<'a, const N: usize> {
     catalog: &'a Catalog,
     ids: &'a [Option<StrId>; N],
-    values: &'a [Value; N],
+    values: &'a [Value<'a>; N],
 }
 
 impl<const N: usize> Args for PreparedArgs<'_, N> {
-    fn get_ref(&self, key: StrId) -> Option<&Value> {
+    fn get_ref(&self, key: StrId) -> Option<&Value<'_>> {
         if let Some(index) = self.ids.iter().rposition(|id| *id == Some(key)) {
             return self.values.get(index);
         }

@@ -5,8 +5,8 @@
 
 use super::{
     BuiltinFn, BuiltinHost, BuiltinOptionKey, Catalog, EffectiveOptions, FieldWriter, FormatError,
-    FormatFieldKind, PartCategory, PartCollector, PresentationOutput, ResolvedPresentation,
-    UnsupportedOperation, Value, bad_operand, bad_option, formatted,
+    FormatFieldKind, OwnedValue, PartCategory, PartCollector, PresentationOutput,
+    ResolvedPresentation, UnsupportedOperation, Value, bad_operand, bad_option, formatted,
     options::has_datetime_field_options, unsupported_operation, value_text,
 };
 use crate::runtime::value::DateTimePart;
@@ -63,10 +63,10 @@ pub(super) struct TimeStyleDateTimeFormatterCache {
 pub(super) fn resolve(
     host: &mut BuiltinHost,
     function: BuiltinFn,
-    value: &Value,
+    value: &Value<'_>,
     options: &EffectiveOptions<'_>,
     structured: bool,
-) -> Result<Value, FormatError> {
+) -> Result<OwnedValue, FormatError> {
     let mut output = DateTimeOutput::new(function, structured);
     let operand = render(host, function, value, options, &mut output)?;
     Ok(formatted(
@@ -214,7 +214,7 @@ fn resolve_datetime_field_set(
 
 fn resolve_temporal_operand(
     function: BuiltinFn,
-    value: &Value,
+    value: &Value<'_>,
     catalog: &Catalog,
     options: &EffectiveOptions<'_>,
 ) -> Result<(DateTime<Iso>, UtcOffset), FormatError> {
@@ -467,7 +467,7 @@ impl FieldWriter for &mut DateTimeOutput {
 pub(super) fn render(
     host: &mut BuiltinHost,
     function: BuiltinFn,
-    value: &Value,
+    value: &Value<'_>,
     options: &EffectiveOptions<'_>,
     output: &mut impl PresentationOutput,
 ) -> Result<(DateTime<Iso>, UtcOffset), FormatError> {

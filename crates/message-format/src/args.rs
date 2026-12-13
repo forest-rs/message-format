@@ -9,6 +9,19 @@ use crate::runtime;
 
 /// Named argument buffer for facade formatting APIs.
 ///
+/// Pass a `&str` to borrow its text or move a `String` into the buffer.
+/// Names are owned. The formatter borrows values for each call, so the
+/// same buffer works with multiple messages.
+///
+/// ```
+/// use message_format::MessageArgs;
+///
+/// let customer = String::from("Ada");
+/// let mut args = MessageArgs::new();
+/// args.push("customer", customer.as_str());
+/// args.push("order", String::from("A7"));
+/// ```
+///
 /// Unlike [`runtime::MessageArgs`], this type is not bound to one concrete
 /// runtime catalog. Names are resolved against the active catalog of the
 /// formatter at format time, which keeps bundle-based locale lookup coherent.
@@ -53,11 +66,11 @@ use crate::runtime;
 /// args.insert("amount", decimal);
 /// ```
 #[derive(Debug, Clone, Default, PartialEq)]
-pub struct MessageArgs {
-    values: Vec<(String, runtime::Value)>,
+pub struct MessageArgs<'v> {
+    values: Vec<(String, runtime::Value<'v>)>,
 }
 
-impl MessageArgs {
+impl<'v> MessageArgs<'v> {
     /// Creates an empty named argument buffer.
     #[must_use]
     pub fn new() -> Self {
@@ -78,8 +91,8 @@ impl MessageArgs {
     pub fn insert(
         &mut self,
         name: impl Into<String>,
-        value: impl Into<runtime::Value>,
-    ) -> Option<runtime::Value> {
+        value: impl Into<runtime::Value<'v>>,
+    ) -> Option<runtime::Value<'v>> {
         let mut name = name.into();
         if let Cow::Owned(nfc) = normalized_name(&name) {
             name = nfc;
@@ -93,7 +106,7 @@ impl MessageArgs {
     }
 
     /// Appends one named argument and ignores any replaced value.
-    pub fn push(&mut self, name: impl Into<String>, value: impl Into<runtime::Value>) {
+    pub fn push(&mut self, name: impl Into<String>, value: impl Into<runtime::Value<'v>>) {
         let _ = self.insert(name, value);
     }
 
@@ -104,7 +117,7 @@ impl MessageArgs {
 
     /// Returns the buffered values with their NFC argument names.
     #[must_use]
-    pub fn as_slice(&self) -> &[(String, runtime::Value)] {
+    pub fn as_slice(&self) -> &[(String, runtime::Value<'v>)] {
         self.values.as_slice()
     }
 
@@ -127,12 +140,12 @@ impl MessageArgs {
 // Compare names only for unresolved reads, never across the entire pool.
 struct BoundArgs<'a> {
     catalog: &'a runtime::Catalog,
-    args: &'a MessageArgs,
+    args: &'a MessageArgs<'a>,
     ids: Vec<Option<runtime::StrId>>,
 }
 
 impl runtime::Args for BoundArgs<'_> {
-    fn get_ref(&self, key: runtime::StrId) -> Option<&runtime::Value> {
+    fn get_ref(&self, key: runtime::StrId) -> Option<&runtime::Value<'_>> {
         if let Some(index) = self.ids.iter().position(|id| *id == Some(key)) {
             return Some(&self.args.values[index].1);
         }
@@ -256,7 +269,7 @@ mod tests {
         let mut args = MessageArgs::new();
         assert!(args.insert("name", "Ada").is_none());
         let replaced = args.insert("name", "Grace").expect("old value");
-        assert_eq!(replaced, runtime::Value::Str(String::from("Ada")));
+        assert_eq!(replaced, runtime::Value::from(String::from("Ada")));
         assert_eq!(args.as_slice().len(), 1);
     }
 }

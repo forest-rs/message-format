@@ -19,7 +19,7 @@ use serde::Deserialize;
 struct Case {
     source: &'static str,
     message_id: &'static str,
-    args: Vec<(&'static str, Value)>,
+    args: Vec<(&'static str, Value<'static>)>,
     expected: &'static str,
     host_mode: HostMode,
 }
@@ -90,8 +90,8 @@ fn run_case(case: &Case) -> Result<(), String> {
 
 fn resolve_case_args(
     catalog: &Catalog,
-    args: &[(&str, Value)],
-) -> Result<Vec<(u32, Value)>, String> {
+    args: &[(&str, Value<'static>)],
+) -> Result<Vec<(u32, Value<'static>)>, String> {
     Ok(args
         .iter()
         .filter_map(|(name, value)| catalog.string_id(name).map(|id| (id, value.clone())))
@@ -612,17 +612,20 @@ fn json_contains(actual: &serde_json::Value, expected: &serde_json::Value) -> bo
     }
 }
 
-fn wg_params_to_args(catalog: &Catalog, params: &[WgParam]) -> Result<Vec<(u32, Value)>, String> {
+fn wg_params_to_args<'a>(
+    catalog: &Catalog,
+    params: &'a [WgParam],
+) -> Result<Vec<(u32, Value<'a>)>, String> {
     params
         .iter()
         .filter_map(|param| {
             let value = match (param.value_type.as_deref(), &param.value) {
-                (Some("datetime"), serde_json::Value::String(v)) => Ok(Value::Str(v.clone())),
+                (Some("datetime"), serde_json::Value::String(v)) => Ok(Value::from(v.as_str())),
                 (Some(value_type), _) => Err(format!(
                     "parameter {:?} has unsupported type {value_type:?}",
                     param.name
                 )),
-                (None, serde_json::Value::String(v)) => Ok(Value::Str(v.clone())),
+                (None, serde_json::Value::String(v)) => Ok(Value::from(v.as_str())),
                 (None, serde_json::Value::Bool(v)) => Ok(Value::Bool(*v)),
                 (None, serde_json::Value::Null) => Ok(Value::Null),
                 (None, serde_json::Value::Number(v)) => Ok(if let Some(i) = v.as_i64() {

@@ -77,7 +77,7 @@ option_keys! {
 
 #[derive(Debug)]
 pub(super) struct EffectiveOptions<'a> {
-    values: [Option<&'a Value>; BuiltinOptionKey::COUNT],
+    values: [Option<&'a Value<'a>>; BuiltinOptionKey::COUNT],
     has_invalid_runtime_key: bool,
     pub(super) catalog: &'a Catalog,
 }
@@ -129,7 +129,7 @@ impl<'a> EffectiveOptions<'a> {
     pub(super) fn validate_and_resolve_direction(
         &self,
         entry: &BuiltinEntry,
-        operand: &Value,
+        operand: &Value<'_>,
         on_error: &mut dyn FnMut(MessageFunctionError),
     ) -> Result<ValueDirection, FormatError> {
         if self.has_invalid_runtime_key {
