@@ -3,7 +3,7 @@
 
 //! High-level formatting wrappers around the bytecode VM.
 
-use alloc::{boxed::Box, string::ToString};
+use alloc::{boxed::Box, string::ToString, vec::Vec};
 use core::fmt;
 
 use crate::runtime::{
@@ -156,13 +156,18 @@ impl<'a, H: Host> MultiFormatter<'a, H> {
     ) -> Result<Self, FormatError> {
         #[cfg(feature = "profiling")]
         profiling::function_scope!();
-        let catalogs: Box<[_]> = catalogs
-            .into_iter()
-            .map(|catalog| {
-                let index = host.index(catalog)?;
-                Ok((catalog, index))
-            })
-            .collect::<Result<_, FormatError>>()?;
+        let catalogs = catalogs.into_iter();
+        // Collecting through Result loses the lower bound, forcing even a
+        // single catalog to grow a vector and shrink it to a boxed slice.
+        let count = catalogs.size_hint().0;
+        if count > u32::MAX as usize {
+            return Err(FormatError::Trap(Trap::InvalidCatalogIndex));
+        }
+        let mut indexed = Vec::with_capacity(count);
+        for catalog in catalogs {
+            indexed.push((catalog, host.index(catalog)?));
+        }
+        let catalogs = indexed.into_boxed_slice();
         if catalogs.len() > u32::MAX as usize {
             return Err(FormatError::Trap(Trap::InvalidCatalogIndex));
         }
@@ -308,6 +313,17 @@ mod tests {
     }
 
     use crate::runtime::schema::TestOps;
+
+    #[test]
+    #[cfg(target_pointer_width = "64")]
+    fn rejects_an_unrepresentable_catalog_count_before_reserving() {
+        let catalog = local_catalog("main", &TestOps::new().halt().build());
+        let many = core::iter::repeat_n(&catalog, u32::MAX as usize + 1);
+        assert_eq!(
+            MultiFormatter::new(many, NoopHost).unwrap_err(),
+            FormatError::Trap(Trap::InvalidCatalogIndex)
+        );
+    }
 
     #[test]
     fn first_match_resolution_order() {
