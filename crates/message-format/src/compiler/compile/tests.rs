@@ -130,7 +130,7 @@ impl crate::runtime::FormatSink for UniversalIdSink {
 }
 
 #[test]
-fn bare_interpolation_lowers_to_out_arg() {
+fn bare_interpolation_lowers_to_isolated_out_arg() {
     let bytes = compile_str("Hello { $name }!").expect("compiled");
     let catalog = Catalog::from_bytes(&bytes).expect("catalog");
     assert_eq!(
@@ -145,7 +145,7 @@ fn bare_interpolation_lowers_to_out_arg() {
             0,
             0,
             0,
-            schema::Opcode::OutArg as u8,
+            schema::Opcode::OutArgIsolated as u8,
             1,
             0,
             0,
@@ -563,7 +563,7 @@ fn missing_bare_string_input_reports_once_before_selector_validation() {
         )
         .expect("formatted");
 
-    assert_eq!(output, "{$x}");
+    assert_eq!(output, "\u{2068}{$x}\u{2069}");
     assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
     assert!(matches!(
         diagnostics[0],
@@ -810,7 +810,7 @@ fn fused_string_to_number_evaluates_its_input_once() {
         formatter
             .format_by_id_for_test("main", &args)
             .expect("formatted"),
-        "42"
+        "\u{2068}42\u{2069}"
     );
     assert_eq!(calls.get(), 2);
 }
@@ -1617,7 +1617,7 @@ fn shared_programs_keep_distinct_names_and_source_locations() {
         ("a", "Yes"),
         ("z", "Yes"),
         ("other", "Other"),
-        ("long", "Other a"),
+        ("long", "Other \u{2068}a\u{2069}"),
     ] {
         assert_eq!(
             formatter.format_by_id_for_test(name, &args).unwrap(),
@@ -1759,7 +1759,10 @@ fn compile_inputs_deduplicates_literal_expression_slices() {
                 kind: SourceKind::MessageFormat,
             },
         ],
-        CompileOptions::default(),
+        CompileOptions {
+            default_bidi_isolation: false,
+            ..CompileOptions::default()
+        },
     ));
 
     let catalog = Catalog::from_bytes(&compiled.bytes).expect("catalog");
@@ -3140,7 +3143,7 @@ fn function_fallback_reannotation_reports_cascading_bad_operand() {
         .format_to(message, &[], &mut output, Some(&mut diagnostics))
         .expect("formatted");
 
-    assert_eq!(output, "{$var}");
+    assert_eq!(output, "\u{2068}{$var}\u{2069}");
     assert_eq!(
         diagnostics,
         vec![
@@ -3161,7 +3164,7 @@ fn universal_id_is_retained_for_custom_host_results() {
     formatter
         .format_to(message, &[], &mut sink, None)
         .expect("formatted");
-    assert_eq!(sink.output, "result");
+    assert_eq!(sink.output, "\u{2068}result\u{2069}");
     assert_eq!(sink.ids, ["first"]);
 }
 
@@ -3204,7 +3207,7 @@ fn delegated_builtin_values_preserve_structured_metadata_and_text() {
         .format_to(message, &[], &mut sink, None)
         .expect("formatted");
 
-    assert_eq!(sink.output, "42");
+    assert_eq!(sink.output, "\u{2068}42\u{2069}");
     assert_eq!(sink.ids, ["first"]);
 
     let bytes = compile_str("{world :string u:dir=rtl u:id=first}").expect("compiled");
@@ -3272,7 +3275,7 @@ fn optionless_string_reannotation_retains_inherited_universal_id() {
         .format_to(message, &[], &mut sink, None)
         .expect("formatted");
 
-    assert_eq!(sink.output, "result");
+    assert_eq!(sink.output, "\u{2068}result\u{2069}");
     assert_eq!(sink.ids, ["first"]);
 }
 
@@ -3296,7 +3299,7 @@ fn explicit_universal_id_overrides_inherited_id() {
         .format_to(message, &[], &mut sink, None)
         .expect("formatted");
 
-    assert_eq!(sink.output, "foo");
+    assert_eq!(sink.output, "\u{2068}foo\u{2069}");
     assert_eq!(sink.ids, ["second"]);
 }
 
@@ -3326,13 +3329,13 @@ fn universal_id_does_not_change_dynamic_option_values_seen_by_custom_hosts() {
             formatter
                 .format_to(message, &[], &mut sink, Some(&mut diagnostics))
                 .expect("formatted");
-            assert_eq!(sink.output, "OK");
+            assert_eq!(sink.output, "\u{2068}OK\u{2069}");
         } else {
             let mut output = String::new();
             formatter
                 .format_to(message, &[], &mut output, Some(&mut diagnostics))
                 .expect("formatted");
-            assert_eq!(output, "OK");
+            assert_eq!(output, "\u{2068}OK\u{2069}");
         }
         assert!(diagnostics.is_empty());
     }
@@ -3354,7 +3357,7 @@ fn optionless_string_reannotation_reports_cascading_bad_operand() {
         .format_to(message, &[], &mut output, Some(&mut diagnostics))
         .expect("formatted");
 
-    assert_eq!(output, "{$var}");
+    assert_eq!(output, "\u{2068}{$var}\u{2069}");
     assert_eq!(
         diagnostics,
         vec![
@@ -3402,7 +3405,7 @@ fn function_options_allow_grammar_whitespace_around_equals() {
             .format_to(message, &[], &mut output, Some(&mut diagnostics))
             .expect("formatted");
 
-        assert_eq!(output, "{:f}", "source={source}");
+        assert_eq!(output, "\u{2068}{:f}\u{2069}", "source={source}");
         assert_eq!(
             diagnostics,
             vec![crate::runtime::FormatError::UnknownFunction { fn_id: 0 }],
@@ -3427,7 +3430,7 @@ fn unresolved_operand_still_reports_an_unknown_function() {
             .format_to(message, &[], &mut output, Some(&mut diagnostics))
             .expect("formatted");
 
-        assert_eq!(output, "{$x}", "source={source}");
+        assert_eq!(output, "\u{2068}{$x}\u{2069}", "source={source}");
         assert_eq!(
             diagnostics,
             vec![
@@ -3579,7 +3582,7 @@ fn compiles_and_formats_interpolation() {
     let out = formatter
         .format_by_id_for_test("main", &args)
         .expect("formatted");
-    assert_eq!(out, "Hello World!");
+    assert_eq!(out, "Hello \u{2068}World\u{2069}!");
 }
 
 #[test]
@@ -3617,7 +3620,7 @@ fn compiles_and_formats_call() {
         formatter
             .format_by_id_for_test("main", &args)
             .expect("formatted"),
-        "CALLED"
+        "\u{2068}CALLED\u{2069}"
     );
 }
 
@@ -3683,7 +3686,7 @@ fn local_declaration_is_evaluated_once_and_selected_through_the_host() {
     let output = formatter
         .format_by_id_for_test("main", &Vec::<(u32, Value<'_>)>::new())
         .expect("formatted");
-    assert_eq!(output, "hit called called");
+    assert_eq!(output, "hit \u{2068}called\u{2069} \u{2068}called\u{2069}");
     assert_eq!(calls.get(), 1);
     assert_eq!(selects.get(), 1);
 }
@@ -3900,7 +3903,7 @@ fn literal_expression_formats() {
     let out = formatter
         .format_by_id_for_test("main", &Vec::<(u32, Value<'_>)>::new())
         .expect("formatted");
-    assert_eq!(out, "hello world!");
+    assert_eq!(out, "hello \u{2068}world\u{2069}\u{2068}!\u{2069}");
 }
 
 #[test]
@@ -3912,7 +3915,7 @@ fn raw_message_source_uses_main_id() {
     let out = formatter
         .format_by_id_for_test("main", &args)
         .expect("formatted");
-    assert_eq!(out, "Hello WG!");
+    assert_eq!(out, "Hello \u{2068}WG\u{2069}!");
 }
 
 #[test]
@@ -3934,7 +3937,7 @@ fn local_literal_declaration_is_substituted() {
     let out = formatter
         .format_by_id_for_test("main", &Vec::<(u32, Value<'_>)>::new())
         .expect("formatted");
-    assert_eq!(out, "A 1 B");
+    assert_eq!(out, "A \u{2068}1\u{2069} B");
 }
 
 #[test]
@@ -3945,7 +3948,7 @@ fn leading_declarations_without_quoted_pattern_are_stripped() {
     let out = formatter
         .format_by_id_for_test("main", &Vec::<(u32, Value<'_>)>::new())
         .expect("formatted");
-    assert_eq!(out, "Hello ok!");
+    assert_eq!(out, "Hello \u{2068}ok\u{2069}!");
 }
 
 #[test]
@@ -4138,7 +4141,7 @@ fn stored_percent_string_reannotation_uses_formatted_presentation() {
         formatter
             .format_by_id_for_test("main", &[])
             .expect("formatted"),
-        "1%"
+        "\u{2068}1%\u{2069}"
     );
 }
 
@@ -4231,7 +4234,7 @@ fn local_alias_is_substituted() {
     let out = formatter
         .format_by_id_for_test("main", &args)
         .expect("formatted");
-    assert_eq!(out, "Hello World!");
+    assert_eq!(out, "Hello \u{2068}World\u{2069}!");
 }
 
 #[test]
@@ -4244,7 +4247,7 @@ fn chained_local_aliases_are_substituted() {
     let out = formatter
         .format_by_id_for_test("main", &args)
         .expect("formatted");
-    assert_eq!(out, "Hello Chain!");
+    assert_eq!(out, "Hello \u{2068}Chain\u{2069}!");
 }
 
 #[test]
@@ -4270,7 +4273,7 @@ fn long_alias_chain_is_substituted() {
     let out = formatter
         .format_by_id_for_test("main", &args)
         .expect("formatted");
-    assert_eq!(out, "Hello Chain!");
+    assert_eq!(out, "Hello \u{2068}Chain\u{2069}!");
 }
 
 #[test]
@@ -4475,7 +4478,7 @@ fn quoted_literal_allows_braces_inside() {
     let out = formatter
         .format_by_id_for_test("main", &args)
         .expect("formatted");
-    assert_eq!(out, "foo{bar}baz");
+    assert_eq!(out, "\u{2068}foo{bar}baz\u{2069}");
 }
 
 #[test]
@@ -4487,7 +4490,7 @@ fn quoted_literal_allows_dot_and_at() {
     let out = formatter
         .format_by_id_for_test("main", &args)
         .expect("formatted");
-    assert_eq!(out, "a.b@c");
+    assert_eq!(out, "\u{2068}a.b@c\u{2069}");
 }
 
 // ─── MF2 whitespace strictness (mf-5h50) ─────────────────────────────
@@ -4558,7 +4561,7 @@ fn quoted_escape_pipe_succeeds() {
     let out = formatter
         .format_by_id_for_test("main", &args)
         .expect("formatted");
-    assert_eq!(out, "a|b");
+    assert_eq!(out, "\u{2068}a|b\u{2069}");
 }
 
 #[test]
@@ -4617,7 +4620,7 @@ fn custom_host_observes_local_literal_option_provenance() {
         formatter
             .format_by_id_for_test("main", &args)
             .expect("formatted"),
-        "Value: ok"
+        "Value: \u{2068}ok\u{2069}"
     );
 }
 
@@ -4646,7 +4649,7 @@ fn custom_host_observes_omitted_missing_option_without_diagnostics() {
         formatter
             .format_by_id_for_test("main", &args)
             .expect("formatted"),
-        "Value: ok"
+        "Value: \u{2068}ok\u{2069}"
     );
     assert_eq!(calls.get(), 1);
 }
@@ -4670,7 +4673,7 @@ fn optionless_string_input_is_resolved_without_the_host() {
         formatter
             .format_by_id_for_test("main", &args)
             .expect("formatted"),
-        "A=1 B=1"
+        "A=\u{2068}1\u{2069} B=\u{2068}1\u{2069}"
     );
     assert_eq!(calls.get(), 0);
 }
@@ -4731,5 +4734,5 @@ fn standalone_quoted_pattern_with_expression() {
     let out = formatter
         .format_by_id_for_test("main", &args)
         .expect("formatted");
-    assert_eq!(out, "Hello World");
+    assert_eq!(out, "Hello \u{2068}World\u{2069}");
 }

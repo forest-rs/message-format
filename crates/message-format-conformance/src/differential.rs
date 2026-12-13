@@ -534,7 +534,10 @@ mod tests {
             };
             let plain = observe(&case);
             assert!(plain.errors.is_empty());
-            let mut expected = plain.parts[0].clone();
+            let mut unwrapped = case.clone();
+            unwrapped.bidi_isolation = "none".into();
+            let unwrapped = observe(&unwrapped);
+            let mut expected = unwrapped.parts[0].clone();
             assert!(expected["parts"].is_array());
             if dir == "auto" {
                 expected.as_object_mut().unwrap().remove("dir");
@@ -546,7 +549,7 @@ mod tests {
             assert!(result.errors.is_empty());
             assert_eq!(
                 result.output.unwrap(),
-                format!("{opening}{}\u{2069}", plain.output.unwrap())
+                format!("{opening}{}\u{2069}", unwrapped.output.unwrap())
             );
             assert_eq!(result.parts.len(), 3);
             assert_eq!(result.parts[1], expected);
@@ -555,6 +558,37 @@ mod tests {
             let invalid = observe(&case);
             assert_eq!(invalid.errors, ["bad-option"]);
             assert_eq!(invalid.parts, plain.parts);
+        }
+    }
+
+    #[test]
+    fn rtl_locale_isolates_direct_and_stored_values_once() {
+        for expr in [
+            "1234 :number",
+            "1234 :currency currency=USD",
+            "|2026-11-04| :date",
+        ] {
+            let mut case = DifferentialCase {
+                id: "rtl".into(),
+                src: format!("{{{expr}}}"),
+                locale: "ar".into(),
+                bidi_isolation: "none".into(),
+                params: BTreeMap::new(),
+            };
+            let plain = observe(&case);
+            assert!(plain.errors.is_empty());
+            case.bidi_isolation = "default".into();
+            let direct = observe(&case);
+            assert_eq!(
+                direct.output,
+                Some(format!("\u{2067}{}\u{2069}", plain.output.unwrap()))
+            );
+            assert_eq!(direct.parts.len(), 3);
+            assert_eq!(direct.parts[1], plain.parts[0]);
+            case.src = format!(".local $v = {{{expr}}} {{{{{{$v}}}}}}");
+            let stored = observe(&case);
+            assert_eq!(stored.output, direct.output);
+            assert_eq!(stored.parts, direct.parts);
         }
     }
 
@@ -585,6 +619,10 @@ mod tests {
             assert_eq!(plain.phase, DifferentialPhase::Format, "{src}");
             assert_eq!(plain.parts.len(), 2, "{src}");
             assert_eq!(isolated.errors, plain.errors, "{src}");
+            if plain.parts[1]["dir"] == "ltr" {
+                assert_eq!(isolated.parts, plain.parts, "{src}");
+                continue;
+            }
             assert_eq!(
                 isolated.parts,
                 [

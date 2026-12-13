@@ -48,7 +48,7 @@ impl<'a> MessageFormatter<'a> {
     /// let heading = fmt.prepare("main", ["name", "code"]).unwrap();
     /// for (name, code) in [("Apple", "A"), ("Pear", "P")] {
     ///     let text = heading.format_strict(&mut fmt, &[name.into(), code.into()]).unwrap();
-    ///     assert_eq!(text, format!("{name} ({code})"));
+    ///     assert_eq!(text, format!("\u{2068}{name}\u{2069} (\u{2068}{code}\u{2069})"));
     /// }
     /// # }
     /// ```
@@ -164,7 +164,7 @@ mod tests {
             let values = [code.into(), true.into(), name.into()];
             assert_eq!(
                 heading.format_strict(&mut fmt, &values).unwrap(),
-                alloc::format!("{name} ({code})")
+                alloc::format!("\u{2068}{name}\u{2069} (\u{2068}{code}\u{2069})")
             );
             assert_eq!(other.format(&mut fmt, &[]).unwrap(), "Other");
         }
@@ -188,7 +188,10 @@ mod tests {
             args.push(name, value.clone());
         }
         let text = prepared.format_strict(&mut fmt, &values).unwrap();
-        assert_eq!(text, "2 2 4 4");
+        assert_eq!(
+            text,
+            "\u{2068}2\u{2069} \u{2068}2\u{2069} \u{2068}4\u{2069} \u{2068}4\u{2069}"
+        );
         assert_eq!(text, fmt.format_by_id_strict("main", &args).unwrap());
     }
 
@@ -203,7 +206,7 @@ mod tests {
         message
             .format_to(&mut fmt, &[], &mut out, Some(&mut errors))
             .unwrap();
-        assert_eq!(out, "Hi {$name}");
+        assert_eq!(out, "Hi \u{2068}{$name}\u{2069}");
         assert_eq!(errors, [FormatError::MissingArg("name".into())]);
         assert_eq!(
             message.format_strict(&mut fmt, &[]),

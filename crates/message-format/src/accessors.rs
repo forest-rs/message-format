@@ -23,7 +23,7 @@
 ///
 /// let catalog = Catalog::compile_str("Hello { $name }!").unwrap();
 /// let mut labels = Labels::new(catalog.formatter_for_locale(&"en".parse().unwrap()).unwrap());
-/// assert_eq!(labels.welcome("Ada").unwrap(), "Hello Ada!");
+/// assert_eq!(labels.welcome("Ada").unwrap(), "Hello \u{2068}Ada\u{2069}!");
 /// assert!(labels.help().is_err()); // Missing IDs fail only when called.
 /// # }
 /// ```

@@ -322,6 +322,16 @@ pub trait Host {
     /// Catalog-specific data computed once and reused across format calls.
     type CatalogIndex;
 
+    /// Direction shared by the message and locale-formatted output, when known.
+    ///
+    /// Default isolation leaves left-to-right numbers and dates in a
+    /// left-to-right message alone. It isolates right-to-left output and
+    /// uses first-strong isolation when this returns `None`. Raw text has
+    /// unknown direction regardless of locale. Explicit `u:dir` takes priority.
+    fn locale_direction(&self) -> Option<FormatDirection> {
+        None
+    }
+
     /// Pre-compute catalog-specific data for this host.
     ///
     /// Called once by [`Formatter::new`](crate::runtime::Formatter::new) and stored for the lifetime of the
@@ -472,6 +482,10 @@ pub trait Host {
 /// Delegating implementation for boxed hosts
 impl<H: Host + ?Sized> Host for Box<H> {
     type CatalogIndex = H::CatalogIndex;
+
+    fn locale_direction(&self) -> Option<FormatDirection> {
+        H::locale_direction(self)
+    }
 
     fn index(&mut self, catalog: &Catalog) -> Result<Self::CatalogIndex, FormatError> {
         H::index(self, catalog)
@@ -955,15 +969,23 @@ impl FormatSink for String {
 struct SinkForward<'a, S: FormatSink + ?Sized> {
     sink: &'a mut S,
     id: Option<&'a str>,
+    direct_direction: ValueDirection,
 }
 
 impl<'a, S: FormatSink + ?Sized> SinkForward<'a, S> {
     fn new(sink: &'a mut S) -> Self {
-        Self { sink, id: None }
+        Self {
+            sink,
+            id: None,
+            direct_direction: ValueDirection::Unspecified,
+        }
     }
 
     fn identified(sink: &'a mut S, id: &'a str) -> Self {
-        Self { sink, id: Some(id) }
+        Self {
+            id: Some(id),
+            ..Self::new(sink)
+        }
     }
 }
 
@@ -988,16 +1010,19 @@ impl<S: FormatSink + ?Sized> FormatSink for SinkForward<'_, S> {
                 fields: &[],
             });
         } else {
-            self.sink.expression(value);
+            self.direct_direction
+                .emit(self.sink, |sink| sink.expression(value));
         }
     }
 
     fn expression_fmt(&mut self, args: fmt::Arguments<'_>) {
-        self.sink.expression_fmt(args);
+        self.direct_direction
+            .emit(self.sink, |sink| sink.expression_fmt(args));
     }
 
     fn expression_write(&mut self, value: &dyn ExpressionWriter) {
-        self.sink.expression_write(value);
+        self.direct_direction
+            .emit(self.sink, |sink| sink.expression_write(value));
     }
 
     fn markup_open(&mut self, name: &str, options: &[FormatOption<'_>]) {
@@ -1019,16 +1044,20 @@ impl<S: FormatSink + ?Sized> FormatSink for SinkForward<'_, S> {
                 fields: value.fields,
             });
         } else {
-            self.sink.formatted_value(value);
+            self.direct_direction
+                .emit(self.sink, |sink| sink.formatted_value(value));
         }
     }
 
     fn bidi_isolation(&mut self, value: &str) {
+        // The host is already emitting explicit direction controls.
+        self.direct_direction = ValueDirection::Unspecified;
         self.sink.bidi_isolation(value);
     }
 
     fn fallback(&mut self, source: &str, rendered: &str) {
-        self.sink.fallback(source, rendered);
+        self.direct_direction
+            .emit(self.sink, |sink| sink.fallback(source, rendered));
     }
 
     fn markup(
@@ -1376,7 +1405,7 @@ fn run_bytecode<H: Host, S: FormatSink + ?Sized>(
             | Opcode::OutArgIsolated
             | Opcode::OutValIsolated
             | Opcode::OutExprIsolated => {
-                if opcode == Opcode::OutVal && direct_call_output {
+                if direct_call_output {
                     direct_call_output = false;
                 } else {
                     handle_output_instruction(
@@ -1449,10 +1478,22 @@ fn run_bytecode<H: Host, S: FormatSink + ?Sized>(
             }
             Opcode::CallFunc | Opcode::CallSelect => {
                 let structured_output = sink.wants_structured_output();
-                let writes_directly = opcode == Opcode::CallFunc
-                    && !structured_output
-                    && decode_opcode_and_next_pc(code, next_pc)?.1 == Opcode::OutVal;
                 let mut forwarded = SinkForward::new(sink);
+                let writes_directly = if opcode == Opcode::CallFunc && !structured_output {
+                    match decode_opcode_and_next_pc(code, next_pc)?.1 {
+                        Opcode::OutVal => true,
+                        Opcode::OutValIsolated => {
+                            // Apply isolation only when the host actually writes.
+                            // Returned values and failures use the normal output path.
+                            forwarded.direct_direction =
+                                ValueDirection::for_locale(host.locale_direction());
+                            true
+                        }
+                        _ => false,
+                    }
+                } else {
+                    false
+                };
                 direct_call_output = handle_call_opcode(
                     host,
                     index,
@@ -2558,6 +2599,14 @@ fn emit_value_ref<S: FormatSink + ?Sized>(sink: &mut S, catalog: &Catalog, value
 }
 
 impl ValueDirection {
+    fn for_locale(direction: Option<FormatDirection>) -> Self {
+        match direction {
+            Some(FormatDirection::LeftToRight) => Self::Unspecified,
+            Some(FormatDirection::RightToLeft) => Self::Rtl,
+            None => Self::Auto,
+        }
+    }
+
     pub(crate) fn emit_part<S: FormatSink + ?Sized>(
         self,
         sink: &mut S,
@@ -2603,8 +2652,14 @@ fn emit_output_value<H: Host, S: FormatSink + ?Sized>(
     isolate: bool,
 ) {
     // Explicit isolation is emitted along with the formatted value.
-    let isolate = isolate && value.direction() == ValueDirection::Unspecified;
-    with_isolation(sink, isolate, |sink| {
+    let direction = if !isolate || value.direction() != ValueDirection::Unspecified {
+        ValueDirection::Unspecified
+    } else if matches!(value, Value::Number(_) | Value::Formatted(_)) {
+        ValueDirection::for_locale(host.locale_direction())
+    } else {
+        ValueDirection::Auto
+    };
+    direction.emit(sink, |sink| {
         let mut forwarded = match id {
             Some(id) => SinkForward::identified(sink, id),
             None => SinkForward::new(sink),
@@ -3506,7 +3561,7 @@ mod tests {
         let errors = formatter
             .format_to_for_test_by_id("main", &args, &mut sink)
             .unwrap();
-        assert_eq!(sink, "{$x} 42");
+        assert_eq!(sink, "\u{2068}{$x}\u{2069} 42");
         assert_eq!(
             errors,
             vec![

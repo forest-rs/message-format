@@ -696,6 +696,10 @@ pub(crate) fn fallback_locales(locale: &Locale) -> impl Iterator<Item = Locale> 
 impl Host for BuiltinHost {
     type CatalogIndex = BuiltinHostCatalogIndex;
 
+    fn locale_direction(&self) -> Option<FormatDirection> {
+        self.direction
+    }
+
     fn index(&mut self, catalog: &Catalog) -> Result<BuiltinHostCatalogIndex, FormatError> {
         BuiltinHostCatalogIndex::new(catalog, self)
     }

@@ -81,7 +81,7 @@ fn currency_reannotation_cannot_change_the_unit() {
         ".local $p = {42 :currency currency=USD} {{{$p :currency currency=$code}}}",
     ] {
         let out = format_output(source, &[("code", Value::from("EUR"))]);
-        assert_eq!(out.value, "{$p}");
+        assert_eq!(out.value, "\u{2068}{$p}\u{2069}");
         assert_eq!(out.errors.len(), 1);
         assert!(is_bad_option(&out.errors[0]));
     }

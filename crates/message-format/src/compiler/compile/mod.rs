@@ -58,17 +58,17 @@ pub enum LiteralDeduplication {
 /// Compile-time behavior options.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CompileOptions {
-    /// Surround bare placeholders and undirected `:string` output with
-    /// bidirectional isolation controls. Disabled by default.
+    /// Apply Unicode's default bidirectional isolation strategy to placeholders.
     ///
-    /// Isolation preserves locale formatting, structured parts and fallback
-    /// diagnostics. This default does not affect other function annotations,
-    /// markup or selectors. Independently of this setting, the
-    /// [`BuiltinHost`](crate::runtime::BuiltinHost) honors explicit `u:dir=ltr`,
-    /// `rtl` and `auto`. Omitting `u:dir` or specifying `inherit` preserves
-    /// the operand's direction across annotations.
-    /// Sinks receive the controls separately through
-    /// [`FormatSink::bidi_isolation`](crate::runtime::FormatSink::bidi_isolation).
+    /// Enabled by default. Text of unknown direction gets first-strong isolation
+    /// (U+2068 … U+2069). With [`BuiltinHost`](crate::runtime::BuiltinHost),
+    /// locale-formatted numbers and dates in a left-to-right locale need no
+    /// controls. In a right-to-left locale they get U+2067 … U+2069.
+    /// Markup, literal text outside placeholders and selector keys are unchanged.
+    ///
+    /// Set this to `false` when the destination handles direction itself.
+    /// Explicit `u:dir=ltr`, `rtl` or `auto` still applies. Sinks receive
+    /// controls through [`FormatSink::bidi_isolation`](crate::runtime::FormatSink::bidi_isolation).
     pub default_bidi_isolation: bool,
     /// Whether repeated literal text fragments are deduplicated in `LITS`.
     ///
@@ -84,7 +84,7 @@ pub struct CompileOptions {
 impl Default for CompileOptions {
     fn default() -> Self {
         Self {
-            default_bidi_isolation: false,
+            default_bidi_isolation: true,
             literal_deduplication: LiteralDeduplication::Enabled,
         }
     }
@@ -517,7 +517,7 @@ pub fn compile_str(source: &str) -> Result<Vec<u8>, CompileError> {
 /// use message_format::compiler::{CompileOptions, compile};
 ///
 /// let options = CompileOptions {
-///     default_bidi_isolation: true,
+///     default_bidi_isolation: false,
 ///     ..CompileOptions::default()
 /// };
 /// let bytes = compile("{ $name }", options).unwrap();

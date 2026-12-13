@@ -74,7 +74,14 @@ fn format_to_markup_events_through_compiler() {
     assert!(errors.is_empty(), "unexpected errors: {errors:?}");
     assert_eq!(
         sink.0,
-        vec!["O:b", "L:Hello ", "E:World", "C:b"],
+        vec![
+            "O:b",
+            "L:Hello ",
+            "E:\u{2068}",
+            "E:World",
+            "E:\u{2069}",
+            "C:b"
+        ],
         "events mismatch"
     );
 }
@@ -117,10 +124,14 @@ fn isolation_preserves_formatted_values_and_direction() {
         ..CompileOptions::default()
     };
     let args = [("x", Value::Int(12345))];
-    for source in ["Total {$x}", ".input {$x :number} {{Total {$x}}}"] {
+    for (source, expected) in [
+        ("Total {$x}", "Total \u{2068}12,345\u{2069}"),
+        ("Total {$x :number}", "Total 12,345"),
+        (".input {$x :number} {{Total {$x}}}", "Total 12,345"),
+    ] {
         assert_eq!(
             format_with_options_raw(source, &args, opts),
-            "Total \u{2068}12,345\u{2069}",
+            expected,
             "{source}"
         );
     }
@@ -180,7 +191,7 @@ fn explicit_direction_wraps_direct_and_stored_output_once() {
 }
 
 #[test]
-fn direction_preserves_selection_and_does_not_wrap_failed_output() {
+fn direction_preserves_selection_and_isolates_fallback_as_unknown_text() {
     let opts = CompileOptions::default();
     assert_eq!(
         format_with_options_raw(
@@ -192,7 +203,7 @@ fn direction_preserves_selection_and_does_not_wrap_failed_output() {
     );
     assert_eq!(
         format_with_options_raw("{bad :date u:dir=rtl}", &[], opts),
-        "{|bad|}"
+        "\u{2068}{|bad|}\u{2069}"
     );
 }
 
@@ -214,14 +225,10 @@ fn bidi_isolation_wraps_placeholders() {
     );
 }
 
-/// TR35 §18 — `:string` without `u:dir` does not request bidi isolation.
 #[test]
-fn string_function_without_direction_does_not_apply_bidi() {
+fn string_function_uses_default_isolation() {
     let out = format_raw("{ $x :string }", &[("x", Value::Str("test".into()))]);
-    assert!(
-        !out.contains(['\u{2066}', '\u{2067}', '\u{2068}', '\u{2069}']),
-        "unexpected bidi isolation from optionless :string: {out:?}",
-    );
+    assert_eq!(out, "\u{2068}test\u{2069}");
 }
 
 /// TR35 §18 — Without bidi isolation and without :string, no markers.

@@ -160,6 +160,11 @@ fn lower_parts_inner(
     code: &mut Vec<u8>,
     state: &mut LoweringState,
 ) -> Result<(), CompileError> {
+    let output = if state.isolate {
+        schema::Opcode::OutValIsolated
+    } else {
+        schema::Opcode::OutVal
+    };
     for part in parts {
         match part {
             Part::CheckSelector(slot) => {
@@ -196,21 +201,11 @@ fn lower_parts_inner(
             Part::Local(slot) => {
                 code.push(schema::Opcode::LoadLocal as u8);
                 code.extend_from_slice(&slot.to_le_bytes());
-                code.push(if state.isolate {
-                    schema::Opcode::OutValIsolated
-                } else {
-                    schema::Opcode::OutVal
-                } as u8);
+                code.push(output as u8);
             }
             Part::Call(call) => {
                 emit_call(call, string_map, func_map, code)?;
-                // Only the resolved value knows whether it has a direction
-                // of its own or needs the default isolation.
-                code.push(if state.isolate && call.func.name == "string" {
-                    schema::Opcode::OutValIsolated
-                } else {
-                    schema::Opcode::OutVal
-                } as u8);
+                code.push(output as u8);
             }
             Part::MarkupOpen { name, options }
             | Part::MarkupClose { name, options }

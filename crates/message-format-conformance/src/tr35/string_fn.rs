@@ -186,7 +186,7 @@ fn missing_string_input_reannotation_errors() {
         ".input {$x :string} .local $y = {$x :number} {{value={$y}}}",
         &[],
     );
-    assert_eq!(output.value, "value={$y}");
+    assert_eq!(output.value, "value=\u{2068}{$y}\u{2069}");
     assert_errors_multiset(
         &output.errors,
         &[
@@ -203,7 +203,7 @@ fn local_string_numeric_chain_reports_missing_input_once() {
         ".local $s = {$raw :string} .local $n = {$s :number} {{value={$n}}}",
         &[],
     );
-    assert_eq!(output.value, "value={$n}");
+    assert_eq!(output.value, "value=\u{2068}{$n}\u{2069}");
     assert_errors_multiset(
         &output.errors,
         &[
