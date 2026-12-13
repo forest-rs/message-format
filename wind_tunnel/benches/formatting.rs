@@ -1604,7 +1604,7 @@ fn bench_runtime_compiled_declarations(c: &mut Criterion) {
             .expect("format");
         assert_eq!(
             sink.bytes,
-            if option.is_empty() { 15 } else { 30 },
+            3 * ("\u{2068}hello\u{2069}".len() + if option.is_empty() { 0 } else { "title".len() }),
             "three strings and their inherited IDs"
         );
         group.bench_function(format!("structured_string_{label}"), |b| {
@@ -1734,7 +1734,7 @@ fn bench_named_arguments(c: &mut Criterion) {
         let handle = formatter.resolve("main").unwrap();
         assert_eq!(
             formatter.format(handle, &args).unwrap(),
-            format!("Hello {}", "Grace!".repeat(count)).repeat(repetitions),
+            format!("Hello {}", "\u{2068}Grace\u{2069}!".repeat(count)).repeat(repetitions),
             "all placeholders must resolve for {label}"
         );
         group.bench_function(label, |b| {
@@ -1756,7 +1756,7 @@ fn bench_changing_arguments(c: &mut Criterion) {
             Value::from(black_box("G7")),
         ]
     };
-    let expected = "Grace (G7)";
+    let expected = "\u{2068}Grace\u{2069} (\u{2068}G7\u{2069})";
     let mut named = || {
         let mut args = message_format::MessageArgs::with_capacity(2);
         let [name, code] = values();
