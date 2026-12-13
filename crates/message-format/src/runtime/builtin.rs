@@ -293,52 +293,70 @@ enum BuiltinFn {
     DateTime,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum BuiltinOptionKey {
-    UDir,
-    UId,
-    MinimumFractionDigits,
-    MaximumFractionDigits,
-    SignDisplay,
-    Currency,
-    Add,
-    Subtract,
-    #[cfg(any(test, feature = "conformance"))]
-    Fails,
-    #[cfg(any(test, feature = "conformance"))]
-    DecimalPlaces,
-    Select,
-    Style,
-    Notation,
-    UseGrouping,
-    MinimumIntegerDigits,
-    DateStyle,
-    TimeStyle,
-    Year,
-    Month,
-    Day,
-    Hour,
-    Minute,
-    Second,
-    Weekday,
-    Era,
-    TimeZoneName,
-    Length,
-    Fields,
-    DateLength,
-    Precision,
-    TimePrecision,
-    CurrencyDisplay,
-    CurrencySign,
-    MinimumSignificantDigits,
-    MaximumSignificantDigits,
-    NumberingSystem,
-    FractionalSecondDigits,
-    HourCycle, // Keep last for BUILTIN_OPTION_KEY_COUNT.
+// Declare each spelling beside its slot. Only the call-local overlay uses
+// a dense array, sized for the keys compiled into this build.
+macro_rules! option_keys {
+    ($($(#[$attr:meta])* $key:ident => $name:literal,)+) => {
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        enum BuiltinOptionKey {
+            $($(#[$attr])* $key,)+
+        }
+
+        impl BuiltinOptionKey {
+            const COUNT: usize = [$($(#[$attr])* Self::$key,)+].len();
+
+            fn parse(name: &str) -> Option<Self> {
+                match name {
+                    $($(#[$attr])* $name => Some(Self::$key),)+
+                    _ => None,
+                }
+            }
+        }
+    };
 }
 
-// Only the temporary runtime lookup table needs a slot for every key.
-const BUILTIN_OPTION_KEY_COUNT: usize = BuiltinOptionKey::HourCycle as usize + 1;
+// The VM handles `u:id` as expression metadata, so it needs no host slot.
+option_keys! {
+    UDir => "u:dir",
+    MinimumFractionDigits => "minimumFractionDigits",
+    MaximumFractionDigits => "maximumFractionDigits",
+    SignDisplay => "signDisplay",
+    Currency => "currency",
+    Add => "add",
+    Subtract => "subtract",
+    #[cfg(any(test, feature = "conformance"))]
+    Fails => "fails",
+    #[cfg(any(test, feature = "conformance"))]
+    DecimalPlaces => "decimalPlaces",
+    Select => "select",
+    Style => "style",
+    Notation => "notation",
+    UseGrouping => "useGrouping",
+    MinimumIntegerDigits => "minimumIntegerDigits",
+    DateStyle => "dateStyle",
+    TimeStyle => "timeStyle",
+    Year => "year",
+    Month => "month",
+    Day => "day",
+    Hour => "hour",
+    Minute => "minute",
+    Second => "second",
+    Weekday => "weekday",
+    Era => "era",
+    TimeZoneName => "timeZoneName",
+    Length => "length",
+    Fields => "fields",
+    DateLength => "dateLength",
+    Precision => "precision",
+    TimePrecision => "timePrecision",
+    CurrencyDisplay => "currencyDisplay",
+    CurrencySign => "currencySign",
+    MinimumSignificantDigits => "minimumSignificantDigits",
+    MaximumSignificantDigits => "maximumSignificantDigits",
+    NumberingSystem => "numberingSystem",
+    FractionalSecondDigits => "fractionalSecondDigits",
+    HourCycle => "hourCycle",
+}
 
 #[derive(Debug)]
 struct StaticOption {
@@ -512,7 +530,7 @@ impl BuiltinHostCatalogIndex {
                 } else {
                     Cow::Borrowed(key)
                 };
-                let Some(key) = parse_builtin_option_key(&key) else {
+                let Some(key) = BuiltinOptionKey::parse(&key) else {
                     continue;
                 };
                 let normalized = value
@@ -2232,52 +2250,6 @@ fn category_name(category: PluralCategory) -> &'static str {
     CATEGORY_NAMES[category_index(category)]
 }
 
-fn parse_builtin_option_key(value: &str) -> Option<BuiltinOptionKey> {
-    Some(match value {
-        "u:dir" => BuiltinOptionKey::UDir,
-        "u:id" => BuiltinOptionKey::UId,
-        "minimumFractionDigits" => BuiltinOptionKey::MinimumFractionDigits,
-        "maximumFractionDigits" => BuiltinOptionKey::MaximumFractionDigits,
-        "minimumSignificantDigits" => BuiltinOptionKey::MinimumSignificantDigits,
-        "maximumSignificantDigits" => BuiltinOptionKey::MaximumSignificantDigits,
-        "numberingSystem" => BuiltinOptionKey::NumberingSystem,
-        "fractionalSecondDigits" => BuiltinOptionKey::FractionalSecondDigits,
-        "hourCycle" => BuiltinOptionKey::HourCycle,
-        "signDisplay" => BuiltinOptionKey::SignDisplay,
-        "currency" => BuiltinOptionKey::Currency,
-        "add" => BuiltinOptionKey::Add,
-        "subtract" => BuiltinOptionKey::Subtract,
-        #[cfg(any(test, feature = "conformance"))]
-        "fails" => BuiltinOptionKey::Fails,
-        #[cfg(any(test, feature = "conformance"))]
-        "decimalPlaces" => BuiltinOptionKey::DecimalPlaces,
-        "select" => BuiltinOptionKey::Select,
-        "style" => BuiltinOptionKey::Style,
-        "notation" => BuiltinOptionKey::Notation,
-        "useGrouping" => BuiltinOptionKey::UseGrouping,
-        "minimumIntegerDigits" => BuiltinOptionKey::MinimumIntegerDigits,
-        "dateStyle" => BuiltinOptionKey::DateStyle,
-        "timeStyle" => BuiltinOptionKey::TimeStyle,
-        "year" => BuiltinOptionKey::Year,
-        "month" => BuiltinOptionKey::Month,
-        "day" => BuiltinOptionKey::Day,
-        "hour" => BuiltinOptionKey::Hour,
-        "minute" => BuiltinOptionKey::Minute,
-        "second" => BuiltinOptionKey::Second,
-        "weekday" => BuiltinOptionKey::Weekday,
-        "era" => BuiltinOptionKey::Era,
-        "timeZoneName" => BuiltinOptionKey::TimeZoneName,
-        "length" => BuiltinOptionKey::Length,
-        "fields" => BuiltinOptionKey::Fields,
-        "dateLength" => BuiltinOptionKey::DateLength,
-        "precision" => BuiltinOptionKey::Precision,
-        "timePrecision" => BuiltinOptionKey::TimePrecision,
-        "currencyDisplay" => BuiltinOptionKey::CurrencyDisplay,
-        "currencySign" => BuiltinOptionKey::CurrencySign,
-        _ => return None,
-    })
-}
-
 fn validate_builtin_option_values(
     func: BuiltinFn,
     options: &EffectiveOptions<'_>,
@@ -2990,7 +2962,7 @@ fn decimal_scaled_integer(value: &Decimal) -> Result<(i128, u32), FormatError> {
 
 #[derive(Debug)]
 struct EffectiveOptions<'a> {
-    values: [Option<&'a Value>; BUILTIN_OPTION_KEY_COUNT],
+    values: [Option<&'a Value>; BuiltinOptionKey::COUNT],
     has_invalid_runtime_key: bool,
     catalog: &'a Catalog,
 }
@@ -3006,7 +2978,7 @@ impl<'a> EffectiveOptions<'a> {
         let base = &index.static_options[entry.options.clone()];
         // Overlay runtime values on the static ones. The last occurrence of
         // a normalized key wins, including keys containing bidi controls.
-        let mut values = [None; BUILTIN_OPTION_KEY_COUNT];
+        let mut values = [None; BuiltinOptionKey::COUNT];
         for option in base {
             values[option.key as usize] = Some(&option.value);
         }
@@ -3016,7 +2988,7 @@ impl<'a> EffectiveOptions<'a> {
                 has_invalid_runtime_key = true;
                 continue;
             };
-            let Some(runtime_key) = parse_builtin_option_key(name) else {
+            let Some(runtime_key) = BuiltinOptionKey::parse(name) else {
                 continue;
             };
             // The VM already reports unresolved options. For resolved
