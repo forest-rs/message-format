@@ -177,7 +177,7 @@ fn bare_string_input_selects_without_a_function_host() {
     assert!(code.contains(&schema::Opcode::SelectLocal));
     assert!(!code.contains(&schema::Opcode::CallFunc));
 
-    let args = vec![arg(&catalog, "kind", Value::Str("formal".to_string()))];
+    let args = vec![arg(&catalog, "kind", Value::from("formal"))];
     let mut formatter = Formatter::new(&catalog, NoopHost).expect("formatter");
     assert_eq!(
         formatter
@@ -512,7 +512,7 @@ fn repeated_bare_string_selector_does_not_require_a_host() {
     let bytes = compile_str(".input {$kind :string} .match $kind $kind a a {{A}} * * {{OTHER}}")
         .expect("compiled");
     let catalog = Catalog::from_bytes(&bytes).expect("catalog");
-    let args = vec![arg(&catalog, "kind", Value::Str("a".to_string()))];
+    let args = vec![arg(&catalog, "kind", Value::from("a"))];
     let mut formatter = Formatter::new(&catalog, NoopHost).expect("formatter");
     let message = formatter.resolve("main").expect("message");
     let mut output = String::new();
@@ -531,7 +531,7 @@ fn bare_string_selector_is_host_free_when_a_fallback_arm_reads_the_input() {
     let bytes =
         compile_str(".input {$kind :string} .match $kind a {{A}} * {{{$kind}}}").expect("compiled");
     let catalog = Catalog::from_bytes(&bytes).expect("catalog");
-    let args = vec![arg(&catalog, "kind", Value::Str("a".to_string()))];
+    let args = vec![arg(&catalog, "kind", Value::from("a"))];
     let mut formatter = Formatter::new(&catalog, NoopHost).expect("formatter");
     let message = formatter.resolve("main").expect("message");
     let mut output = String::new();
@@ -863,7 +863,7 @@ impl Host for SplitSelectionHost {
         _opts: FunctionOptions<'_>,
         _on_error: &mut dyn FnMut(MessageFunctionError),
     ) -> Result<Value, HostCallError> {
-        Ok(Value::Str("display".to_string()))
+        Ok(Value::from("display"))
     }
 
     fn call_select(
@@ -875,7 +875,7 @@ impl Host for SplitSelectionHost {
         _opts: FunctionOptions<'_>,
         _on_error: &mut dyn FnMut(MessageFunctionError),
     ) -> Result<Value, HostCallError> {
-        Ok(Value::Str("one".to_string()))
+        Ok(Value::from("one"))
     }
 }
 
@@ -901,7 +901,7 @@ impl Host for FailingSelectionHost {
         _opts: FunctionOptions<'_>,
         _on_error: &mut dyn FnMut(MessageFunctionError),
     ) -> Result<Value, HostCallError> {
-        Ok(Value::Str("display".to_string()))
+        Ok(Value::from("display"))
     }
 
     fn call_select(
@@ -951,7 +951,7 @@ impl Host for FailingNumericResolutionHost {
         _opts: FunctionOptions<'_>,
         _on_error: &mut dyn FnMut(MessageFunctionError),
     ) -> Result<Value, HostCallError> {
-        Ok(Value::Str("one".to_string()))
+        Ok(Value::from("one"))
     }
 }
 
@@ -990,7 +990,7 @@ impl Host for RecoveringSelectionHost {
         on_error: &mut dyn FnMut(MessageFunctionError),
     ) -> Result<Value, HostCallError> {
         on_error(MessageFunctionError::BadOption);
-        Ok(Value::Str("one".to_string()))
+        Ok(Value::from("one"))
     }
 }
 
@@ -1099,7 +1099,7 @@ fn string_input_selector_preserves_eager_declaration_slots() {
     let host = BuiltinHost::new(&locale).expect("host");
     let mut formatter = Formatter::new(&catalog, host).expect("formatter");
     let args = vec![
-        arg(&catalog, "kind", Value::Str("formal".to_string())),
+        arg(&catalog, "kind", Value::from("formal")),
         arg(&catalog, "n", Value::Int(7)),
     ];
     assert_eq!(
@@ -1353,7 +1353,7 @@ fn structured_numeric_selector_preserves_dynamic_select_diagnostics() {
     let locale = "en".parse().expect("locale");
     let host = BuiltinHost::new(&locale).expect("host");
     let mut formatter = Formatter::new(&catalog, host).expect("formatter");
-    let args = vec![arg(&catalog, "mode", Value::Str("bogus".to_string()))];
+    let args = vec![arg(&catalog, "mode", Value::from("bogus"))];
     let message = formatter.resolve("main").expect("message");
     let mut output = String::new();
     let mut diagnostics = Vec::new();
@@ -1436,11 +1436,7 @@ fn markup_option_variables_are_canonicalized_like_other_variables() {
 
     let mut formatter = Formatter::new(&catalog, NoopHost).expect("formatter");
     let message = formatter.resolve("main").expect("message");
-    let args = vec![arg(
-        &catalog,
-        "näme",
-        Value::Str("https://example.test".to_string()),
-    )];
+    let args = vec![arg(&catalog, "näme", Value::from("https://example.test"))];
     let mut sink = MarkupOptionSink::default();
     let mut diagnostics = vec![];
     formatter
@@ -1463,10 +1459,7 @@ fn exact_match_beats_default_even_if_default_appears_first() {
     let mut formatter = Formatter::new(&catalog, passthrough_host()).expect("formatter");
 
     let out = formatter
-        .format_by_id_for_test(
-            "main",
-            &vec![arg(&catalog, "kind", Value::Str("formal".to_string()))],
-        )
+        .format_by_id_for_test("main", &vec![arg(&catalog, "kind", Value::from("formal"))])
         .expect("formatted");
 
     assert_eq!(out, "Good evening");
@@ -1980,7 +1973,7 @@ fn date_fields_and_length_must_be_literal() {
             let locale = "en-US".parse().expect("locale");
             let host = BuiltinHost::new(&locale).expect("host");
             let mut formatter = Formatter::new(&catalog, host).expect("formatter");
-            let args = [arg(&catalog, "opt", Value::Str(value.to_string()))];
+            let args = [arg(&catalog, "opt", Value::from(value))];
             let message = formatter.resolve("main").expect("message");
             let mut output = String::new();
             let mut diagnostics = Vec::new();
@@ -3161,7 +3154,7 @@ fn function_fallback_reannotation_reports_cascading_bad_operand() {
 fn universal_id_is_retained_for_custom_host_results() {
     let bytes = compile_str("{foo :custom u:id=first}").expect("compiled");
     let catalog = Catalog::from_bytes(&bytes).expect("catalog");
-    let host = HostFn(|_fn_id, _args, _opts| Ok(Value::Str("result".to_string())));
+    let host = HostFn(|_fn_id, _args, _opts| Ok(Value::from("result")));
     let mut formatter = Formatter::new(&catalog, host).expect("formatter");
     let message = formatter.resolve("main").expect("message");
     let mut sink = UniversalIdSink::default();
@@ -3239,7 +3232,7 @@ fn universal_id_does_not_change_custom_host_selection() {
     let bytes = compile_str(source).expect("compiled");
     let catalog = Catalog::from_bytes(&bytes).expect("catalog");
     let host = HostFn(|_fn_id, args: &[Value], _opts| match args.first() {
-        Some(Value::StrRef(_)) => Ok(Value::Str("a".to_string())),
+        Some(Value::StrRef(_)) => Ok(Value::from("a")),
         Some(Value::Str(value)) => Ok(Value::Str(value.clone())),
         _ => Err(HostCallError::Function(MessageFunctionError::BadOperand)),
     });
@@ -3270,7 +3263,7 @@ fn optionless_string_reannotation_retains_inherited_universal_id() {
     let source = ".local $x={foo :custom u:id=first} {{{$x :string}}}";
     let bytes = compile_str(source).expect("compiled");
     let catalog = Catalog::from_bytes(&bytes).expect("catalog");
-    let host = HostFn(|_fn_id, _args, _opts| Ok(Value::Str("result".to_string())));
+    let host = HostFn(|_fn_id, _args, _opts| Ok(Value::from("result")));
     let mut formatter = Formatter::new(&catalog, host).expect("formatter");
     let message = formatter.resolve("main").expect("message");
     let mut sink = UniversalIdSink::default();
@@ -3292,7 +3285,7 @@ fn explicit_universal_id_overrides_inherited_id() {
         Ok(args
             .first()
             .cloned()
-            .unwrap_or_else(|| Value::Str("result".to_string())))
+            .unwrap_or_else(|| Value::from("result")))
     });
     let mut formatter = Formatter::new(&catalog, host).expect("formatter");
     let message = formatter.resolve("main").expect("message");
@@ -3314,10 +3307,10 @@ fn universal_id_does_not_change_dynamic_option_values_seen_by_custom_hosts() {
     let host = HostFn(|_fn_id, _args: &[Value], opts: FunctionOptions<'_>| {
         let options = opts.iter().collect::<Vec<_>>();
         if options.is_empty() {
-            return Ok(Value::Str("a".to_string()));
+            return Ok(Value::from("a"));
         }
         if matches!(options.first(), Some((_, Value::Str(_)))) {
-            Ok(Value::Str("OK".to_string()))
+            Ok(Value::from("OK"))
         } else {
             Err(HostCallError::Function(MessageFunctionError::BadOption))
         }
@@ -3566,16 +3559,10 @@ fn catalog_builder_builder_api_formats_structured_select() {
     let mut formatter = Formatter::new(&catalog, NoopHost).expect("formatter");
 
     let formal = formatter
-        .format_by_id_for_test(
-            "main",
-            &vec![arg(&catalog, "kind", Value::Str("formal".to_string()))],
-        )
+        .format_by_id_for_test("main", &vec![arg(&catalog, "kind", Value::from("formal"))])
         .expect("formatted");
     let casual = formatter
-        .format_by_id_for_test(
-            "main",
-            &vec![arg(&catalog, "kind", Value::Str("casual".to_string()))],
-        )
+        .format_by_id_for_test("main", &vec![arg(&catalog, "kind", Value::from("casual"))])
         .expect("formatted");
 
     assert_eq!(formal, "Good evening");
@@ -3587,7 +3574,7 @@ fn compiles_and_formats_interpolation() {
     let bytes = compile_str("Hello { $name }!").expect("compiled");
     let catalog = Catalog::from_bytes(&bytes).expect("catalog");
     let mut formatter = Formatter::new(&catalog, NoopHost).expect("formatter");
-    let args = vec![arg(&catalog, "name", Value::Str("World".to_string()))];
+    let args = vec![arg(&catalog, "name", Value::from("World"))];
     let out = formatter
         .format_by_id_for_test("main", &args)
         .expect("formatted");
@@ -3621,7 +3608,7 @@ fn compiles_and_formats_call() {
     let catalog = Catalog::from_bytes(&bytes).expect("catalog");
     let mut formatter = Formatter::new(
         &catalog,
-        HostFn(|_fn_id, _args, _opts| Ok(Value::Str("CALLED".to_string()))),
+        HostFn(|_fn_id, _args, _opts| Ok(Value::from("CALLED"))),
     )
     .expect("formatter");
     let args = vec![arg(&catalog, "n", Value::Int(12))];
@@ -3665,7 +3652,7 @@ fn local_declaration_is_evaluated_once_and_selected_through_the_host() {
             _on_error: &mut dyn FnMut(MessageFunctionError),
         ) -> Result<Value, HostCallError> {
             self.calls.set(self.calls.get() + 1);
-            Ok(Value::Str("called".to_string()))
+            Ok(Value::from("called"))
         }
 
         fn call_select(
@@ -3678,7 +3665,7 @@ fn local_declaration_is_evaluated_once_and_selected_through_the_host() {
             _on_error: &mut dyn FnMut(MessageFunctionError),
         ) -> Result<Value, HostCallError> {
             self.selects.set(self.selects.get() + 1);
-            Ok(Value::Str("called".to_string()))
+            Ok(Value::from("called"))
         }
     }
 
@@ -3920,7 +3907,7 @@ fn raw_message_source_uses_main_id() {
     let bytes = compile_str("Hello { $name }!").expect("compiled");
     let catalog = Catalog::from_bytes(&bytes).expect("catalog");
     let mut formatter = Formatter::new(&catalog, NoopHost).expect("formatter");
-    let args = vec![arg(&catalog, "name", Value::Str("WG".to_string()))];
+    let args = vec![arg(&catalog, "name", Value::from("WG"))];
     let out = formatter
         .format_by_id_for_test("main", &args)
         .expect("formatted");
@@ -3982,7 +3969,7 @@ fn raw_match_statement_is_rewritten_and_formatted() {
     let catalog = Catalog::from_bytes(&bytes).expect("catalog");
     let mut formatter = Formatter::new(&catalog, passthrough_host()).expect("formatter");
 
-    let args1 = vec![arg(&catalog, "kind", Value::Str("formal".to_string()))];
+    let args1 = vec![arg(&catalog, "kind", Value::from("formal"))];
     assert_eq!(
         formatter
             .format_by_id_for_test("main", &args1)
@@ -3990,7 +3977,7 @@ fn raw_match_statement_is_rewritten_and_formatted() {
         "Good evening"
     );
 
-    let args2 = vec![arg(&catalog, "kind", Value::Str("casual".to_string()))];
+    let args2 = vec![arg(&catalog, "kind", Value::from("casual"))];
     assert_eq!(
         formatter
             .format_by_id_for_test("main", &args2)
@@ -3998,7 +3985,7 @@ fn raw_match_statement_is_rewritten_and_formatted() {
         "Hi"
     );
 
-    let args3 = vec![arg(&catalog, "kind", Value::Str("other".to_string()))];
+    let args3 = vec![arg(&catalog, "kind", Value::from("other"))];
     assert_eq!(
         formatter
             .format_by_id_for_test("main", &args3)
@@ -4026,7 +4013,7 @@ fn raw_match_with_local_alias_selector_uses_input() {
     let bytes = compile_str(source).expect("compiled");
     let catalog = Catalog::from_bytes(&bytes).expect("catalog");
     let mut formatter = Formatter::new(&catalog, passthrough_host()).expect("formatter");
-    let args = vec![arg(&catalog, "kind", Value::Str("formal".to_string()))];
+    let args = vec![arg(&catalog, "kind", Value::from("formal"))];
     let out = formatter
         .format_by_id_for_test("main", &args)
         .expect("formatted");
@@ -4063,7 +4050,7 @@ fn raw_match_with_numeric_local_selector_falls_back_to_plural_category() {
         let mut formatter = Formatter::new(&catalog, host).expect("formatter");
         let args = vec![
             arg(&catalog, "n", Value::Int(1)),
-            arg(&catalog, "s", Value::Str("b".to_string())),
+            arg(&catalog, "s", Value::from("b")),
         ];
         assert_eq!(
             formatter
@@ -4074,7 +4061,7 @@ fn raw_match_with_numeric_local_selector_falls_back_to_plural_category() {
 
         let exact_args = vec![
             arg(&catalog, "n", Value::Int(1)),
-            arg(&catalog, "s", Value::Str("a".to_string())),
+            arg(&catalog, "s", Value::from("a")),
         ];
         assert_eq!(
             formatter
@@ -4225,7 +4212,7 @@ fn raw_match_with_offset_numeric_local_selector_falls_back_to_plural_category() 
     let locale = "en".parse().expect("locale");
     let host = BuiltinHost::new(&locale).expect("host");
     let mut formatter = Formatter::new(&catalog, host).expect("formatter");
-    let args = vec![arg(&catalog, "s", Value::Str("b".to_string()))];
+    let args = vec![arg(&catalog, "s", Value::from("b"))];
     assert_eq!(
         formatter
             .format_by_id_for_test("main", &args)
@@ -4239,7 +4226,7 @@ fn local_alias_is_substituted() {
     let bytes = compile_str(".local $a = {$name} {{Hello {$a}!}}").expect("compiled");
     let catalog = Catalog::from_bytes(&bytes).expect("catalog");
     let mut formatter = Formatter::new(&catalog, NoopHost).expect("formatter");
-    let args = vec![arg(&catalog, "name", Value::Str("World".to_string()))];
+    let args = vec![arg(&catalog, "name", Value::from("World"))];
     let out = formatter
         .format_by_id_for_test("main", &args)
         .expect("formatted");
@@ -4252,7 +4239,7 @@ fn chained_local_aliases_are_substituted() {
         compile_str(".local $a = {$name} .local $b = {$a} {{Hello {$b}!}}").expect("compiled");
     let catalog = Catalog::from_bytes(&bytes).expect("catalog");
     let mut formatter = Formatter::new(&catalog, NoopHost).expect("formatter");
-    let args = vec![arg(&catalog, "name", Value::Str("Chain".to_string()))];
+    let args = vec![arg(&catalog, "name", Value::from("Chain"))];
     let out = formatter
         .format_by_id_for_test("main", &args)
         .expect("formatted");
@@ -4278,7 +4265,7 @@ fn long_alias_chain_is_substituted() {
     .expect("compiled");
     let catalog = Catalog::from_bytes(&bytes).expect("catalog");
     let mut formatter = Formatter::new(&catalog, NoopHost).expect("formatter");
-    let args = vec![arg(&catalog, "seed", Value::Str("Chain".to_string()))];
+    let args = vec![arg(&catalog, "seed", Value::from("Chain"))];
     let out = formatter
         .format_by_id_for_test("main", &args)
         .expect("formatted");
@@ -4303,7 +4290,7 @@ fn local_test_select_decimal_places_is_evaluated_by_the_host() {
     let source = ".local $x = {1 :test:select decimalPlaces=1} .match $x 1.0 {{A}} * {{B}}";
     let bytes = compile_str(source).expect("compiled");
     let catalog = Catalog::from_bytes(&bytes).expect("catalog");
-    let host = HostFn(|_, _: &[Value], _: FunctionOptions<'_>| Ok(Value::Str(String::from("1.0"))));
+    let host = HostFn(|_, _: &[Value], _: FunctionOptions<'_>| Ok(Value::from("1.0")));
     let mut formatter = Formatter::new(&catalog, host).expect("formatter");
     let out = formatter
         .format_by_id_for_test("main", &Vec::<(u32, Value)>::new())
@@ -4398,8 +4385,8 @@ fn raw_match_with_escaped_quoted_key_selects_expected_arm() {
     let bytes = compile_str(source).expect("compiled");
     let catalog = Catalog::from_bytes(&bytes).expect("catalog");
     let mut formatter = Formatter::new(&catalog, passthrough_host()).expect("formatter");
-    let args_hit = vec![arg(&catalog, "kind", Value::Str(String::from("a|b")))];
-    let args_default = vec![arg(&catalog, "kind", Value::Str(String::from("x")))];
+    let args_hit = vec![arg(&catalog, "kind", Value::from("a|b"))];
+    let args_default = vec![arg(&catalog, "kind", Value::from("x"))];
 
     let out_hit = formatter
         .format_by_id_for_test("main", &args_hit)
@@ -4620,11 +4607,11 @@ fn custom_host_observes_local_literal_option_provenance() {
             assert_eq!(opts.get(mode_id), Some(&Value::StrRef(fast_id)));
             assert!(opts.was_dynamic(mode_id));
             assert!(!opts.was_unresolved(mode_id));
-            Ok(Value::Str("ok".to_string()))
+            Ok(Value::from("ok"))
         }),
     )
     .expect("formatter");
-    let args = vec![arg(&catalog, "name", Value::Str("name".to_string()))];
+    let args = vec![arg(&catalog, "name", Value::from("name"))];
     assert_eq!(
         formatter
             .format_by_id_for_test("main", &args)
@@ -4649,11 +4636,11 @@ fn custom_host_observes_omitted_missing_option_without_diagnostics() {
             assert!(opts.is_empty());
             assert!(opts.was_dynamic(mode_id));
             assert!(opts.was_unresolved(mode_id));
-            Ok(Value::Str("ok".to_string()))
+            Ok(Value::from("ok"))
         }),
     )
     .expect("formatter");
-    let args = vec![arg(&catalog, "name", Value::Str("name".to_string()))];
+    let args = vec![arg(&catalog, "name", Value::from("name"))];
     assert_eq!(
         formatter
             .format_by_id_for_test("main", &args)
@@ -4673,7 +4660,7 @@ fn optionless_string_input_is_resolved_without_the_host() {
         &catalog,
         HostFn(move |_, _, _| {
             observed.set(observed.get() + 1);
-            Ok(Value::Str("resolved".to_string()))
+            Ok(Value::from("resolved"))
         }),
     )
     .expect("formatter");
@@ -4739,7 +4726,7 @@ fn standalone_quoted_pattern_with_expression() {
     let bytes = compile_str("{{Hello {$name}}}").expect("quoted pattern with expression");
     let catalog = Catalog::from_bytes(&bytes).expect("catalog");
     let mut formatter = Formatter::new(&catalog, NoopHost).expect("formatter");
-    let args = vec![arg(&catalog, "name", Value::Str("World".to_string()))];
+    let args = vec![arg(&catalog, "name", Value::from("World"))];
     let out = formatter
         .format_by_id_for_test("main", &args)
         .expect("formatted");

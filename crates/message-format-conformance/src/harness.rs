@@ -54,7 +54,7 @@ fn run_case(case: &Case) -> Result<(), String> {
         HostMode::Call => {
             let mut formatter = Formatter::new(
                 &catalog,
-                HostFn(|_fn_id, _args, _opts| Ok(Value::Str("CALLED".to_string()))),
+                HostFn(|_fn_id, _args, _opts| Ok(Value::from("CALLED"))),
             )
             .map_err(|err| format!("formatter failed: {err:?}"))?;
             runtime_helpers::format_by_id(&mut formatter, case.message_id, &args)
@@ -110,14 +110,14 @@ fn cases() -> Vec<Case> {
         Case {
             source: include_str!("../../../fixtures/mf2/interpolation.mf2"),
             message_id: "main",
-            args: vec![("name", Value::Str("World".to_string()))],
+            args: vec![("name", Value::from("World"))],
             expected: include_str!("../../../fixtures/expected/interpolation.txt").trim_end(),
             host_mode: HostMode::Noop,
         },
         Case {
             source: include_str!("../../../fixtures/mf2/select_default.mf2"),
             message_id: "main",
-            args: vec![("kind", Value::Str("formal".to_string()))],
+            args: vec![("kind", Value::from("formal"))],
             expected: include_str!("../../../fixtures/expected/select_default_formal.txt")
                 .trim_end(),
             host_mode: HostMode::Builtin { locale: "en-US" },
@@ -125,7 +125,7 @@ fn cases() -> Vec<Case> {
         Case {
             source: include_str!("../../../fixtures/mf2/select_default.mf2"),
             message_id: "main",
-            args: vec![("kind", Value::Str("other".to_string()))],
+            args: vec![("kind", Value::from("other"))],
             expected: include_str!("../../../fixtures/expected/select_default_other.txt")
                 .trim_end(),
             host_mode: HostMode::Builtin { locale: "en-US" },
@@ -180,7 +180,7 @@ fn cases() -> Vec<Case> {
         Case {
             source: include_str!("../../../fixtures/mf2/icu_string_rtl.mf2"),
             message_id: "main",
-            args: vec![("name", Value::Str("hello".to_string()))],
+            args: vec![("name", Value::from("hello"))],
             expected: include_str!("../../../fixtures/expected/icu_string_rtl.txt").trim_end(),
             host_mode: HostMode::Builtin { locale: "en-US" },
         },

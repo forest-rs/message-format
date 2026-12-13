@@ -3251,7 +3251,7 @@ mod tests {
             .build();
         let catalog = catalog_for_test(&["hello", "name"], "Hello !", &code);
         let mut formatter = formatter_noop(&catalog);
-        let args = vec![(arg_id(&catalog, "name"), Value::Str("World".to_string()))];
+        let args = vec![(arg_id(&catalog, "name"), Value::from("World"))];
         let out = formatter
             .format_by_id_for_test("hello", &args)
             .expect("formatted");
@@ -3788,7 +3788,7 @@ mod tests {
             .build();
         let catalog = catalog_for_test(&["main", "sel", "hit"], "HD", &code);
         let mut formatter = formatter_noop(&catalog);
-        let args = vec![(arg_id(&catalog, "sel"), Value::Str("hit".to_string()))];
+        let args = vec![(arg_id(&catalog, "sel"), Value::from("hit"))];
         let out = formatter
             .format_by_id_for_test("main", &args)
             .expect("formatted");
@@ -3833,7 +3833,7 @@ mod tests {
         let catalog = catalog_for_test(&["main", "name"], "", &code);
         let mut formatter = formatter_noop(&catalog);
         let handle = formatter.resolve("main").expect("resolved");
-        let args = vec![(arg_id(&catalog, "name"), Value::Str("Ada".to_string()))];
+        let args = vec![(arg_id(&catalog, "name"), Value::from("Ada"))];
         let direct = formatter
             .format_by_id_for_test("main", &args)
             .expect("format");
@@ -3861,7 +3861,7 @@ mod tests {
         let catalog = catalog_for_test(&["main", "name"], "", &code);
         let mut formatter = formatter_noop(&catalog);
         let args = RefOnlyArgs {
-            value: Value::Str("Ada".to_string()),
+            value: Value::from("Ada"),
         };
         let out = formatter
             .format_by_id_for_test("main", &args)
@@ -4009,7 +4009,7 @@ mod tests {
         let catalog = catalog_for_test(&["main", "name"], "", &code);
         let mut formatter = formatter_noop(&catalog);
         formatter.set_fuel(Some(10));
-        let args = vec![(arg_id(&catalog, "name"), Value::Str("Ada".to_string()))];
+        let args = vec![(arg_id(&catalog, "name"), Value::from("Ada"))];
         let out = formatter
             .format_by_id_for_test("main", &args)
             .expect("formatted");
@@ -4022,7 +4022,7 @@ mod tests {
         let catalog = catalog_for_test(&["main", "name"], "", &code);
         let mut formatter = formatter_noop(&catalog);
         formatter.set_fuel(None);
-        let args = vec![(arg_id(&catalog, "name"), Value::Str("Ada".to_string()))];
+        let args = vec![(arg_id(&catalog, "name"), Value::from("Ada"))];
         let out = formatter
             .format_by_id_for_test("main", &args)
             .expect("formatted");
@@ -4034,7 +4034,7 @@ mod tests {
         let code = TestOps::new().load_arg(1).out_val().halt().build();
         let catalog = catalog_for_test(&["main", "name"], "", &code);
         let mut formatter = formatter_noop(&catalog);
-        let args = vec![(arg_id(&catalog, "name"), Value::Str("Ada".to_string()))];
+        let args = vec![(arg_id(&catalog, "name"), Value::from("Ada"))];
         let out = formatter
             .format_by_id_for_test("main", &args)
             .expect("formatted");
@@ -4104,7 +4104,7 @@ mod tests {
         let catalog = catalog_for_test(&["main", "x"], "", &code);
         let mut formatter = Formatter::new(
             &catalog,
-            HostFn(|_fn_id, _args, _opts| Ok(Value::Str("delegated".to_string()))),
+            HostFn(|_fn_id, _args, _opts| Ok(Value::from("delegated"))),
         )
         .expect("host");
         let args = vec![(arg_id(&catalog, "x"), Value::Int(1))];
@@ -4419,7 +4419,7 @@ mod tests {
             .build();
         let catalog = catalog_for_test(&["main", "b", "name"], "Hello ", &code);
         let mut formatter = formatter_noop(&catalog);
-        let args = vec![(arg_id(&catalog, "name"), Value::Str("World".to_string()))];
+        let args = vec![(arg_id(&catalog, "name"), Value::from("World"))];
         let mut sink = CollectingSink::default();
         let errors = formatter
             .format_to_for_test_by_id("main", &args, &mut sink)
@@ -4478,10 +4478,7 @@ mod tests {
             .build();
         let catalog = catalog_for_test(&["main", "a", "href", "url"], "click", &code);
         let mut formatter = formatter_noop(&catalog);
-        let args = vec![(
-            arg_id(&catalog, "url"),
-            Value::Str("https://test.com".to_string()),
-        )];
+        let args = vec![(arg_id(&catalog, "url"), Value::from("https://test.com"))];
         let mut sink = CollectingSink::default();
         formatter
             .format_to_for_test_by_id("main", &args, &mut sink)

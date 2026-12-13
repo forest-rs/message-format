@@ -755,7 +755,7 @@ mod tests {
             .expect("replace")
             .expect("old value");
 
-        assert_eq!(replaced, Value::Str("hello".to_string()));
+        assert_eq!(replaced, Value::from("hello"));
         assert_eq!(args.as_slice().len(), 1);
     }
 

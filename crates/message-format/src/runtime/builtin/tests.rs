@@ -387,7 +387,7 @@ fn date_fields_select_the_requested_calendar_components() {
         "date fields=year-month-day-weekday length=long",
         "date length=long",
     ]);
-    let input = [Value::Str("2024-05-01".to_string())];
+    let input = [Value::from("2024-05-01")];
     let mut dates = Vec::new();
     for (id, expected) in [
         (0, "Wednesday"),
@@ -487,7 +487,7 @@ fn direct_datetime_functions_match_resolved_output() {
         ),
     ] {
         let mut host = builtin_host(&[function]);
-        let args = [Value::Str(input.to_string())];
+        let args = [Value::from(input)];
         let mut direct = String::new();
         let result = Host::call_to(
             &mut host.host,
@@ -711,11 +711,7 @@ fn test_select_preserves_only_explicitly_resolved_precision() {
     assert_eq!(value.text(), "1.0");
 
     let raw = host
-        .call(
-            1,
-            &[Value::Str("1.0".to_string())],
-            FunctionOptions::new(&[]),
-        )
+        .call(1, &[Value::from("1.0")], FunctionOptions::new(&[]))
         .expect("raw selector");
     let Value::ResolvedSelect(value) = &raw else {
         panic!("test:select must return a resolved selector");
@@ -764,7 +760,7 @@ fn formatted_values_retain_their_source_for_reannotation() {
     let datetime = host
         .call(
             0,
-            &[Value::Str("2006-01-02T15:04:06".to_string())],
+            &[Value::from("2006-01-02T15:04:06")],
             FunctionOptions::new(&[]),
         )
         .expect("datetime resolves");
@@ -816,7 +812,7 @@ fn dynamic_select_reports_error_and_marks_resolved_number_unselectable() {
         &host.index,
         0,
         &[Value::Int(1)],
-        FunctionOptions::new(&[(select_id, Value::Str("exact".to_string()))]),
+        FunctionOptions::new(&[(select_id, Value::from("exact"))]),
         &mut |error| errors.push(error),
     )
     .expect("formatting remains available");
@@ -900,7 +896,7 @@ fn call_select_does_not_recover_invalid_stored_selection() {
         &host.index,
         0,
         &[Value::Int(1)],
-        FunctionOptions::new(&[(select_id, Value::Str("exact".to_string()))]),
+        FunctionOptions::new(&[(select_id, Value::from("exact"))]),
         &mut |error| errors.push(error),
     )
     .expect("formatting remains available");
@@ -940,11 +936,7 @@ fn reannotation_validates_inherited_fraction_options() {
 fn builtin_host_applies_number_minimum_fraction_digits() {
     let mut host = builtin_host(&["number minimumFractionDigits=2"]);
     let out = host
-        .call(
-            0,
-            &[Value::Str("4.2".to_string())],
-            FunctionOptions::new(&[]),
-        )
+        .call(0, &[Value::from("4.2")], FunctionOptions::new(&[]))
         .expect("formatted");
     assert_number_rendered(&mut host, out, "4.20");
 }
@@ -957,11 +949,7 @@ fn builtin_host_rejects_bad_minimum_fraction_digits() {
     ] {
         let mut host = builtin_host(&[function]);
         let err = host
-            .call(
-                0,
-                &[Value::Str("4.2".to_string())],
-                FunctionOptions::new(&[]),
-            )
+            .call(0, &[Value::from("4.2")], FunctionOptions::new(&[]))
             .expect_err("must fail");
         assert_function_error(err, MessageFunctionError::BadOption);
     }
@@ -1205,11 +1193,7 @@ fn builtin_host_preserves_negative_zero_fraction_formatting() {
 fn builtin_host_preserves_negative_zero_string_sign() {
     let mut host = builtin_host(&["number"]);
     let out = host
-        .call(
-            0,
-            &[Value::Str("-0".to_string())],
-            FunctionOptions::new(&[]),
-        )
+        .call(0, &[Value::from("-0")], FunctionOptions::new(&[]))
         .expect("formatted");
     assert_number_rendered(&mut host, out, "-0");
 }
@@ -1243,7 +1227,7 @@ fn runtime_option_overrides_static_option() {
         .call(
             0,
             &[Value::Float(4.2)],
-            FunctionOptions::new(&[(mfd_str_id, Value::Str("3".to_string()))]),
+            FunctionOptions::new(&[(mfd_str_id, Value::from("3"))]),
         )
         .expect("formatted");
     assert_number_rendered(&mut host, out, "4.200");
@@ -1257,7 +1241,7 @@ fn unknown_runtime_option_key_is_ignored() {
         .call(
             0,
             &[Value::Float(4.2)],
-            FunctionOptions::new(&[(mystery_str_id, Value::Str("7".to_string()))]),
+            FunctionOptions::new(&[(mystery_str_id, Value::from("7"))]),
         )
         .expect("formatted");
     assert_number_rendered(&mut host, out, "4.20");
@@ -1270,7 +1254,7 @@ fn runtime_option_key_out_of_range_is_error() {
         .call(
             0,
             &[Value::Float(4.2)],
-            FunctionOptions::new(&[(99, Value::Str("3".to_string()))]),
+            FunctionOptions::new(&[(99, Value::from("3"))]),
         )
         .expect_err("must fail");
     assert_function_error(err, MessageFunctionError::BadOption);
@@ -1292,11 +1276,7 @@ fn string_u_dir_wraps_text_with_expected_isolates() {
     for (func, input) in cases {
         let mut host = builtin_host(&[func]);
         let out = host
-            .call(
-                0,
-                &[Value::Str(input.to_string())],
-                FunctionOptions::new(&[]),
-            )
+            .call(0, &[Value::from(input)], FunctionOptions::new(&[]))
             .expect("formatted");
         assert_string_resolved(out, input);
     }
@@ -1306,11 +1286,7 @@ fn string_u_dir_wraps_text_with_expected_isolates() {
 fn string_u_dir_ignores_bidi_controls_in_option_value() {
     let mut host = builtin_host(&["string u:dir=|\u{2067}rtl\u{2069}|"]);
     let out = host
-        .call(
-            0,
-            &[Value::Str("abc".to_string())],
-            FunctionOptions::new(&[]),
-        )
+        .call(0, &[Value::from("abc")], FunctionOptions::new(&[]))
         .expect("formatted");
     assert_string_resolved(out, "abc");
 }
@@ -1520,11 +1496,7 @@ fn number_call_select_static_plural_returns_pool_ref() {
 fn integer_call_select_resolves_string_operand_before_projection() {
     let mut host = builtin_host(&["integer"]);
     let out = host
-        .call_select(
-            0,
-            &[Value::Str("1.5".to_string())],
-            FunctionOptions::new(&[]),
-        )
+        .call_select(0, &[Value::from("1.5")], FunctionOptions::new(&[]))
         .expect("selected");
     assert_selector_result(&host.catalog, out, "one");
 }
@@ -1533,7 +1505,7 @@ fn integer_call_select_resolves_string_operand_before_projection() {
 fn offset_call_select_applies_adjustment_before_projection() {
     let mut host = builtin_host(&["offset add=1"]);
     let out = host
-        .call_select(0, &[Value::Str("0".to_string())], FunctionOptions::new(&[]))
+        .call_select(0, &[Value::from("0")], FunctionOptions::new(&[]))
         .expect("selected");
     assert_selector_result(&host.catalog, out, "one");
 
@@ -1555,7 +1527,7 @@ fn number_call_select_runtime_override_still_uses_dynamic_select() {
         &host.index,
         0,
         &[Value::Int(2)],
-        FunctionOptions::new(&[(select_id, Value::Str("ordinal".to_string()))]),
+        FunctionOptions::new(&[(select_id, Value::from("ordinal"))]),
         &mut |error| errors.push(error),
     )
     .expect("formatted");
@@ -1574,7 +1546,7 @@ fn number_call_select_rejects_invalid_runtime_select_override() {
         &host.index,
         0,
         &[Value::Int(1)],
-        FunctionOptions::new(&[(select_id, Value::Str("bogus".to_string()))]),
+        FunctionOptions::new(&[(select_id, Value::from("bogus"))]),
         &mut |error| errors.push(error),
     )
     .expect("selector fallback");
@@ -1735,11 +1707,7 @@ fn builtin_host_caches_icu_formatters_after_first_use() {
     let mut date_host = builtin_host(&["date style=short"]);
     assert!(date_host.host.icu_formatters.date.short.is_none());
     let _ = date_host
-        .call(
-            0,
-            &[Value::Str("2024-05-01".to_string())],
-            FunctionOptions::new(&[]),
-        )
+        .call(0, &[Value::from("2024-05-01")], FunctionOptions::new(&[]))
         .expect("formatted");
     assert!(date_host.host.icu_formatters.date.short.is_some());
 
@@ -1748,7 +1716,7 @@ fn builtin_host_caches_icu_formatters_after_first_use() {
     let _ = time_host
         .call(
             0,
-            &[Value::Str("2024-05-01T14:30:00".to_string())],
+            &[Value::from("2024-05-01T14:30:00")],
             FunctionOptions::new(&[]),
         )
         .expect("formatted");
@@ -1767,7 +1735,7 @@ fn builtin_host_caches_icu_formatters_after_first_use() {
     let _ = datetime_host
         .call(
             0,
-            &[Value::Str("2024-05-01T14:30:00".to_string())],
+            &[Value::from("2024-05-01T14:30:00")],
             FunctionOptions::new(&[]),
         )
         .expect("formatted");
@@ -1833,7 +1801,7 @@ fn datetime_time_style_changes_output_and_cache_slot() {
     let short = short_host
         .call(
             0,
-            &[Value::Str("2024-05-01T14:30:45".to_string())],
+            &[Value::from("2024-05-01T14:30:45")],
             FunctionOptions::new(&[]),
         )
         .expect("formatted");
@@ -1842,7 +1810,7 @@ fn datetime_time_style_changes_output_and_cache_slot() {
     let long = long_host
         .call(
             0,
-            &[Value::Str("2024-05-01T14:30:45".to_string())],
+            &[Value::from("2024-05-01T14:30:45")],
             FunctionOptions::new(&[]),
         )
         .expect("formatted");
@@ -1878,33 +1846,21 @@ fn structured_builtin_values_expose_reconstructable_semantic_fields() {
         "datetime hour=2-digit minute=2-digit second=2-digit fractionalSecondDigits=2 hourCycle=h23",
     ]);
     let values = [
-        host.call(
-            0,
-            &[Value::Str("12345.67".to_string())],
-            FunctionOptions::new(&[]),
-        )
-        .expect("number"),
-        host.call(
-            1,
-            &[Value::Str("0.42".to_string())],
-            FunctionOptions::new(&[]),
-        )
-        .expect("percent"),
-        host.call(
-            2,
-            &[Value::Str("12345.67".to_string())],
-            FunctionOptions::new(&[]),
-        )
-        .expect("currency"),
+        host.call(0, &[Value::from("12345.67")], FunctionOptions::new(&[]))
+            .expect("number"),
+        host.call(1, &[Value::from("0.42")], FunctionOptions::new(&[]))
+            .expect("percent"),
+        host.call(2, &[Value::from("12345.67")], FunctionOptions::new(&[]))
+            .expect("currency"),
         host.call(
             3,
-            &[Value::Str("2024-05-01T14:30:45".to_string())],
+            &[Value::from("2024-05-01T14:30:45")],
             FunctionOptions::new(&[]),
         )
         .expect("datetime"),
         host.call(
             4,
-            &[Value::Str("2024-05-01T14:30:45.123".to_string())],
+            &[Value::from("2024-05-01T14:30:45.123")],
             FunctionOptions::new(&[]),
         )
         .expect("datetime fraction"),
@@ -2046,7 +2002,7 @@ fn percent_counts_han_decimal_digits_across_grouping() {
 
 #[test]
 fn datetime_field_options_control_the_dynamic_formatter() {
-    let input = Value::Str("2024-05-01T14:30:45.123".to_string());
+    let input = Value::from("2024-05-01T14:30:45.123");
     let cases = [
         ("datetime year=numeric", "2024"),
         ("datetime month=long day=numeric", "May 1"),
@@ -2077,7 +2033,7 @@ fn datetime_fractional_second_digits_are_rendered() {
     let value = host
         .call(
             0,
-            &[Value::Str("2024-05-01T14:30:45.123".to_string())],
+            &[Value::from("2024-05-01T14:30:45.123")],
             FunctionOptions::new(&[]),
         )
         .expect("formatted");
@@ -2105,7 +2061,7 @@ fn datetime_fractional_second_digits_are_rendered() {
 
 #[test]
 fn datetime_rejects_invalid_or_unsupported_field_requests() {
-    let input = [Value::Str("2024-05-01T14:30:45".to_string())];
+    let input = [Value::from("2024-05-01T14:30:45")];
     let mut invalid = builtin_host(&["datetime month=huge"]);
     let error = invalid
         .call(0, &input, FunctionOptions::new(&[]))
@@ -2141,7 +2097,7 @@ fn datetime_time_zone_name_uses_the_operand_offset() {
     let value = host
         .call(
             0,
-            &[Value::Str("2024-05-01T14:30:45+07:00".to_string())],
+            &[Value::from("2024-05-01T14:30:45+07:00")],
             FunctionOptions::new(&[]),
         )
         .expect("formatted");
@@ -2198,7 +2154,7 @@ fn datetime_functions_reject_malformed_operands() {
             "2024-05-01T14:30+04:30Z",
             "2024-05-01T14:30+2147483647:00",
         ] {
-            let args = [Value::Str(input.to_string())];
+            let args = [Value::from(input)];
             let result = host.call(0, &args, FunctionOptions::new(&[]));
             assert!(
                 matches!(
@@ -2236,14 +2192,14 @@ fn time_formatting_keeps_hour_and_minute_for_datetime_without_seconds() {
     let without_seconds = host
         .call(
             0,
-            &[Value::Str("2024-05-01T14:30".to_string())],
+            &[Value::from("2024-05-01T14:30")],
             FunctionOptions::new(&[]),
         )
         .expect("formatted");
     let with_seconds = host
         .call(
             0,
-            &[Value::Str("2024-05-01T14:30:00".to_string())],
+            &[Value::from("2024-05-01T14:30:00")],
             FunctionOptions::new(&[]),
         )
         .expect("formatted");

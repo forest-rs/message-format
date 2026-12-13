@@ -195,7 +195,7 @@ fn main() {
             let mut formatter =
                 Formatter::new(&catalog, message_format::runtime::NoopHost).expect("formatter");
             let message = formatter.resolve("main").expect("resolved message");
-            let args = message_args(&catalog, &[("kind", Value::Str("formal".to_string()))]);
+            let args = message_args(&catalog, &[("kind", Value::from("formal"))]);
             let mut checksum = 0_usize;
             let mut out = String::new();
             for _ in 0..iters {
@@ -252,10 +252,7 @@ fn main() {
             let host = BuiltinHost::new(&locale).expect("host");
             let mut formatter = Formatter::new(&catalog, host).expect("formatter");
             let message = formatter.resolve("main").expect("resolved message");
-            let args = message_args(
-                &catalog,
-                &[("date", Value::Str("2024-05-01T14:30:00".to_string()))],
-            );
+            let args = message_args(&catalog, &[("date", Value::from("2024-05-01T14:30:00"))]);
             let mut checksum = 0_usize;
             let mut out = String::new();
             for _ in 0..iters {
