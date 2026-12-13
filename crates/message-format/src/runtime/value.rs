@@ -66,6 +66,7 @@ pub enum Value {
     /// A resolved formatter value that retains its semantic source for a
     /// subsequent annotation while exposing its formatted presentation.
     Formatted(Box<ResolvedFormatted>),
+    #[cfg(any(test, feature = "conformance"))]
     /// A value resolved by the test-only `test:select` function.
     ///
     /// The private payload preserves the function's selected precision across
@@ -316,12 +317,14 @@ impl PartialEq for ResolvedString {
 
 impl Eq for ResolvedString {}
 
+#[cfg(any(test, feature = "conformance"))]
 /// Value produced by the test-only `test:select` function.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolvedSelect {
     text: String,
 }
 
+#[cfg(any(test, feature = "conformance"))]
 impl ResolvedSelect {
     pub(crate) fn new(text: String) -> Self {
         Self { text }

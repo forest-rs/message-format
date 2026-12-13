@@ -215,7 +215,9 @@ pub use error::{
 };
 pub use formatter::{Formatter, MultiFormatter, MultiMessageHandle};
 pub use schema::{FuncEntry, MessageEntry, Opcode};
-pub use value::{ArgNameError, Args, MessageArgs, ResolvedSelect, ResolvedString, StrId, Value};
+#[cfg(any(test, feature = "conformance"))]
+pub use value::ResolvedSelect;
+pub use value::{ArgNameError, Args, MessageArgs, ResolvedString, StrId, Value};
 pub use value::{ResolvedFormatted, ResolvedNumber};
 pub use vm::{
     DiagnosticsSink, ExpressionWriter, FormatDirection, FormatField, FormatFieldKind, FormatOption,

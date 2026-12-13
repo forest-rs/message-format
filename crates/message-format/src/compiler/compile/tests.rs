@@ -1380,7 +1380,7 @@ fn reannotated_failed_selector_preserves_fallback_provenance() {
     let bytes = compile_str(source).expect("compiled");
     let catalog = Catalog::from_bytes(&bytes).expect("catalog");
     let locale = "und".parse().expect("locale");
-    let host = BuiltinHost::new(&locale).expect("host");
+    let host = BuiltinHost::for_conformance(&locale).expect("host");
     let mut formatter = Formatter::new(&catalog, host).expect("formatter");
     let args = vec![arg(&catalog, "x", Value::Int(1))];
     let message = formatter.resolve("main").expect("message");
@@ -3137,7 +3137,7 @@ fn function_fallback_reannotation_reports_cascading_bad_operand() {
     let bytes = compile_str(source).expect("compiled");
     let catalog = Catalog::from_bytes(&bytes).expect("catalog");
     let locale = "en".parse().expect("locale");
-    let host = BuiltinHost::new(&locale).expect("host");
+    let host = BuiltinHost::for_conformance(&locale).expect("host");
     let mut formatter = Formatter::new(&catalog, host).expect("formatter");
     let message = formatter.resolve("main").expect("message");
     let mut output = String::new();
@@ -4317,7 +4317,7 @@ fn resolved_test_selector_preserves_exact_decimal_text() {
     let bytes = compile_str(source).expect("compiled");
     let catalog = Catalog::from_bytes(&bytes).expect("catalog");
     let locale = "en-US".parse().expect("locale");
-    let host = BuiltinHost::new(&locale).expect("host");
+    let host = BuiltinHost::for_conformance(&locale).expect("host");
     let mut formatter = Formatter::new(&catalog, host).expect("formatter");
     let out = formatter
         .format_by_id_for_test("main", &Vec::<(u32, Value)>::new())
