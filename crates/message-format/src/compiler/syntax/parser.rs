@@ -743,9 +743,7 @@ impl<'a> Parser<'a> {
         }
 
         // Try literal (quoted or unquoted)
-        let literal_start = self.pos;
         if let Some(literal_value) = self.parse_literal() {
-            let literal_end = self.pos;
             let had_ws_after_literal = self.skip_whitespace();
 
             // Check for annotation (`:function`) — requires space after literal
@@ -779,7 +777,6 @@ impl<'a> Parser<'a> {
                         raw_span: outer_start..self.pos,
                         span: inner_start..inner_end,
                         payload: Ok(ExpressionPayloadNode::Literal(LiteralExpressionNode {
-                            value_span: literal_start..literal_end,
                             value: literal_value,
                             function: Some(function),
                         })),
@@ -846,7 +843,6 @@ impl<'a> Parser<'a> {
                 raw_span: outer_start..self.pos,
                 span: inner_start..inner_end,
                 payload: Ok(ExpressionPayloadNode::Literal(LiteralExpressionNode {
-                    value_span: literal_start..literal_end,
                     value: literal_value,
                     function: None,
                 })),
@@ -874,7 +870,6 @@ impl<'a> Parser<'a> {
                 raw_span: outer_start..self.pos,
                 span: inner_start..inner_end,
                 payload: Ok(ExpressionPayloadNode::Literal(LiteralExpressionNode {
-                    value_span: inner_start..inner_start,
                     value: "",
                     function: Some(function),
                 })),

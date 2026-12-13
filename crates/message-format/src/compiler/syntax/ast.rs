@@ -169,7 +169,7 @@ pub(crate) struct CallExpressionNode<'a> {
 /// Parsed literal expression payload.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct LiteralExpressionNode<'a> {
-    pub(crate) value_span: Range<usize>,
+    /// Original token, including quote delimiters. Empty for a bare annotation.
     pub(crate) value: &'a str,
     pub(crate) function: Option<FunctionSpecNode<'a>>,
 }

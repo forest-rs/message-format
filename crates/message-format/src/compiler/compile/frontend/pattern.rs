@@ -2,17 +2,24 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 use alloc::{format, string::String, string::ToString, vec::Vec};
-use core::ops::Range;
 
 use crate::common::text::parse_number_literal;
-use crate::compiler::syntax::{ident::canonicalize_identifier, span::quoted_snippet};
+use crate::compiler::syntax::{
+    ast::{
+        ExpressionDiagnosticHint, ExpressionNode, ExpressionPayloadNode, FunctionSpecNode,
+        MarkupKind, OptionNode, OptionValue, PatternNode, PatternSegmentNode, VarExpressionNode,
+    },
+    ident::canonicalize_identifier,
+    semantic::{self, CanonicalDeclarationPrelude},
+    span::quoted_snippet,
+};
 
 use super::bindings::{DeclarationPlan, PlannedValue, ResolvedReference, ordered_declarations};
 use super::*;
 
 pub(super) fn lower_pattern_node_to_parts(
     source: &str,
-    pattern: &crate::compiler::syntax::ast::PatternNode<'_>,
+    pattern: &PatternNode<'_>,
     ctx: SourceContext,
     source_id: SourceId,
     plan: Option<&DeclarationPlan>,
@@ -37,20 +44,14 @@ pub(super) fn lower_pattern_node_to_parts(
     let mut parts = Vec::with_capacity(pattern.segments.len());
     for segment in &pattern.segments {
         match segment {
-            crate::compiler::syntax::ast::PatternSegmentNode::Text { value, .. } => {
+            PatternSegmentNode::Text { value, .. } => {
                 let text = decode_text_fragment(value, line)?;
                 if !text.is_empty() {
                     parts.push(Part::Text(text));
                 }
             }
-            crate::compiler::syntax::ast::PatternSegmentNode::Expression(expr) => {
-                let part = lower_expression_node_to_part_with_context(
-                    source,
-                    expr.as_ref(),
-                    ExpressionLoweringContext { ctx, source_id },
-                    plan,
-                    None,
-                )?;
+            PatternSegmentNode::Expression(expr) => {
+                let part = lower_expression(source, expr, ctx, source_id, plan)?;
                 parts.push(part);
             }
         }
@@ -59,23 +60,8 @@ pub(super) fn lower_pattern_node_to_parts(
     Ok(parts)
 }
 
-pub(in crate::compiler::compile) fn lower_expression_node_to_part(
-    source: &str,
-    expr: &crate::compiler::syntax::ast::ExpressionNode<'_>,
-    ctx: SourceContext,
-    source_id: SourceId,
-) -> Result<Part, CompileError> {
-    lower_expression_node_to_part_with_context(
-        source,
-        expr,
-        ExpressionLoweringContext { ctx, source_id },
-        None,
-        None,
-    )
-}
-
 pub(super) fn lower_declaration_prelude(
-    declarations: &crate::compiler::syntax::semantic::CanonicalDeclarationPrelude<'_>,
+    declarations: &CanonicalDeclarationPrelude<'_>,
     plan: &DeclarationPlan,
 ) -> Result<Vec<Part>, CompileError> {
     let ordered = ordered_declarations(declarations);
@@ -95,22 +81,15 @@ pub(super) fn lower_declaration_prelude(
     Ok(parts)
 }
 
-#[derive(Clone, Copy)]
-struct ExpressionLoweringContext {
+pub(super) fn lower_expression(
+    source: &str,
+    expr: &ExpressionNode<'_>,
     ctx: SourceContext,
     source_id: SourceId,
-}
-
-fn lower_expression_node_to_part_with_context(
-    source: &str,
-    expr: &crate::compiler::syntax::ast::ExpressionNode<'_>,
-    context: ExpressionLoweringContext,
     plan: Option<&DeclarationPlan>,
-    excluded: Option<&str>,
 ) -> Result<Part, CompileError> {
-    use crate::compiler::syntax::ast::ExpressionDiagnosticHint;
     let payload = expr.payload.as_ref().map_err(|hint| {
-        let (line, column) = context.ctx.location(source, expr.span.start);
+        let (line, column) = ctx.location(source, expr.span.start);
         let (expected, found) = match hint {
             ExpressionDiagnosticHint::FunctionNameRequiredAfterColon => {
                 ("function name after ':'", "end of expression")
@@ -121,91 +100,67 @@ fn lower_expression_node_to_part_with_context(
         };
         CompileError::invalid_expr_detail(line, column, expected, found)
     })?;
-    lower_expression_payload_node_to_part(source, payload, context, plan, excluded)
+    let (line, _) = ctx.position();
+    let (func, operand) = match payload {
+        ExpressionPayloadNode::Var(var) => {
+            let name = variable_name(var, source, ctx)?;
+            return Ok(match plan {
+                Some(plan) => part_from_reference(plan.resolve_reference(name, None), plan),
+                None => Part::Var(name.to_string()),
+            });
+        }
+        ExpressionPayloadNode::Markup(markup) => {
+            let options = lower_markup_options(source, &markup.options, ctx)?;
+            let name = canonicalize_identifier(markup.identifier);
+            return Ok(match markup.kind {
+                MarkupKind::Open => Part::MarkupOpen { name, options },
+                MarkupKind::Close => Part::MarkupClose { name, options },
+                MarkupKind::SelfClose => Part::MarkupStandalone { name, options },
+            });
+        }
+        ExpressionPayloadNode::Call(call) => {
+            let func = lower_function(source, &call.function, ctx, source_id)?;
+            let name = variable_name(&call.operand, source, ctx)?;
+            (func, Operand::Var(name.to_string()))
+        }
+        ExpressionPayloadNode::Literal(literal) => {
+            let raw = literal.value.trim();
+            let Some(function) = &literal.function else {
+                return Ok(Part::Literal(parse_literal_text(raw, line)?));
+            };
+            let func = lower_function(source, function, ctx, source_id)?;
+            let value = if raw.is_empty() {
+                String::new()
+            } else {
+                parse_literal_text(raw, line)?
+            };
+            (
+                func,
+                Operand::Literal {
+                    value,
+                    kind: literal_kind(literal.value),
+                },
+            )
+        }
+    };
+    let mut call = CallExpr {
+        func,
+        operand,
+        fallback: None,
+    };
+    if let Some(plan) = plan {
+        resolve_call(&mut call, plan, None);
+    }
+    Ok(Part::Call(call))
 }
 
-fn lower_expression_payload_node_to_part(
+fn variable_name<'a>(
+    var: &VarExpressionNode<'a>,
     source: &str,
-    payload: &crate::compiler::syntax::ast::ExpressionPayloadNode<'_>,
-    context: ExpressionLoweringContext,
-    plan: Option<&DeclarationPlan>,
-    excluded: Option<&str>,
-) -> Result<Part, CompileError> {
-    let ctx = context.ctx;
-    let (line, _) = ctx.position();
-    match payload {
-        crate::compiler::syntax::ast::ExpressionPayloadNode::Var(var) => {
-            let dollar_byte = var.name_span.start.saturating_sub(1);
-            let (line, column) = ctx.location(source, dollar_byte);
-            let var = crate::compiler::syntax::semantic::variable_name(var.name, line, column)?;
-            if let Some(plan) = plan {
-                return Ok(part_from_reference(
-                    plan.resolve_reference(var, excluded),
-                    plan,
-                ));
-            }
-            Ok(Part::Var(var.to_string()))
-        }
-        crate::compiler::syntax::ast::ExpressionPayloadNode::Call(call) => {
-            let mut func_spec = crate::compiler::syntax::semantic::parse_function_spec_node(
-                source,
-                &call.function,
-                ctx,
-            )?;
-            func_spec.origin = Some(function_spec_origin(&call.function, source, context));
-            let var = &call.operand;
-            let dollar_byte = var.name_span.start.saturating_sub(1);
-            let (line, column) = ctx.location(source, dollar_byte);
-            let var = crate::compiler::syntax::semantic::variable_name(var.name, line, column)?;
-            let mut call = CallExpr {
-                operand: Operand::Var(var.to_string()),
-                func: func_spec,
-                fallback: None,
-            };
-            resolve_call(&mut call, plan, excluded);
-            Ok(Part::Call(call))
-        }
-        crate::compiler::syntax::ast::ExpressionPayloadNode::Markup(markup) => {
-            let options = lower_markup_options(source, &markup.options, ctx)?;
-            match markup.kind {
-                crate::compiler::syntax::ast::MarkupKind::Open => Ok(Part::MarkupOpen {
-                    name: canonicalize_identifier(markup.identifier),
-                    options,
-                }),
-                crate::compiler::syntax::ast::MarkupKind::Close => Ok(Part::MarkupClose {
-                    name: canonicalize_identifier(markup.identifier),
-                    options,
-                }),
-                crate::compiler::syntax::ast::MarkupKind::SelfClose => Ok(Part::MarkupStandalone {
-                    name: canonicalize_identifier(markup.identifier),
-                    options,
-                }),
-            }
-        }
-        crate::compiler::syntax::ast::ExpressionPayloadNode::Literal(literal) => {
-            if let Some(func) = &literal.function {
-                let mut func_spec =
-                    crate::compiler::syntax::semantic::parse_function_spec_node(source, func, ctx)?;
-                func_spec.origin = Some(function_spec_origin(func, source, context));
-                let value = if literal.value.trim().is_empty() {
-                    String::new()
-                } else {
-                    parse_literal_text(literal.value.trim(), line)?
-                };
-                let mut call = CallExpr {
-                    operand: lower_literal_expression_operand(&literal.value_span, value, source),
-                    func: func_spec,
-                    fallback: None,
-                };
-                if let Some(plan) = plan {
-                    resolve_call_options(&mut call, plan);
-                }
-                return Ok(Part::Call(call));
-            }
-            let value = parse_literal_text(literal.value.trim(), line)?;
-            Ok(Part::Literal(value))
-        }
-    }
+    ctx: SourceContext,
+) -> Result<&'a str, CompileError> {
+    let (line, column) = ctx.location(source, var.name_span.start.saturating_sub(1));
+    semantic::variable_name(var.name, line, column)
 }
 
 fn materialize_planned_value(
@@ -218,7 +173,7 @@ fn materialize_planned_value(
         PlannedValue::Function(function) => {
             let mut function = function.clone();
             function.fallback = Some(fallback.to_string());
-            resolve_call(&mut function, Some(plan), Some(name));
+            resolve_call(&mut function, plan, Some(name));
             Ok(Part::Call(function))
         }
         PlannedValue::Alias { evaluation, .. } => Ok(part_from_reference(
@@ -231,10 +186,8 @@ fn materialize_planned_value(
     }
 }
 
-fn resolve_call(call: &mut CallExpr, plan: Option<&DeclarationPlan>, excluded: Option<&str>) {
-    if let Some(plan) = plan
-        && let Operand::Var(var) = &call.operand
-    {
+fn resolve_call(call: &mut CallExpr, plan: &DeclarationPlan, excluded: Option<&str>) {
+    if let Operand::Var(var) = &call.operand {
         let reference = plan.resolve_reference(var, excluded);
         if call.fallback.is_none()
             && let Some(name) = reference.fallback_name()
@@ -243,9 +196,7 @@ fn resolve_call(call: &mut CallExpr, plan: Option<&DeclarationPlan>, excluded: O
         }
         call.operand = operand_from_reference(reference, plan);
     }
-    if let Some(plan) = plan {
-        resolve_call_options(call, plan);
-    }
+    resolve_call_options(call, plan);
 }
 
 fn part_from_reference(reference: ResolvedReference<'_>, plan: &DeclarationPlan) -> Part {
@@ -256,7 +207,7 @@ fn part_from_reference(reference: ResolvedReference<'_>, plan: &DeclarationPlan)
         ResolvedReference::Function { name, function } => {
             let mut function = function.clone();
             function.fallback = Some(format!("{{${name}}}"));
-            resolve_call(&mut function, Some(plan), Some(name));
+            resolve_call(&mut function, plan, Some(name));
             Part::Call(function)
         }
     }
@@ -272,7 +223,7 @@ fn operand_from_reference(reference: ResolvedReference<'_>, plan: &DeclarationPl
         },
         ResolvedReference::Function { name, function } => {
             let mut function = function.clone();
-            resolve_call(&mut function, Some(plan), Some(name));
+            resolve_call(&mut function, plan, Some(name));
             function.fallback = None;
             Operand::Call(Box::new(function))
         }
@@ -301,31 +252,11 @@ fn resolve_call_options(call: &mut CallExpr, plan: &DeclarationPlan) {
             continue;
         };
     }
-    if let Operand::Call(nested) = &mut call.operand {
-        resolve_call_options(nested, plan);
-    }
 }
 
-fn lower_literal_expression_operand(
-    value_span: &Range<usize>,
-    value: String,
-    source: &str,
-) -> Operand {
-    match classify_operand_literal_kind(source, value_span, &value) {
-        OperandLiteralKind::String => Operand::literal(value),
-        OperandLiteralKind::Number => Operand::number_literal(value),
-    }
-}
-
-fn classify_operand_literal_kind(
-    source: &str,
-    value_span: &Range<usize>,
-    value: &str,
-) -> OperandLiteralKind {
-    let raw = source.get(value_span.clone()).unwrap_or(value);
-    if raw.starts_with('|') {
-        OperandLiteralKind::String
-    } else if parse_number_literal(raw).is_some() {
+// Classify the source token before decoding so |42| stays a string.
+pub(super) fn literal_kind(raw: &str) -> OperandLiteralKind {
+    if parse_number_literal(raw).is_some() {
         OperandLiteralKind::Number
     } else {
         OperandLiteralKind::String
@@ -334,7 +265,7 @@ fn classify_operand_literal_kind(
 
 fn lower_markup_options(
     source: &str,
-    options: &[crate::compiler::syntax::ast::OptionNode<'_>],
+    options: &[OptionNode<'_>],
     ctx: SourceContext,
 ) -> Result<Vec<FunctionOption>, CompileError> {
     let mut lowered = Vec::with_capacity(options.len());
@@ -352,10 +283,10 @@ fn lower_markup_options(
         lowered.push(FunctionOption {
             key: opt.name.to_string(),
             value: match &opt.value {
-                crate::compiler::syntax::ast::OptionValue::Literal(lit) => {
+                OptionValue::Literal(lit) => {
                     FunctionOptionValue::Literal(parse_literal_text(lit, line)?)
                 }
-                crate::compiler::syntax::ast::OptionValue::Variable(var) => {
+                OptionValue::Variable(var) => {
                     FunctionOptionValue::Var(canonicalize_identifier(var))
                 }
             },
@@ -364,22 +295,25 @@ fn lower_markup_options(
     Ok(lowered)
 }
 
-fn function_spec_origin(
-    function: &crate::compiler::syntax::ast::FunctionSpecNode<'_>,
+fn lower_function(
     source: &str,
-    context: ExpressionLoweringContext,
-) -> SourceSpan {
+    function: &FunctionSpecNode<'_>,
+    ctx: SourceContext,
+    source_id: SourceId,
+) -> Result<FunctionSpec, CompileError> {
+    let mut spec = semantic::parse_function_spec_node(source, function, ctx)?;
     let start = function.name_span.start.saturating_sub(1);
     let end = function
         .option_spans
         .last()
         .map_or(function.name_span.end, |span| span.end);
-    let (line, column) = context.ctx.location(source, start);
-    SourceSpan {
-        source_id: context.source_id,
+    let (line, column) = ctx.location(source, start);
+    spec.origin = Some(SourceSpan {
+        source_id,
         byte_start: start,
         byte_end: end,
         line: Some(line),
         column: Some(column),
-    }
+    });
+    Ok(spec)
 }

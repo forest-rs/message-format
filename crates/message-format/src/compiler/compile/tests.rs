@@ -18,7 +18,6 @@ use crate::compiler::resource::{MessageResource, ResourceInput, ResourceSpan};
 use crate::compiler::semantic::{DetachedSourceSpan, SelectorExpr};
 use crate::compiler::test_support::FormatterTestExt;
 
-use super::frontend::lower_expression_node_to_part;
 use super::*;
 
 fn expect_compiled(report: CompileReport) -> CompiledCatalog {
@@ -3681,40 +3680,20 @@ fn local_declaration_is_evaluated_once_and_selected_through_the_host() {
 #[test]
 fn invalid_expr_fails() {
     let err = compile_str("{}").expect_err("must fail");
-    assert!(matches!(err, CompileError::InvalidExpr { .. }));
+    let CompileError::InvalidExpr {
+        expected, found, ..
+    } = err
+    else {
+        panic!("unexpected error: {err:?}");
+    };
+    assert_eq!(expected, Some("typed expression payload"));
+    assert_eq!(found.as_deref(), Some("missing expression payload"));
 }
 
 #[test]
 fn reversed_quoted_pattern_delimiters_return_errors_without_panicking() {
     for source in ["}}{{", ".local $x = {1} }}{{"] {
         assert!(compile_str(source).is_err(), "source={source}");
-    }
-}
-
-#[test]
-fn lower_expression_node_requires_typed_non_select_payload() {
-    let expr = crate::compiler::syntax::ast::ExpressionNode {
-        raw_span: 1..6,
-        span: 1..6,
-        payload: Err(
-            crate::compiler::syntax::ast::ExpressionDiagnosticHint::NonSelectPayloadUnavailable,
-        ),
-    };
-    let err = lower_expression_node_to_part(
-        "{ $x }",
-        &expr,
-        crate::compiler::syntax::span::SourceContext::START,
-        SourceId(0),
-    )
-    .expect_err("must fail");
-    match err {
-        CompileError::InvalidExpr {
-            expected, found, ..
-        } => {
-            assert_eq!(expected, Some("typed expression payload"));
-            assert_eq!(found.as_deref(), Some("missing expression payload"));
-        }
-        other => panic!("unexpected error: {other:?}"),
     }
 }
 
