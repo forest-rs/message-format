@@ -448,7 +448,7 @@ pub(crate) fn parse_match_declaration_prelude_from_document<'a>(
 
     let mut parsed_selectors = Vec::with_capacity(selectors.len());
     for selector in selectors {
-        let Some(crate::compiler::syntax::ast::ExpressionPayloadNode::Var(var)) = &selector.payload
+        let Ok(crate::compiler::syntax::ast::ExpressionPayloadNode::Var(var)) = &selector.payload
         else {
             let (line, column) = ctx.location(source, selector.span.start);
             return Err(CompileError::invalid_var_detail(
@@ -611,15 +611,8 @@ fn input_names<'a>(
         )
     };
     let var = match &expr.payload {
-        Some(crate::compiler::syntax::ast::ExpressionPayloadNode::Var(var)) => var,
-        Some(crate::compiler::syntax::ast::ExpressionPayloadNode::Call(call)) => {
-            match &call.operand {
-                crate::compiler::syntax::ast::CallOperandNode::Var(var) => var,
-                crate::compiler::syntax::ast::CallOperandNode::Literal { .. } => {
-                    return Err(err());
-                }
-            }
-        }
+        Ok(crate::compiler::syntax::ast::ExpressionPayloadNode::Var(var)) => var,
+        Ok(crate::compiler::syntax::ast::ExpressionPayloadNode::Call(call)) => &call.operand,
         _ => return Err(err()),
     };
     let name = strip_boundary_bidi_controls(var.name).ok_or_else(err)?;
@@ -656,7 +649,7 @@ fn collect_var_refs_from_node(
     expr: &crate::compiler::syntax::ast::ExpressionNode<'_>,
     out: &mut Vec<String>,
 ) {
-    let Some(payload) = &expr.payload else {
+    let Ok(payload) = &expr.payload else {
         return;
     };
     match payload {
@@ -664,9 +657,7 @@ fn collect_var_refs_from_node(
             collect_var_ref(var.name, out);
         }
         crate::compiler::syntax::ast::ExpressionPayloadNode::Call(call) => {
-            if let crate::compiler::syntax::ast::CallOperandNode::Var(var) = &call.operand {
-                collect_var_ref(var.name, out);
-            }
+            collect_var_ref(call.operand.name, out);
             collect_var_refs_from_function_options(&call.function.options, out);
         }
         crate::compiler::syntax::ast::ExpressionPayloadNode::Literal(literal) => {
@@ -929,11 +920,11 @@ mod tests {
         assert_eq!(&src[inputs[1].expr.node.span.clone()], "$y");
         assert!(matches!(
             inputs[0].expr.node.payload,
-            Some(ExpressionPayloadNode::Call(_))
+            Ok(ExpressionPayloadNode::Call(_))
         ));
         assert!(matches!(
             inputs[1].expr.node.payload,
-            Some(ExpressionPayloadNode::Var(_))
+            Ok(ExpressionPayloadNode::Var(_))
         ));
     }
 

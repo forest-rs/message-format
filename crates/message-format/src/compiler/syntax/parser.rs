@@ -9,11 +9,11 @@ use core::ops::Range;
 use crate::common::text::is_bidi_control;
 use crate::compiler::compile::CompileError;
 use crate::compiler::syntax::ast::{
-    AttributeNode, CallExpressionNode, CallOperandNode, DeclarationKind, DeclarationNode,
-    DeclarationPayloadNode, ExpressionDiagnosticHint, ExpressionKindNode, ExpressionNode,
-    ExpressionPayloadNode, FunctionSpecNode, LiteralExpressionNode, MarkupKind, MarkupNode,
-    MatchParseError, MatchVariantNode, OptionNode, OptionValue, PatternNode, PatternSegmentNode,
-    SyntaxDocument, VarExpressionNode, VariantKeyKind, VariantKeyNode,
+    AttributeNode, CallExpressionNode, DeclarationKind, DeclarationNode, DeclarationPayloadNode,
+    ExpressionDiagnosticHint, ExpressionNode, ExpressionPayloadNode, FunctionSpecNode,
+    LiteralExpressionNode, MarkupKind, MarkupNode, MatchParseError, MatchVariantNode, OptionNode,
+    OptionValue, PatternNode, PatternSegmentNode, SyntaxDocument, VarExpressionNode,
+    VariantKeyKind, VariantKeyNode,
 };
 use crate::compiler::syntax::charset::{
     is_mf2_whitespace, is_name_char, is_name_start, is_quoted_char,
@@ -573,10 +573,7 @@ impl<'a> Parser<'a> {
             return ExpressionNode {
                 raw_span: outer_start..self.pos,
                 span: inner_start..inner_end,
-                kind: ExpressionKindNode::Literal,
-
-                payload: Some(markup_payload),
-                diag_hint: None,
+                payload: Ok(markup_payload),
             };
         }
 
@@ -595,10 +592,7 @@ impl<'a> Parser<'a> {
             return ExpressionNode {
                 raw_span: outer_start..self.pos,
                 span: inner_start..inner_end,
-                kind: ExpressionKindNode::Literal,
-
-                payload: None,
-                diag_hint: Some(ExpressionDiagnosticHint::NonSelectPayloadUnavailable),
+                payload: Err(ExpressionDiagnosticHint::NonSelectPayloadUnavailable),
             };
         }
 
@@ -628,13 +622,10 @@ impl<'a> Parser<'a> {
                     return ExpressionNode {
                         raw_span: outer_start..self.pos,
                         span: inner_start..inner_end,
-                        kind: ExpressionKindNode::Var,
-
-                        payload: Some(ExpressionPayloadNode::Var(VarExpressionNode {
+                        payload: Ok(ExpressionPayloadNode::Var(VarExpressionNode {
                             name_span: name_start..name_start,
                             name: "",
                         })),
-                        diag_hint: None,
                     };
                 }
                 (&self.src[name_start..self.pos], self.pos)
@@ -665,11 +656,7 @@ impl<'a> Parser<'a> {
                             return ExpressionNode {
                                 raw_span: outer_start..self.pos,
                                 span: inner_start..inner_end,
-                                kind: ExpressionKindNode::Call,
-                                payload: None,
-                                diag_hint: Some(
-                                    ExpressionDiagnosticHint::NonSelectPayloadUnavailable,
-                                ),
+                                payload: Err(ExpressionDiagnosticHint::NonSelectPayloadUnavailable),
                             };
                         }
 
@@ -678,16 +665,13 @@ impl<'a> Parser<'a> {
                         return ExpressionNode {
                             raw_span: outer_start..self.pos,
                             span: inner_start..inner_end,
-                            kind: ExpressionKindNode::Call,
-
-                            payload: Some(ExpressionPayloadNode::Call(CallExpressionNode {
-                                operand: CallOperandNode::Var(VarExpressionNode {
+                            payload: Ok(ExpressionPayloadNode::Call(CallExpressionNode {
+                                operand: VarExpressionNode {
                                     name_span: (var_start + 1)..var_end,
                                     name: var_name,
-                                }),
+                                },
                                 function,
                             })),
-                            diag_hint: None,
                         };
                     }
                     // Colon but no valid function name
@@ -697,10 +681,7 @@ impl<'a> Parser<'a> {
                     return ExpressionNode {
                         raw_span: outer_start..self.pos,
                         span: inner_start..inner_end,
-                        kind: ExpressionKindNode::Call,
-
-                        payload: None,
-                        diag_hint: Some(ExpressionDiagnosticHint::FunctionNameRequiredAfterColon),
+                        payload: Err(ExpressionDiagnosticHint::FunctionNameRequiredAfterColon),
                     };
                 }
 
@@ -718,10 +699,7 @@ impl<'a> Parser<'a> {
                     return ExpressionNode {
                         raw_span: outer_start..self.pos,
                         span: inner_start..inner_end,
-                        kind: ExpressionKindNode::Literal,
-
-                        payload: None,
-                        diag_hint: Some(ExpressionDiagnosticHint::NonSelectPayloadUnavailable),
+                        payload: Err(ExpressionDiagnosticHint::NonSelectPayloadUnavailable),
                     };
                 }
 
@@ -747,10 +725,7 @@ impl<'a> Parser<'a> {
                     return ExpressionNode {
                         raw_span: outer_start..self.pos,
                         span: inner_start..inner_end,
-                        kind: ExpressionKindNode::Var,
-
-                        payload: None,
-                        diag_hint: Some(ExpressionDiagnosticHint::NonSelectPayloadUnavailable),
+                        payload: Err(ExpressionDiagnosticHint::NonSelectPayloadUnavailable),
                     };
                 }
 
@@ -759,13 +734,10 @@ impl<'a> Parser<'a> {
                 return ExpressionNode {
                     raw_span: outer_start..self.pos,
                     span: inner_start..inner_end,
-                    kind: ExpressionKindNode::Var,
-
-                    payload: Some(ExpressionPayloadNode::Var(VarExpressionNode {
+                    payload: Ok(ExpressionPayloadNode::Var(VarExpressionNode {
                         name_span: (var_start + 1)..var_end,
                         name: var_name,
                     })),
-                    diag_hint: None,
                 };
             }
         }
@@ -798,10 +770,7 @@ impl<'a> Parser<'a> {
                         return ExpressionNode {
                             raw_span: outer_start..self.pos,
                             span: inner_start..inner_end,
-                            kind: ExpressionKindNode::Literal,
-
-                            payload: None,
-                            diag_hint: Some(ExpressionDiagnosticHint::NonSelectPayloadUnavailable),
+                            payload: Err(ExpressionDiagnosticHint::NonSelectPayloadUnavailable),
                         };
                     }
                     let inner_end = self.pos;
@@ -809,15 +778,11 @@ impl<'a> Parser<'a> {
                     return ExpressionNode {
                         raw_span: outer_start..self.pos,
                         span: inner_start..inner_end,
-                        kind: ExpressionKindNode::Literal,
-
-                        payload: Some(ExpressionPayloadNode::Literal(LiteralExpressionNode {
+                        payload: Ok(ExpressionPayloadNode::Literal(LiteralExpressionNode {
                             value_span: literal_start..literal_end,
                             value: literal_value,
                             function: Some(function),
-                            is_markup: false,
                         })),
-                        diag_hint: None,
                     };
                 }
                 // Colon but no valid function
@@ -827,10 +792,7 @@ impl<'a> Parser<'a> {
                 return ExpressionNode {
                     raw_span: outer_start..self.pos,
                     span: inner_start..inner_end,
-                    kind: ExpressionKindNode::Literal,
-
-                    payload: None,
-                    diag_hint: Some(ExpressionDiagnosticHint::FunctionNameRequiredAfterColon),
+                    payload: Err(ExpressionDiagnosticHint::FunctionNameRequiredAfterColon),
                 };
             }
 
@@ -848,10 +810,7 @@ impl<'a> Parser<'a> {
                 return ExpressionNode {
                     raw_span: outer_start..self.pos,
                     span: inner_start..inner_end,
-                    kind: ExpressionKindNode::Literal,
-
-                    payload: None,
-                    diag_hint: Some(ExpressionDiagnosticHint::NonSelectPayloadUnavailable),
+                    payload: Err(ExpressionDiagnosticHint::NonSelectPayloadUnavailable),
                 };
             }
 
@@ -877,10 +836,7 @@ impl<'a> Parser<'a> {
                 return ExpressionNode {
                     raw_span: outer_start..self.pos,
                     span: inner_start..inner_end,
-                    kind: ExpressionKindNode::Literal,
-
-                    payload: None,
-                    diag_hint: Some(ExpressionDiagnosticHint::NonSelectPayloadUnavailable),
+                    payload: Err(ExpressionDiagnosticHint::NonSelectPayloadUnavailable),
                 };
             }
 
@@ -889,15 +845,11 @@ impl<'a> Parser<'a> {
             return ExpressionNode {
                 raw_span: outer_start..self.pos,
                 span: inner_start..inner_end,
-                kind: ExpressionKindNode::Literal,
-
-                payload: Some(ExpressionPayloadNode::Literal(LiteralExpressionNode {
+                payload: Ok(ExpressionPayloadNode::Literal(LiteralExpressionNode {
                     value_span: literal_start..literal_end,
                     value: literal_value,
                     function: None,
-                    is_markup: false,
                 })),
-                diag_hint: None,
             };
         }
 
@@ -913,9 +865,7 @@ impl<'a> Parser<'a> {
                 return ExpressionNode {
                     raw_span: outer_start..self.pos,
                     span: inner_start..inner_end,
-                    kind: ExpressionKindNode::Literal,
-                    payload: None,
-                    diag_hint: Some(ExpressionDiagnosticHint::NonSelectPayloadUnavailable),
+                    payload: Err(ExpressionDiagnosticHint::NonSelectPayloadUnavailable),
                 };
             }
             let inner_end = self.pos;
@@ -923,15 +873,11 @@ impl<'a> Parser<'a> {
             return ExpressionNode {
                 raw_span: outer_start..self.pos,
                 span: inner_start..inner_end,
-                kind: ExpressionKindNode::Literal,
-
-                payload: Some(ExpressionPayloadNode::Literal(LiteralExpressionNode {
+                payload: Ok(ExpressionPayloadNode::Literal(LiteralExpressionNode {
                     value_span: inner_start..inner_start,
                     value: "",
                     function: Some(function),
-                    is_markup: false,
                 })),
-                diag_hint: None,
             };
         }
 
@@ -942,10 +888,7 @@ impl<'a> Parser<'a> {
         ExpressionNode {
             raw_span: outer_start..self.pos,
             span: inner_start..inner_end,
-            kind: ExpressionKindNode::Literal,
-
-            payload: None,
-            diag_hint: Some(ExpressionDiagnosticHint::NonSelectPayloadUnavailable),
+            payload: Err(ExpressionDiagnosticHint::NonSelectPayloadUnavailable),
         }
     }
 
@@ -1156,13 +1099,10 @@ impl<'a> Parser<'a> {
                 selectors.push(ExpressionNode {
                     raw_span: span.clone(),
                     span: span.clone(),
-                    kind: ExpressionKindNode::Var,
-
-                    payload: Some(ExpressionPayloadNode::Var(VarExpressionNode {
+                    payload: Ok(ExpressionPayloadNode::Var(VarExpressionNode {
                         name: self.src.get(span.clone()).unwrap_or_default(),
                         name_span: span,
                     })),
-                    diag_hint: None,
                 });
                 had_trailing_ws = self.skip_actual_whitespace();
                 if !had_trailing_ws {
@@ -1555,8 +1495,8 @@ mod tests {
         super::validate_known_declaration_heads(source, &parse_document(source), ctx)
     }
     use crate::compiler::syntax::ast::{
-        DeclarationKind, DeclarationPayloadNode, ExpressionKindNode, ExpressionNode,
-        ExpressionPayloadNode, PatternNode, PatternSegmentNode,
+        DeclarationKind, DeclarationPayloadNode, ExpressionNode, ExpressionPayloadNode,
+        PatternNode, PatternSegmentNode,
     };
 
     fn expression_segments<'a>(pattern: &'a PatternNode<'a>) -> Vec<&'a ExpressionNode<'a>> {
@@ -1582,11 +1522,11 @@ mod tests {
         let Some(DeclarationPayloadNode::Input { expr }) = &doc.declarations[0].payload else {
             panic!("expected input payload");
         };
-        assert_eq!(expr.kind, ExpressionKindNode::Call);
+        assert!(matches!(expr.payload, Ok(ExpressionPayloadNode::Call(_))));
         let Some(DeclarationPayloadNode::Local { expr, .. }) = &doc.declarations[1].payload else {
             panic!("expected local payload");
         };
-        assert_eq!(expr.kind, ExpressionKindNode::Var);
+        assert!(matches!(expr.payload, Ok(ExpressionPayloadNode::Var(_))));
         assert!(doc.body.is_some_and(|it| src[it.span].contains("Hello")));
     }
 
@@ -1605,7 +1545,10 @@ mod tests {
             panic!("expected match payload");
         };
         assert_eq!(selectors.len(), 1);
-        assert_eq!(selectors[0].kind, ExpressionKindNode::Var);
+        assert!(matches!(
+            selectors[0].payload,
+            Ok(ExpressionPayloadNode::Var(_))
+        ));
         assert_eq!(&src[selectors[0].span.clone()], "n");
         assert_eq!(variants.len(), 2);
         assert_eq!(&src[variants[0].pattern.span.clone()], "One");
@@ -1650,7 +1593,10 @@ mod tests {
         assert_eq!(&src[variants[1].pattern.span.clone()], "Other");
         let exprs = expression_segments(&variants[0].pattern);
         assert_eq!(exprs.len(), 1);
-        assert_eq!(exprs[0].kind, ExpressionKindNode::Var);
+        assert!(matches!(
+            exprs[0].payload,
+            Ok(ExpressionPayloadNode::Var(_))
+        ));
     }
 
     #[test]
@@ -1680,8 +1626,14 @@ mod tests {
         let body = doc.body.expect("body");
         let exprs = expression_segments(&body);
         assert_eq!(exprs.len(), 2);
-        assert_eq!(exprs[0].kind, ExpressionKindNode::Var);
-        assert_eq!(exprs[1].kind, ExpressionKindNode::Call);
+        assert!(matches!(
+            exprs[0].payload,
+            Ok(ExpressionPayloadNode::Var(_))
+        ));
+        assert!(matches!(
+            exprs[1].payload,
+            Ok(ExpressionPayloadNode::Call(_))
+        ));
     }
 
     #[test]
@@ -1699,7 +1651,7 @@ mod tests {
         }
         match &body.segments[1] {
             PatternSegmentNode::Expression(expr) => {
-                assert_eq!(expr.kind, ExpressionKindNode::Var);
+                assert!(matches!(expr.payload, Ok(ExpressionPayloadNode::Var(_))));
             }
             other => panic!("unexpected segment: {other:?}"),
         }
@@ -1719,7 +1671,10 @@ mod tests {
         let body = doc.body.expect("body");
         let exprs = expression_segments(&body);
         assert_eq!(exprs.len(), 1);
-        assert_eq!(exprs[0].kind, ExpressionKindNode::Var);
+        assert!(matches!(
+            exprs[0].payload,
+            Ok(ExpressionPayloadNode::Var(_))
+        ));
     }
 
     #[test]
@@ -1731,15 +1686,15 @@ mod tests {
         assert_eq!(exprs.len(), 3);
         assert!(matches!(
             exprs[0].payload,
-            Some(ExpressionPayloadNode::Var(_))
+            Ok(ExpressionPayloadNode::Var(_))
         ));
         assert!(matches!(
             exprs[1].payload,
-            Some(ExpressionPayloadNode::Call(_))
+            Ok(ExpressionPayloadNode::Call(_))
         ));
         assert!(matches!(
             exprs[2].payload,
-            Some(ExpressionPayloadNode::Literal(_))
+            Ok(ExpressionPayloadNode::Literal(_))
         ));
     }
 
@@ -1853,7 +1808,7 @@ mod tests {
         assert_eq!(exprs.len(), 1);
         assert!(matches!(
             exprs[0].payload,
-            Some(ExpressionPayloadNode::Markup(_))
+            Ok(ExpressionPayloadNode::Markup(_))
         ));
     }
 
@@ -1864,7 +1819,7 @@ mod tests {
         let body = doc.body.expect("body");
         let exprs = expression_segments(&body);
         assert_eq!(exprs.len(), 1);
-        if let Some(ExpressionPayloadNode::Markup(m)) = &exprs[0].payload {
+        if let Ok(ExpressionPayloadNode::Markup(m)) = &exprs[0].payload {
             assert_eq!(m.kind, crate::compiler::syntax::ast::MarkupKind::Close);
             assert_eq!(m.identifier, "bold");
         } else {
@@ -1879,7 +1834,7 @@ mod tests {
         let body = doc.body.expect("body");
         let exprs = expression_segments(&body);
         assert_eq!(exprs.len(), 1);
-        if let Some(ExpressionPayloadNode::Markup(m)) = &exprs[0].payload {
+        if let Ok(ExpressionPayloadNode::Markup(m)) = &exprs[0].payload {
             assert_eq!(m.kind, crate::compiler::syntax::ast::MarkupKind::SelfClose);
             assert_eq!(m.identifier, "img");
             assert_eq!(m.options.len(), 1);
@@ -1898,7 +1853,7 @@ mod tests {
         let body = doc.body.expect("body");
         let exprs = expression_segments(&body);
         assert_eq!(exprs.len(), 1);
-        if let Some(ExpressionPayloadNode::Literal(lit)) = &exprs[0].payload {
+        if let Ok(ExpressionPayloadNode::Literal(lit)) = &exprs[0].payload {
             assert_eq!(lit.value, "-");
         } else {
             panic!("expected literal, got {:?}", exprs[0].payload);
@@ -1914,7 +1869,7 @@ mod tests {
         assert_eq!(exprs.len(), 1);
         assert!(matches!(
             exprs[0].payload,
-            Some(ExpressionPayloadNode::Literal(_))
+            Ok(ExpressionPayloadNode::Literal(_))
         ));
     }
 
@@ -1939,7 +1894,7 @@ mod tests {
             let exprs = expression_segments(&body);
             assert_eq!(exprs.len(), 1, "wrong expr count for {src:?}");
             assert!(
-                exprs[0].payload.is_some(),
+                exprs[0].payload.is_ok(),
                 "payload should be Some for {src:?}, got None (syntax error)"
             );
         }
@@ -1955,7 +1910,7 @@ mod tests {
         let exprs = expression_segments(&body);
         assert_eq!(exprs.len(), 1);
         assert!(
-            exprs[0].payload.is_none(),
+            exprs[0].payload.is_err(),
             "expected None payload (error node) for junk after literal"
         );
     }
@@ -1968,7 +1923,7 @@ mod tests {
         let exprs = expression_segments(&body);
         assert_eq!(exprs.len(), 1);
         assert!(
-            exprs[0].payload.is_none(),
+            exprs[0].payload.is_err(),
             "expected None payload for missing space before attribute"
         );
     }
@@ -1981,7 +1936,7 @@ mod tests {
         let exprs = expression_segments(&body);
         assert_eq!(exprs.len(), 1);
         assert!(
-            exprs[0].payload.is_none(),
+            exprs[0].payload.is_err(),
             "expected None payload (error node) for junk after variable"
         );
     }
@@ -1994,7 +1949,7 @@ mod tests {
         let exprs = expression_segments(&body);
         assert_eq!(exprs.len(), 1);
         assert!(
-            matches!(exprs[0].payload, Some(ExpressionPayloadNode::Var(_))),
+            matches!(exprs[0].payload, Ok(ExpressionPayloadNode::Var(_))),
             "expected Var payload for {{$x @c}}"
         );
     }
@@ -2009,7 +1964,7 @@ mod tests {
         let body = doc.body.expect("body");
         let exprs = expression_segments(&body);
         assert_eq!(exprs.len(), 1);
-        if let Some(ExpressionPayloadNode::Var(v)) = &exprs[0].payload {
+        if let Ok(ExpressionPayloadNode::Var(v)) = &exprs[0].payload {
             assert_eq!(v.name, "foo");
         } else {
             panic!("expected Var payload, got {:?}", exprs[0].payload);
@@ -2024,7 +1979,7 @@ mod tests {
         let body = doc.body.expect("body");
         let exprs = expression_segments(&body);
         assert_eq!(exprs.len(), 1);
-        if let Some(ExpressionPayloadNode::Var(v)) = &exprs[0].payload {
+        if let Ok(ExpressionPayloadNode::Var(v)) = &exprs[0].payload {
             assert_eq!(v.name, "foo");
         } else {
             panic!("expected Var payload, got {:?}", exprs[0].payload);

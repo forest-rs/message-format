@@ -3677,10 +3677,9 @@ fn lower_expression_node_requires_typed_non_select_payload() {
     let expr = crate::compiler::syntax::ast::ExpressionNode {
         raw_span: 1..6,
         span: 1..6,
-        kind: crate::compiler::syntax::ast::ExpressionKindNode::Var,
-
-        payload: None,
-        diag_hint: None,
+        payload: Err(
+            crate::compiler::syntax::ast::ExpressionDiagnosticHint::NonSelectPayloadUnavailable,
+        ),
     };
     let err = lower_expression_node_to_part(
         "{ $x }",
