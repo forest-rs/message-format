@@ -5,7 +5,7 @@ use alloc::string::String;
 
 use icu_locale_core::Locale;
 
-use crate::{MessageArgs, runtime};
+use crate::{Catalog, MessageArgs, runtime};
 
 /// Reusable formatter that resolves messages across one or more catalogs.
 ///
@@ -22,8 +22,68 @@ pub struct MessageFormatter<'a> {
 }
 
 impl<'a> MessageFormatter<'a> {
+    /// Borrow decoded catalogs for one requested locale.
+    ///
+    /// During construction, `lookup` receives each locale in CLDR fallback
+    /// order, including `und`. Return `None` to skip a locale. Each message
+    /// uses the first catalog containing its ID. If supplied, `fallback` is
+    /// searched last unless lookup already returned that same catalog.
+    ///
+    /// Only the catalogs are borrowed. Reuse the formatter across calls.
+    /// Numbers and dates follow the requested locale's fallback chain even
+    /// when a message comes from the application's fallback catalog.
+    /// For a fallible loader that transfers ownership, see
+    /// [`CatalogBundle::from_lookup`](crate::CatalogBundle::from_lookup).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`runtime::Trap::MissingLocaleCatalog`] inside
+    /// [`runtime::FormatError::Trap`] if no catalog is available. Host
+    /// creation and catalog indexing errors are propagated.
+    ///
+    /// ```
+    /// # #[cfg(feature = "compile")]
+    /// # {
+    /// use message_format::{Catalog, Locale, MessageArgs, MessageFormatter};
+    ///
+    /// let fr: Locale = "fr".parse().unwrap();
+    /// let french = Catalog::compile_str("Bonjour !").unwrap();
+    /// let source = Catalog::compile_str("Hello!").unwrap();
+    /// let mut fmt = MessageFormatter::from_lookup(
+    ///     &"fr-CA".parse().unwrap(),
+    ///     |tag| (*tag == fr).then_some(&french),
+    ///     Some(&source),
+    /// ).unwrap();
+    /// assert_eq!(fmt.format_by_id("main", &MessageArgs::new()).unwrap(), "Bonjour !");
+    /// # }
+    /// ```
+    pub fn from_lookup(
+        locale: &Locale,
+        lookup: impl FnMut(&Locale) -> Option<&'a Catalog>,
+        mut fallback: Option<&'a Catalog>,
+    ) -> Result<Self, runtime::FormatError> {
+        let candidates = runtime::locale_fallback_candidates(locale);
+        let mut matches = candidates.iter().filter_map(lookup);
+        let mut catalogs = core::iter::from_fn(|| {
+            let Some(catalog) = matches.next() else {
+                return fallback.take();
+            };
+            if fallback.is_some_and(|source| core::ptr::eq(source, catalog)) {
+                fallback = None;
+            }
+            Some(catalog)
+        })
+        .peekable();
+        if catalogs.peek().is_none() {
+            return Err(runtime::FormatError::Trap(
+                runtime::Trap::MissingLocaleCatalog,
+            ));
+        }
+        Self::new(catalogs, &candidates)
+    }
+
     pub(crate) fn new(
-        catalogs: impl IntoIterator<Item = &'a runtime::Catalog>,
+        catalogs: impl IntoIterator<Item = &'a Catalog>,
         candidates: &[Locale],
     ) -> Result<Self, runtime::FormatError> {
         let mut last_err = None;

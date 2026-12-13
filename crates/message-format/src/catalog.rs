@@ -24,8 +24,8 @@ impl runtime::Catalog {
     /// Create a single-catalog formatter bound to one locale.
     ///
     /// Uses CLDR-aware locale fallback to find the best available host locale.
-    /// For message-level fallback across multiple catalogs, use
-    /// [`CatalogBundle::formatter`] instead.
+    /// For message-level fallback across multiple catalogs,
+    /// use [`MessageFormatter::from_lookup`] or [`CatalogBundle::formatter`].
     pub fn formatter_for_locale(
         &self,
         locale: &Locale,
@@ -54,7 +54,10 @@ impl LocalizedCatalog {
     }
 }
 
-/// Immutable collection of catalogs pre-sorted in locale fallback order.
+/// Owned collection of catalogs in locale fallback order.
+///
+/// To reuse catalogs held by an application, borrow them directly with
+/// [`MessageFormatter::from_lookup`]. Cloning a catalog copies its bytes and tables.
 ///
 /// Accepts a set of [`LocalizedCatalog`]s and a target locale at construction,
 /// immediately filtering and ordering catalogs by the CLDR fallback chain.

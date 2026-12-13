@@ -19,7 +19,8 @@
 //! For translations shipped with an application, enable `compile` on the
 //! `message-format` build dependency. A build script can compile one catalog per
 //! locale into Cargo's `OUT_DIR`. In the application, load the embedded bytes with
-//! [`Catalog::from_bytes`] and use [`CatalogBundle`] for message-level fallback.
+//! [`Catalog::from_bytes`] once. Use [`MessageFormatter::from_lookup`] to borrow
+//! these catalogs for each request or [`CatalogBundle`] to own a locale's catalogs.
 //! The application needs only the runtime, available with the default features.
 //!
 //! The [embedded catalog example](https://github.com/forest-rs/message-format/tree/main/examples/embedded-catalog)
@@ -352,6 +353,51 @@ mod tests {
         )
         .expect("compile");
         catalog
+    }
+
+    #[cfg(feature = "compile")]
+    #[test]
+    fn borrowed_lookup_searches_real_und_before_the_application_fallback() {
+        let pt = localized("pt-PT", "Olá");
+        let und = compile_messages(&[("main", "Hello"), ("help", "Help")]);
+        let source = compile_messages(&[("help", "Fallback"), ("bye", "Bye {$who}")]);
+        let requested = locale("pt-MZ");
+        let root = locale("und");
+        let mut visited = alloc::vec::Vec::new();
+        let mut fmt = MessageFormatter::from_lookup(
+            &requested,
+            |tag| {
+                visited.push(tag.clone());
+                if *tag == pt.locale {
+                    Some(&pt.catalog)
+                } else {
+                    (*tag == root).then_some(&und)
+                }
+            },
+            Some(&source),
+        )
+        .unwrap();
+        assert_eq!(visited, runtime::locale_fallback_candidates(&requested));
+        let mut args = MessageArgs::new();
+        assert_eq!(fmt.format_by_id("main", &args).unwrap(), "Olá");
+        assert_eq!(fmt.format_by_id("help", &args).unwrap(), "Help");
+        args.insert("who", "Ada");
+        assert_eq!(fmt.format_by_id("bye", &args).unwrap(), "Bye Ada");
+    }
+
+    #[cfg(feature = "compile")]
+    #[test]
+    fn borrowed_lookup_keeps_requested_number_format_on_source_fallback() {
+        let source = Catalog::compile_str("Price {$amount :number}").unwrap();
+        let mut fmt =
+            MessageFormatter::from_lookup(&locale("de-DE"), |_| None, Some(&source)).unwrap();
+        let mut args = MessageArgs::new();
+        args.insert("amount", 12345_i64);
+        assert_eq!(fmt.format_by_id("main", &args).unwrap(), "Price 12.345");
+        assert_eq!(
+            MessageFormatter::from_lookup(&locale("de-DE"), |_| None, None).unwrap_err(),
+            FormatError::Trap(Trap::MissingLocaleCatalog)
+        );
     }
 
     #[cfg(feature = "compile")]
