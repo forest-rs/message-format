@@ -639,6 +639,7 @@ struct CountingSink {
     events: usize,
     bytes: usize,
     structured: bool,
+    skip_number_fields: bool,
 }
 
 impl CountingSink {
@@ -651,6 +652,10 @@ impl CountingSink {
 impl FormatSink for CountingSink {
     fn wants_structured_output(&self) -> bool {
         self.structured
+    }
+
+    fn wants_number_fields(&self) -> bool {
+        !self.skip_number_fields
     }
 
     fn literal(&mut self, value: &str) {
@@ -1608,6 +1613,28 @@ fn bench_runtime_compiled_declarations(c: &mut Criterion) {
             "three strings and their inherited IDs"
         );
         group.bench_function(format!("structured_string_{label}"), |b| {
+            b.iter(|| {
+                sink.reset();
+                formatter
+                    .format_to(message, black_box(&args), &mut sink, None)
+                    .expect("format");
+                black_box((sink.events, sink.bytes));
+            });
+        });
+    }
+
+    let catalog = compile_catalog("{$n}");
+    let args = [(arg_id(&catalog, "n"), Value::Int(-12345))];
+    let host = BuiltinHost::new(&locale("en-US")).expect("host");
+    let mut formatter = Formatter::new(&catalog, host).expect("formatter");
+    let message = formatter.resolve("main").expect("message");
+    for (label, skip_number_fields) in [("whole", true), ("fields", false)] {
+        let mut sink = CountingSink {
+            structured: true,
+            skip_number_fields,
+            ..CountingSink::default()
+        };
+        group.bench_function(format!("structured_bare_number_{label}"), |b| {
             b.iter(|| {
                 sink.reset();
                 formatter

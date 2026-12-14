@@ -71,7 +71,10 @@ fn nested_parts_restore_outer_labels_even_after_a_write_error() {
 
 #[derive(Default)]
 struct StructuredSink {
+    skip_number_fields: bool,
     kind: Option<FormattedValueKind>,
+    id: Option<String>,
+    direction: Option<FormatDirection>,
     locale: Option<String>,
     borrowed_locale: bool,
     value: String,
@@ -81,6 +84,10 @@ struct StructuredSink {
 impl FormatSink for StructuredSink {
     fn wants_structured_output(&self) -> bool {
         true
+    }
+
+    fn wants_number_fields(&self) -> bool {
+        !self.skip_number_fields
     }
 
     fn literal(&mut self, value: &str) {
@@ -97,6 +104,8 @@ impl FormatSink for StructuredSink {
 
     fn formatted_value(&mut self, value: &FormattedValue<'_>) {
         self.kind = Some(value.kind);
+        self.id = value.id.map(ToString::to_string);
+        self.direction = value.direction;
         self.locale = value.locale.as_deref().map(ToString::to_string);
         self.borrowed_locale = matches!(value.locale, Some(Cow::Borrowed(_)));
         self.value.push_str(&value.value);
@@ -414,6 +423,51 @@ fn date_fields_select_the_requested_calendar_components() {
         sink.fields,
         [("weekday".to_string(), "Wednesday".to_string())]
     );
+}
+
+#[cfg(feature = "compile")]
+#[test]
+fn whole_number_events_retain_metadata_and_leave_date_fields_alone() {
+    for src in [
+        "{$n}",
+        "{$n :number u:id=amount}",
+        ".local $v = {$n :currency currency=EUR u:id=amount} {{{$v}{$v}}}",
+        "{$n :percent u:id=amount}",
+        "{$n :number notation=scientific u:id=amount}",
+        "{|2026-11-04| :date u:id=day}",
+    ] {
+        let catalog = Catalog::compile_str(src).unwrap();
+        let host = BuiltinHost::new(&"fr-FR".parse().unwrap()).unwrap();
+        let mut formatter = crate::runtime::Formatter::new(&catalog, host).unwrap();
+        let message = formatter.resolve("main").unwrap();
+        let args: Vec<_> = catalog
+            .string_id("n")
+            .map(|id| (id, Value::Float(-12345.5)))
+            .into_iter()
+            .collect();
+        let mut full = StructuredSink::default();
+        let mut whole = StructuredSink {
+            skip_number_fields: true,
+            ..Default::default()
+        };
+        formatter
+            .format_to(message, &args, &mut full, None)
+            .unwrap();
+        formatter
+            .format_to(message, &args, &mut whole, None)
+            .unwrap();
+        assert!(!full.fields.is_empty(), "{src}");
+        assert_eq!(whole.kind, full.kind, "{src}");
+        assert_eq!(whole.value, full.value, "{src}");
+        assert_eq!(whole.locale, full.locale, "{src}");
+        assert_eq!(whole.direction, full.direction, "{src}");
+        assert_eq!(whole.id, full.id, "{src}");
+        if full.kind == Some(FormattedValueKind::DateTime) {
+            assert_eq!(whole.fields, full.fields);
+        } else {
+            assert!(whole.fields.is_empty(), "{src}");
+        }
+    }
 }
 
 #[cfg(feature = "compile")]
@@ -1176,7 +1230,7 @@ fn unmodified_decimals_preserve_sign_scale_and_grouping() {
             render_resolved_number(&locale, &mut cache, &number).unwrap(),
             expected
         );
-        emit_resolved_number(&locale, &mut cache, &number, |text, fields| {
+        emit_resolved_number(&locale, &mut cache, &number, true, |text, fields| {
             assert_eq!(text, expected);
             assert_eq!(
                 fields
@@ -1227,6 +1281,21 @@ fn structured_decimals_preserve_all_fields_past_inline_capacity() {
         emit_decimal(&formatted, |text, fields| {
             assert_eq!(text, formatted.to_string());
             assert_eq!(fields, expected);
+        })
+        .unwrap();
+        let expected = formatted.to_string();
+        let number = ResolvedNumber::new(
+            NumberValue::Decimal(Box::new(value)),
+            NumberFormatOptions {
+                grouping,
+                ..NumberFormatOptions::DEFAULT
+            },
+            NumberSelection::None,
+            false,
+        );
+        emit_resolved_number(&locale, &mut cache, &number, false, |text, fields| {
+            assert_eq!(text, expected);
+            assert!(fields.is_empty());
         })
         .unwrap();
     }
