@@ -48,7 +48,8 @@
 /// ```
 ///
 /// The declaration chooses the Rust types and parameter order. Parameter
-/// names must match MF2 inputs without the `$`. Method names `new`,
+/// names default to the Rust spelling. Use `user_id as "user-id": &str` to
+/// bind a different MF2 spelling without the `$`. Method names `new`,
 /// `set_fuel`, `INPUTS` and `__formatter` are reserved. To check names at build
 /// time, include the same declaration in `build.rs` and call
 /// `builder.check_inputs(Labels::INPUTS)?` on the complete source catalog.
@@ -57,19 +58,19 @@
 #[macro_export]
 macro_rules! messages {
     ($vis:vis struct $name:ident {
-        $($method:ident $(, $to:ident)? ($($arg:ident: $ty:ty),* $(,)?) => $id:literal),+ $(,)?
+        $($method:ident $(, $to:ident)? ($($arg:ident $(as $key:literal)?: $ty:ty),* $(,)?) => $id:literal),+ $(,)?
     }) => {
         /// Typed messages sharing one formatter and its locale fallback chain.
         $vis struct $name<'a> {
             __formatter: $crate::MessageFormatter<'a>,
             $($method: ::core::option::Option<$crate::PreparedMessage<'a,
-                { <[&str]>::len(&[$(::core::stringify!($arg)),*]) }>>,)*
+                { <[&str]>::len(&[$($crate::messages!(@key $arg $(as $key)?)),*]) }>>,)*
         }
 
         impl<'a> $name<'a> {
             /// Declared message IDs and argument names, in declaration order.
             pub const INPUTS: &'static [(&'static str, &'static [&'static str])] =
-                &[$(($id, &[$(::core::stringify!($arg)),*]),)*];
+                &[$(($id, &[$($crate::messages!(@key $arg $(as $key)?)),*]),)*];
 
             /// Wrap a formatter, resolving each message on first use.
             pub fn new(formatter: $crate::MessageFormatter<'a>) -> Self {
@@ -86,32 +87,34 @@ macro_rules! messages {
                 pub fn $method(&mut self, $($arg: $ty),*)
                     -> ::core::result::Result<$crate::__String, $crate::runtime::FormatError>
                 {
-                    let binding = $crate::messages!(@bind self, $method, $id, $($arg),*);
+                    let binding = $crate::messages!(@bind self, $method, $id, $($arg $(as $key)?),*);
                     binding.format_strict(&mut self.__formatter, &[$($arg.into()),*])
                 }
 
-                $crate::messages!(@stream [$($to)?] $method, $id, $($arg: $ty),*);
+                $crate::messages!(@stream [$($to)?] $method, $id, $($arg $(as $key)?: $ty),*);
             )*
         }
     };
-    (@bind $this:ident, $method:ident, $id:literal, $($arg:ident),*) => {
+    (@key $arg:ident as $key:literal) => { $key };
+    (@key $arg:ident) => { ::core::stringify!($arg) };
+    (@bind $this:ident, $method:ident, $id:literal, $($arg:ident $(as $key:literal)?),*) => {
         match &$this.$method {
             ::core::option::Option::Some(binding) => binding,
             ::core::option::Option::None => $this.$method.insert(
-                $this.__formatter.prepare($id, [$(::core::stringify!($arg)),*])?
+                $this.__formatter.prepare($id, [$($crate::messages!(@key $arg $(as $key)?)),*])?
             ),
         }
     };
     (@stream [] $($rest:tt)*) => {};
-    (@stream [$to:ident] $method:ident, $id:literal, $($arg:ident: $ty:ty),*) => {
+    (@stream [$to:ident] $method:ident, $id:literal, $($arg:ident $(as $key:literal)?: $ty:ty),*) => {
         #[doc = ::core::concat!("Stream `", $id, "` to a sink with optional diagnostics.")]
-        pub fn $to<S: $crate::runtime::FormatSink + ?Sized>(
+        pub fn $to(
             &mut self,
             $($arg: $ty,)*
-            sink: &mut S,
+            sink: &mut (impl $crate::runtime::FormatSink + ?Sized),
             diagnostics: ::core::option::Option<&mut dyn $crate::runtime::DiagnosticsSink>,
         ) -> ::core::result::Result<(), $crate::runtime::FormatError> {
-            let binding = $crate::messages!(@bind self, $method, $id, $($arg),*);
+            let binding = $crate::messages!(@bind self, $method, $id, $($arg $(as $key)?),*);
             binding.format_to(&mut self.__formatter, &[$($arg.into()),*], sink, diagnostics)
         }
     };
@@ -133,7 +136,7 @@ mod tests {
     fn typed_stream_preserves_markup_fields_and_recovery() {
         messages! {
             struct Labels {
-                price, price_to(amount: &str) => "main",
+                price, price_to(amount as "unit-price": &str) => "main",
                 missing, missing_to() => "missing",
             }
         }
@@ -157,7 +160,7 @@ mod tests {
             }
         }
 
-        let catalog = Catalog::compile_str("{#b}{$amount :number}{/b}").unwrap();
+        let catalog = Catalog::compile_str("{#b}{$unit-price :number}{/b}").unwrap();
         let mut labels = Labels::new(
             catalog
                 .formatter_for_locale(&"en".parse().unwrap())
@@ -181,6 +184,6 @@ mod tests {
         assert!(labels.missing().is_err());
         labels.set_fuel(Some(0));
         assert!(labels.price_to("42", &mut parts, None).is_err());
-        assert_eq!(Labels::INPUTS[0], ("main", &["amount"][..]));
+        assert_eq!(Labels::INPUTS[0], ("main", &["unit-price"][..]));
     }
 }
