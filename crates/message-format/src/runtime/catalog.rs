@@ -27,38 +27,59 @@ const TAG_FUNC: [u8; 4] = *b"FUNC";
 
 #[derive(Debug, Clone)]
 struct StringPool {
-    entries: Vec<(u32, u32)>,
+    // Each boundary is both the end of one string and the start of the next.
+    // A nonempty pool starts at zero and ends at the length of its text.
+    offsets: Vec<u32>,
     start: usize,
     strictly_sorted: bool,
 }
 
 impl StringPool {
+    fn count(&self) -> usize {
+        self.offsets.len().saturating_sub(1)
+    }
+
+    #[inline]
+    fn get<'a>(&self, bytes: &'a [u8], id: StrId) -> Option<&'a [u8]> {
+        let &[start, end] = self.offsets.get(id as usize..)?.first_chunk()?;
+        bytes.get(self.start + start as usize..self.start + end as usize)
+    }
+
+    #[inline]
     fn find(&self, bytes: &[u8], key: &[u8]) -> Option<usize> {
-        // A short scan keeps small pools and common early names cheap.
-        let (prefix, rest) = self.entries.split_at(self.entries.len().min(16));
-        let matches =
-            |&entry: &(u32, u32)| entry.1 as usize == key.len() && self.slice(bytes, entry) == key;
-        if let Some(index) = prefix.iter().position(matches) {
+        // Scan small pools and common early names. Unordered pools may
+        // contain duplicate strings, in which case the first ID wins.
+        let prefix = if self.strictly_sorted {
+            self.offsets.len().min(16 + 1) // 16 strings and their final boundary
+        } else {
+            self.offsets.len()
+        };
+        let data = &bytes[self.start..];
+        if let Some(index) = self.offsets[..prefix].windows(2).position(|pair| {
+            (pair[1] - pair[0]) as usize == key.len()
+                && &data[pair[0] as usize..pair[1] as usize] == key
+        }) {
             return Some(index);
         }
-        let index = if self.strictly_sorted {
-            rest.binary_search_by(|&entry| self.slice(bytes, entry).cmp(key))
-                .ok()?
-        } else {
-            rest.iter().position(matches)?
-        };
-        Some(prefix.len() + index)
+        if prefix == self.offsets.len() {
+            return None;
+        }
+        let mut lo = prefix - 1;
+        let mut hi = self.count();
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            match self.at(data, mid).cmp(key) {
+                Ordering::Less => lo = mid + 1,
+                Ordering::Greater => hi = mid,
+                Ordering::Equal => return Some(mid),
+            }
+        }
+        None
     }
 
-    fn get<'a>(&self, bytes: &'a [u8], id: StrId) -> Option<&'a [u8]> {
-        let entry = *self.entries.get(id as usize)?;
-        Some(self.slice(bytes, entry))
-    }
-
-    fn slice<'a>(&self, bytes: &'a [u8], (offset, len): (u32, u32)) -> &'a [u8] {
-        // decode_strings checked each span against the string data.
-        let start = self.start + offset as usize;
-        &bytes[start..start + len as usize]
+    // The caller has already checked the ID or is searching a verified table.
+    fn at<'a>(&self, data: &'a [u8], index: usize) -> &'a [u8] {
+        &data[self.offsets[index] as usize..self.offsets[index + 1] as usize]
     }
 }
 
@@ -67,8 +88,8 @@ impl StringPool {
 /// The `STRL` chunk stores a little-endian `u32` count, a sequence of byte
 /// lengths, then the concatenated UTF-8 text. Lengths of 255 bytes or more
 /// use a `0xff` marker followed by the full little-endian `u32` length.
-/// Loading builds the offset table once. [`Self::string`] borrows a string
-/// by its zero-based ID in constant time.
+/// Loading stores one `u32` per boundary, shared by adjacent strings.
+/// [`Self::string`] borrows a string by its zero-based ID in constant time.
 #[derive(Debug, Clone)]
 pub struct Catalog {
     bytes: Cow<'static, [u8]>,
@@ -243,7 +264,7 @@ impl CatalogTables {
             (code_range.start + code_body_rel.start)..(code_range.start + code_body_rel.end);
 
         validate_message_table(bytes, &strings, &messages)?;
-        validate_func_table(&strings.entries, &funcs)?;
+        validate_func_table(strings.count(), &funcs)?;
 
         let literals = lits_range
             .as_ref()
@@ -253,7 +274,7 @@ impl CatalogTables {
         verify_code(
             &bytes[code_bytes.clone()],
             &messages,
-            strings.entries.len(),
+            strings.count(),
             literals,
             funcs.len(),
         )?;
@@ -273,9 +294,15 @@ impl Catalog {
     /// Multiple message IDs can share the same program counter.
     #[must_use]
     pub fn message_pc(&self, message_id: &str) -> Option<u32> {
+        let strings = &self.tables.strings;
+        let data = &self.bytes[strings.start..];
         self.tables
             .messages
-            .binary_search_by(|entry| self.string(entry.name_str_id).unwrap_or("").cmp(message_id))
+            .binary_search_by(|entry| {
+                strings
+                    .at(data, entry.name_str_id as usize)
+                    .cmp(message_id.as_bytes())
+            })
             .ok()
             .map(|idx| self.tables.messages[idx].entry_pc)
     }
@@ -290,6 +317,7 @@ impl Catalog {
     /// across repeated formatting calls. If a string occurs more than once,
     /// this returns its lowest ID.
     #[must_use]
+    #[inline]
     pub fn string_id(&self, value: &str) -> Option<StrId> {
         let index = self.tables.strings.find(&self.bytes, value.as_bytes())?;
         StrId::try_from(index).ok()
@@ -304,7 +332,7 @@ impl Catalog {
     /// Number of entries in the string pool.
     #[must_use]
     pub fn string_count(&self) -> usize {
-        self.tables.strings.entries.len()
+        self.tables.strings.count()
     }
 
     /// Number of entries in the function table.
@@ -320,6 +348,7 @@ impl Catalog {
     }
 
     /// Get a string pool entry by id.
+    #[inline]
     pub fn string(&self, id: u32) -> Result<&str, CatalogError> {
         let slice = self
             .tables
@@ -343,14 +372,6 @@ impl Catalog {
 
     pub(crate) fn pool_string_opt(&self, id: u32) -> Option<&str> {
         self.string(id).ok()
-    }
-
-    pub(crate) fn pool_string_len_opt(&self, id: u32) -> Option<usize> {
-        self.tables
-            .strings
-            .entries
-            .get(id as usize)
-            .map(|(_, len)| *len as usize)
     }
 
     pub(crate) fn literal_opt(&self, off: u32, len: u32) -> Option<&str> {
@@ -398,12 +419,15 @@ fn decode_strings(bytes: &[u8], range: &Range<usize>) -> Result<StringPool, Cata
     if count > remaining.len() {
         return Err(CatalogError::ChunkOutOfBounds);
     }
-    let mut entries = Vec::new();
-    entries
-        .try_reserve_exact(count)
-        .map_err(|_| CatalogError::ChunkOutOfBounds)?;
+    let mut offsets = Vec::new();
+    if count != 0 {
+        offsets
+            .try_reserve_exact(count + 1)
+            .map_err(|_| CatalogError::ChunkOutOfBounds)?;
+        offsets.resize(count + 1, 0);
+    }
     let mut offset = 0_u32;
-    for _ in 0..count {
+    for end in offsets.iter_mut().skip(1) {
         let &short = remaining
             .split_off_first()
             .ok_or(CatalogError::ChunkOutOfBounds)?;
@@ -414,35 +438,34 @@ fn decode_strings(bytes: &[u8], range: &Range<usize>) -> Result<StringPool, Cata
         } else {
             u32::from(short)
         };
-        entries.push((offset, len));
         offset = offset
             .checked_add(len)
             .ok_or(CatalogError::ChunkOutOfBounds)?;
+        *end = offset;
     }
     if remaining.len() != offset as usize {
         return Err(CatalogError::ChunkOutOfBounds);
     }
-    // Every byte is a boundary for ASCII. Otherwise check all starts, even
-    // for unordered pools. The lengths above cover the text exactly, so
-    // each end is the next start or the end of the validated string.
+    let start = range.end - remaining.len();
+    // ASCII can be split anywhere. For other pools check every boundary,
+    // even when the ordering check below stops at the first inversion.
     if !remaining.is_ascii() {
         let data = str::from_utf8(remaining).map_err(|_| CatalogError::InvalidUtf8)?;
-        if entries
+        if offsets
             .iter()
-            .any(|&(off, _)| !data.is_char_boundary(off as usize))
+            .any(|&off| !data.is_char_boundary(off as usize))
         {
             return Err(CatalogError::InvalidUtf8);
         }
     }
-
-    // Other producers may assign arbitrary IDs or repeat a string.
-    let strictly_sorted = entries
-        .iter()
-        .map(|&entry| string_order_key(remaining, entry))
+    let strictly_sorted = offsets
+        .windows(2)
+        .map(|pair| string_order_key(remaining, pair[0], pair[1]))
         .is_sorted_by(|a, b| a < b);
+
     Ok(StringPool {
-        entries,
-        start: range.end - remaining.len(),
+        offsets,
+        start,
         strictly_sorted,
     })
 }
@@ -450,8 +473,9 @@ fn decode_strings(bytes: &[u8], range: &Range<usize>) -> Result<StringPool, Cata
 // Compare the first eight bytes as one big-endian integer to avoid a
 // memcmp per pair of short names. Break ties with the original string,
 // including longer names and keys that differ only by trailing NULs.
-fn string_order_key(pool: &[u8], (offset, len): (u32, u32)) -> (u64, &[u8]) {
-    let tail = &pool[offset as usize..];
+fn string_order_key(pool: &[u8], start: u32, end: u32) -> (u64, &[u8]) {
+    let tail = &pool[start as usize..];
+    let len = end - start;
     let key = &tail[..len as usize];
     let prefix = match (len, tail.first_chunk::<8>()) {
         (0, _) => 0,
@@ -563,7 +587,7 @@ fn validate_message_table(
     let mut previous = None;
     for (index, message) in messages.iter().enumerate() {
         let id = message.name_str_id;
-        if id as usize >= strings.entries.len() {
+        if id as usize >= strings.count() {
             return Err(CatalogError::InvalidMessageNameRef { index, id });
         }
         // For a strictly ordered pool the IDs already give the byte order.
@@ -581,19 +605,19 @@ fn validate_message_table(
     Ok(())
 }
 
-fn validate_func_table(strings: &[(u32, u32)], funcs: &[FuncEntry]) -> Result<(), CatalogError> {
+fn validate_func_table(string_count: usize, funcs: &[FuncEntry]) -> Result<(), CatalogError> {
     for (index, func) in funcs.iter().enumerate() {
-        if func.name_str_id as usize >= strings.len() {
+        if func.name_str_id as usize >= string_count {
             return Err(CatalogError::InvalidFunctionNameRef {
                 index,
                 id: func.name_str_id,
             });
         }
         for &(key_id, value_id) in &func.static_options {
-            if key_id as usize >= strings.len() {
+            if key_id as usize >= string_count {
                 return Err(CatalogError::InvalidFunctionOptionKeyRef { index, id: key_id });
             }
-            if value_id as usize >= strings.len() {
+            if value_id as usize >= string_count {
                 return Err(CatalogError::InvalidFunctionOptionValueRef {
                     index,
                     id: value_id,
@@ -1314,16 +1338,31 @@ mod tests {
             for right in keys {
                 for tail in ["", "zzzzzzzz"] {
                     let bytes = [left, right, tail].concat();
-                    let key = |start, text: &str| {
-                        string_order_key(
-                            bytes.as_bytes(),
-                            (start, u32::try_from(text.len()).unwrap()),
-                        )
-                    };
-                    let first = key(0, left);
-                    let second = key(u32::try_from(left.len()).unwrap(), right);
+                    let mid = u32::try_from(left.len()).unwrap();
+                    let end = mid + u32::try_from(right.len()).unwrap();
+                    let first = string_order_key(bytes.as_bytes(), 0, mid);
+                    let second = string_order_key(bytes.as_bytes(), mid, end);
                     assert_eq!(first.cmp(&second), left.cmp(right), "{left:?} {right:?}");
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn empty_strings_share_boundaries_without_creating_extra_ids() {
+        for pool in [&[][..], &[""], &["", "é", "", "", "b", ""]] {
+            let bytes = build_catalog(pool, "", &[], &[Opcode::Halt as u8]);
+            let catalog = Catalog::from_vec(bytes).unwrap();
+            assert_eq!(catalog.string_count(), pool.len());
+            assert_eq!(catalog.string_id(""), (!pool.is_empty()).then_some(0));
+            for (id, &text) in pool.iter().enumerate() {
+                assert_eq!(catalog.string(StrId::try_from(id).unwrap()).unwrap(), text);
+            }
+            for id in [StrId::try_from(pool.len()).unwrap(), StrId::MAX] {
+                assert!(matches!(
+                    catalog.string(id),
+                    Err(CatalogError::ChunkOutOfBounds)
+                ));
             }
         }
     }

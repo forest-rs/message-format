@@ -1414,7 +1414,7 @@ fn run_bytecode<H: Host, S: FormatSink + ?Sized>(
             }
             Opcode::PushConst => {
                 let id = read_u32(code, base + 1)?;
-                if catalog.pool_string_len_opt(id).is_none() {
+                if id as usize >= catalog.string_count() {
                     return Err(FormatError::Trap(Trap::InvalidConstStringId));
                 }
                 stack.push(store_value(values, Value::StrRef(id)));
