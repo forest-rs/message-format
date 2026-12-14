@@ -8,6 +8,9 @@ use icu_normalizer::ComposingNormalizer;
 
 use super::{CatalogBuilder, Message, SourceInfo, SourceSpan, analysis::collect_arguments};
 
+mod inputs;
+pub use inputs::InputMismatch;
+
 /// A caller argument read by a translation but absent from the reference message.
 ///
 /// Locations identify the whole message in its container. Each source ID
@@ -122,6 +125,13 @@ fn reconcile_spellings(actual: &mut Vec<&str>, allowed: &mut Vec<&str>) {
     retain_unexpected(actual, allowed, compare_names);
 }
 
+fn collect_inputs<'a>(message: &'a Message, names: &mut Vec<&'a str>) {
+    collect_arguments(&message.parts, names);
+    if names.len() > 1 && !names_are_nfc(names) {
+        dedup_spellings(names);
+    }
+}
+
 impl CatalogBuilder {
     /// Inspect each message ID and the caller argument names it reads.
     ///
@@ -154,10 +164,7 @@ impl CatalogBuilder {
     pub fn message_arguments(&self) -> impl ExactSizeIterator<Item = (&str, Vec<&str>)> {
         self.messages.iter().map(|message| {
             let mut names = Vec::new();
-            collect_arguments(&message.parts, &mut names);
-            if names.len() > 1 && !names_are_nfc(&names) {
-                dedup_spellings(&mut names);
-            }
+            collect_inputs(message, &mut names);
             (message.id.as_str(), names)
         })
     }
