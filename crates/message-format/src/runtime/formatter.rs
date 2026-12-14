@@ -13,29 +13,22 @@ use crate::runtime::{
     vm::{DiagnosticsSink, FormatSink, Host, MessageHandle, VmState},
 };
 
-/// Formatter executes catalog messages with caller-provided arguments and host functions.
+/// Execute catalog messages with caller-provided arguments and host functions.
 ///
 /// Catalogs are expected to come from the compiler or prebuilt assets. This
 /// example assumes a loaded catalog whose `"main"` message invokes a host
-/// function and formats its result.
+/// function and formats its result. A [`String`](alloc::string::String) collects
+/// plain text. Implement [`FormatSink`] to receive markup or structured values.
 ///
 /// ```rust,no_run
-/// use message_format::runtime::{Catalog, FormatError, Formatter, HostFn, HostCallError, Value};
+/// use message_format::runtime::{Catalog, FormatError, Formatter, HostFn, Value};
 ///
 /// # fn render(catalog: &Catalog) -> Result<String, FormatError> {
 /// let host = HostFn(|_fn_id, _args, _opts| Ok(Value::from("called")));
-/// let mut formatter = Formatter::new(&catalog, host)?;
+/// let mut formatter = Formatter::new(catalog, host)?;
 /// let message = formatter.resolve("main")?;
-/// struct StringSink<'a>(&'a mut String);
-/// impl message_format::runtime::FormatSink for StringSink<'_> {
-///     fn literal(&mut self, s: &str) { self.0.push_str(s); }
-///     fn expression(&mut self, s: &str) { self.0.push_str(s); }
-///     fn markup_open(&mut self, _name: &str, _options: &[message_format::runtime::FormatOption<'_>]) {}
-///     fn markup_close(&mut self, _name: &str, _options: &[message_format::runtime::FormatOption<'_>]) {}
-/// }
 /// let mut out = String::new();
-/// let mut sink = StringSink(&mut out);
-/// formatter.format_to(message, &[], &mut sink, None)?;
+/// formatter.format_to(message, &[], &mut out, None)?;
 /// # Ok(out)
 /// # }
 /// ```

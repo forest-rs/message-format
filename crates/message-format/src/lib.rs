@@ -35,18 +35,19 @@
 //! ```rust
 //! # #[cfg(feature = "compile")]
 //! # {
-//! use message_format::{Catalog, Locale, MessageArgs, compiler::CompileOptions};
+//! use message_format::Catalog;
 //!
-//! let source = "Hello { $name }!";
-//! let catalog = Catalog::compile(source, CompileOptions::default()).unwrap();
-//! let locale: Locale = "en-US".parse().unwrap();
-//! let mut formatter = catalog.formatter_for_locale(&locale).unwrap();
-//!
-//! let mut args = MessageArgs::new();
-//! args.insert("name", "World");
-//! assert_eq!(formatter.format_by_id("main", &args).unwrap(), "Hello \u{2068}World\u{2069}!");
+//! let catalog = Catalog::compile_str("Hello, {$name}!").unwrap();
+//! let mut formatter = catalog.formatter_for_locale(&"en".parse().unwrap()).unwrap();
+//! let greeting = formatter.format_named_strict("main", [("name", "Ada")]).unwrap();
+//! assert_eq!(greeting, "Hello, \u{2068}Ada\u{2069}!");
 //! # }
 //! ```
+//!
+//! `Catalog::compile_str` assigns the ID `main` to the single message.
+//! [`MessageFormatter::format_named_strict`]
+//! borrows the input and returns an error if the message needs a missing argument.
+//! Use [`MessageFormatter::format_named`] for best-effort output instead.
 //!
 //! By default the compiler isolates placeholders for bidirectional display.
 //! The two controls in the greeting are invisible. If your rendering system
@@ -91,7 +92,7 @@
 //! on targets with pointer-sized atomics. Formatting requires mutable access,
 //! so use one formatter per worker for concurrent requests.
 //!
-//! # Rich Output
+//! # Choosing a formatting method
 //!
 //! Pass an array or iterator of pairs to [`MessageFormatter::format_named`]
 //! or [`MessageFormatter::format_named_strict`] for one-off calls. With a
