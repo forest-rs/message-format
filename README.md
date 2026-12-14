@@ -81,6 +81,17 @@ message IDs present in both catalogs.
 To check what the application depends on, run
 `cargo tree -p embedded-catalog -e normal,features`.
 
+## Minimum supported Rust version
+
+The four published crates require Rust 1.88 or later.
+
+## Changelogs
+
+- [`message-format`](https://github.com/forest-rs/message-format/blob/main/crates/message-format/CHANGELOG.md)
+- [`message-format-resource-json`](https://github.com/forest-rs/message-format/blob/main/crates/message-format-resource-json/CHANGELOG.md)
+- [`message-format-resource-toml`](https://github.com/forest-rs/message-format/blob/main/crates/message-format-resource-toml/CHANGELOG.md)
+- [`message-format-cli`](https://github.com/forest-rs/message-format/blob/main/apps/message-format-cli/CHANGELOG.md)
+
 ## Workspace
 
 - `message-format`: `no_std` core crate containing a runtime (`message_format::runtime`) for loading verified catalogs and formatting messages, plus an optional compiler (`message_format::compiler`, behind the `compile` feature) for compiling source text to binary catalog bytes.
