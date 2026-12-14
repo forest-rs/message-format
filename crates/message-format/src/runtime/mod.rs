@@ -5,45 +5,12 @@
 //!
 //! # Quick Start
 //!
-//! Binary wire layout for catalogs is documented in `spec/catalog-binary-format.md`
-//! at the workspace root.
-//!
-//! Runtime/compiler error contracts are summarized in `docs/error-model.md`
-//! at the workspace root.
-//! VM execution invariants are documented in `docs/runtime-vm-semantics.md`
-//! at the workspace root.
-//!
-//! Catalogs are expected to come from the compiler or prebuilt assets. The
-//! examples below assume you already loaded a compiled catalog.
+//! Use a `String` sink for plain text. A formatter binds its host and
+//! argument IDs to one verified catalog. Reuse them across calls.
+//! This example expects a message called `main` with a `name` argument.
 //!
 //! ```rust,no_run
-//! use message_format::runtime::{
-//!     Catalog, FormatError, FormatOption, FormatSink, Formatter, MessageArgs, NoopHost,
-//! };
-//!
-//! struct StringSink<'a>(&'a mut String);
-//!
-//! impl message_format::runtime::FormatSink for StringSink<'_> {
-//!     fn literal(&mut self, s: &str) {
-//!         self.0.push_str(s);
-//!     }
-//!
-//!     fn expression(&mut self, s: &str) {
-//!         self.0.push_str(s);
-//!     }
-//!
-//!     fn markup_open(
-//!         &mut self,
-//!         _name: &str,
-//!         _options: &[FormatOption<'_>],
-//!     ) {}
-//!
-//!     fn markup_close(
-//!         &mut self,
-//!         _name: &str,
-//!         _options: &[FormatOption<'_>],
-//!     ) {}
-//! }
+//! use message_format::runtime::{Catalog, FormatError, Formatter, MessageArgs, NoopHost};
 //!
 //! # fn render(catalog: &Catalog) -> Result<String, FormatError> {
 //! let mut formatter = Formatter::new(catalog, NoopHost)?;
@@ -52,11 +19,15 @@
 //! args.insert("name", "Ada")
 //!     .expect("catalog defines `name`");
 //! let mut out = String::new();
-//! let mut sink = StringSink(&mut out);
-//! formatter.format_to(message, &args, &mut sink, None)?;
+//! formatter.format_to(message, &args, &mut out, None)?;
 //! # Ok(out)
 //! # }
 //! ```
+//!
+//! See the [catalog format](https://github.com/forest-rs/message-format/blob/main/spec/catalog-binary-format.md),
+//! [error model](https://github.com/forest-rs/message-format/blob/main/docs/error-model.md)
+//! and [VM semantics](https://github.com/forest-rs/message-format/blob/main/docs/runtime-vm-semantics.md)
+//! for details of loading, validation and execution.
 //!
 //! # Structured Output and Markup
 //!
@@ -80,15 +51,10 @@
 //! Self-closing markup is represented as an immediate open event followed by a
 //! close event with the same name and options.
 //!
-//! Markup option values arrive as already-resolved display text via
-//! [`FormatOption`]. Option keys are interned catalog strings and option values
-//! are resolved from literals or variables before delivery to the sink.
-//!
-//! Glossary:
-//!
-//! - sink: a caller-provided receiver for literal text, expression text, and markup events
-//! - markup event: one `markup_open` or `markup_close` callback with resolved options
-//! - resolved option: a key/value pair where the value is already formatted for display
+//! [`FormatOption`] values are display text and may borrow from the caller.
+//! Read them during the callback and copy only what you need to keep.
+//! Override [`FormatSink::markup`] to distinguish standalone tags and
+//! receive the resolved `u:id` directly.
 //!
 //! ```rust,no_run
 //! use message_format::runtime::{

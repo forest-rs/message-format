@@ -1134,8 +1134,8 @@ pub struct FormatOption<'a> {
     pub key: &'a str,
     /// Option value rendered for sink consumption.
     ///
-    /// Literal option values are borrowed from the catalog when possible.
-    /// Variable-derived option values may be owned.
+    /// Text can borrow from the catalog or caller for this callback.
+    /// Copy only the values the sink needs to retain.
     pub value: Cow<'a, str>,
 }
 
@@ -1334,7 +1334,6 @@ pub(super) struct VmState {
     pub(super) locals: Vec<usize>,
     call_args: Vec<OwnedValue>,
     call_options: Vec<(u32, usize)>,
-    markup_options: Vec<(u32, OwnedValue)>,
 }
 
 impl VmState {
@@ -1364,7 +1363,6 @@ impl VmState {
         self.locals.clear();
         self.call_args.clear();
         self.call_options.clear();
-        self.markup_options.clear();
         result
     }
 }
@@ -1386,7 +1384,6 @@ fn run_bytecode<H: Host, S: FormatSink + ?Sized>(
         locals,
         call_args,
         call_options,
-        markup_options,
     } = state;
     let code = catalog.code();
     let mut pc = entry_pc;
@@ -1641,8 +1638,6 @@ fn run_bytecode<H: Host, S: FormatSink + ?Sized>(
                     catalog,
                     opcode,
                     base,
-                    code,
-                    markup_options,
                     args,
                     &mut diagnostics,
                 )?;
@@ -1914,38 +1909,6 @@ fn decode_call_option_pairs(
     Ok(())
 }
 
-fn decode_option_pairs(
-    values: &[StoredValue],
-    args: &dyn Args,
-    stack: &mut Vec<usize>,
-    catalog: &Catalog,
-    optc: usize,
-    options: &mut Vec<(u32, OwnedValue)>,
-    resolve_key: fn(OwnedValue, &Catalog) -> Result<u32, FormatError>,
-) -> Result<(), FormatError> {
-    options.clear();
-    for _ in 0..optc {
-        let value = stored_value(
-            values,
-            args,
-            stack.pop().ok_or(FormatError::StackUnderflow)?,
-        )?
-        .clone()
-        .into_owned();
-        let key = stored_value(
-            values,
-            args,
-            stack.pop().ok_or(FormatError::StackUnderflow)?,
-        )?
-        .clone()
-        .into_owned();
-        let key_id = resolve_key(key, catalog)?;
-        options.push((key_id, value));
-    }
-    options.reverse();
-    Ok(())
-}
-
 fn resolve_call_option_key(key: &Value<'_>, catalog: &Catalog) -> Result<u32, FormatError> {
     match key {
         Value::Int(id) if *id >= 0 => {
@@ -1956,16 +1919,6 @@ fn resolve_call_option_key(key: &Value<'_>, catalog: &Catalog) -> Result<u32, Fo
             .string_id(name)
             .ok_or(FormatError::Trap(Trap::CallOptionKeyUnknown)),
         _ => Err(FormatError::Trap(Trap::CallOptionKeyWrongType)),
-    }
-}
-
-fn resolve_markup_option_key(key: OwnedValue, _catalog: &Catalog) -> Result<u32, FormatError> {
-    match key {
-        Value::Int(id) if id >= 0 => {
-            u32::try_from(id).map_err(|_| FormatError::Trap(Trap::MarkupOptionKeyOutOfRange))
-        }
-        Value::StrRef(id) => Ok(id),
-        _ => Err(FormatError::Trap(Trap::MarkupOptionKeyWrongType)),
     }
 }
 
@@ -2084,35 +2037,76 @@ fn handle_markup_instruction<S>(
     catalog: &Catalog,
     opcode: Opcode,
     base: usize,
-    code: &[u8],
-    call_options: &mut Vec<(u32, OwnedValue)>,
     args: &dyn Args,
     diagnostics: &mut Option<&mut dyn DiagnosticsSink>,
 ) -> Result<(), FormatError>
 where
     S: FormatSink + ?Sized,
 {
-    let name_str_id = read_u32(code, base + 1)?;
+    let code = catalog.code();
+    let name_id = read_u32(code, base + 1)?;
     let optc = code[base + 5] as usize;
-    decode_option_pairs(
-        values,
-        args,
-        stack,
-        catalog,
-        optc,
-        call_options,
-        resolve_markup_option_key,
-    )?;
-
-    emit_markup(
-        sink,
-        catalog,
-        name_str_id,
-        call_options,
-        opcode,
-        diagnostics,
-    );
-
+    let mut pop = || {
+        let slot = stack.pop().ok_or(FormatError::StackUnderflow)?;
+        stored_value(values, args, slot)
+    };
+    // Keep an ID and one attribute inline. Fill from the end
+    // as options come off the stack, preserving source order without a copy.
+    const EMPTY: FormatOption<'static> = FormatOption {
+        key: "",
+        value: Cow::Borrowed(""),
+    };
+    let mut inline = [EMPTY; 2];
+    let mut heap;
+    let options = if optc <= inline.len() {
+        &mut inline[..optc]
+    } else {
+        heap = alloc::vec![EMPTY; optc];
+        &mut heap[..]
+    };
+    let mut start = optc;
+    let mut invalid_direction = false;
+    for _ in 0..optc {
+        let value = pop()?;
+        let id = match pop()? {
+            Value::Int(id) if *id >= 0 => u32::try_from(*id)
+                .map_err(|_| FormatError::Trap(Trap::MarkupOptionKeyOutOfRange))?,
+            Value::StrRef(id) => *id,
+            _ => return Err(FormatError::Trap(Trap::MarkupOptionKeyWrongType)),
+        };
+        let Some(key) = catalog.pool_string_opt(id) else {
+            continue;
+        };
+        if key == "u:dir" {
+            invalid_direction = true;
+            continue;
+        }
+        start -= 1;
+        options[start] = FormatOption {
+            key,
+            value: format_value_display(value, catalog),
+        };
+    }
+    if let Some(name) = catalog.pool_string_opt(name_id) {
+        if invalid_direction {
+            record_diagnostic(
+                diagnostics,
+                FormatError::Function(MessageFunctionError::BadOption),
+            );
+        }
+        let options = &options[start..];
+        let id = options
+            .iter()
+            .find(|o| o.key == "u:id")
+            .map(|o| o.value.as_ref());
+        let kind = match opcode {
+            Opcode::MarkupOpen => MarkupKind::Open,
+            Opcode::MarkupClose => MarkupKind::Close,
+            Opcode::MarkupStandalone => MarkupKind::Standalone,
+            _ => unreachable!("only markup instructions reach this handler"),
+        };
+        sink.markup(kind, name, id, options);
+    }
     Ok(())
 }
 
@@ -2319,37 +2313,6 @@ fn emit_pool_literal<S: FormatSink + ?Sized>(sink: &mut S, catalog: &Catalog, id
 fn emit_literal_slice<S: FormatSink + ?Sized>(sink: &mut S, catalog: &Catalog, off: u32, len: u32) {
     if let Some(text) = catalog.literal_opt(off, len) {
         sink.literal(text);
-    }
-}
-
-fn emit_markup<S: FormatSink + ?Sized>(
-    sink: &mut S,
-    catalog: &Catalog,
-    name_id: u32,
-    options: &[(u32, Value<'_>)],
-    opcode: Opcode,
-    diagnostics: &mut Option<&mut dyn DiagnosticsSink>,
-) {
-    if let Some(name) = catalog.pool_string_opt(name_id) {
-        let mut resolved = resolve_markup_options(options, catalog);
-        let id = resolved
-            .iter()
-            .find(|option| option.key == "u:id")
-            .map(|option| option.value.clone());
-        if resolved.iter().any(|option| option.key == "u:dir") {
-            record_diagnostic(
-                diagnostics,
-                FormatError::Function(MessageFunctionError::BadOption),
-            );
-        }
-        resolved.retain(|option| option.key != "u:dir");
-        let kind = match opcode {
-            Opcode::MarkupOpen => MarkupKind::Open,
-            Opcode::MarkupClose => MarkupKind::Close,
-            Opcode::MarkupStandalone => MarkupKind::Standalone,
-            _ => return,
-        };
-        sink.markup(kind, name, id.as_deref(), &resolved);
     }
 }
 
@@ -2789,22 +2752,6 @@ fn emit_missing_arg<S: FormatSink + ?Sized>(sink: &mut S, catalog: &Catalog, key
     fallback.push_str(key);
     fallback.push('}');
     sink.fallback(&fallback[1..fallback.len() - 1], &fallback);
-}
-
-fn resolve_markup_options<'a>(
-    options: &'a [(u32, Value<'a>)],
-    catalog: &'a Catalog,
-) -> Vec<FormatOption<'a>> {
-    options
-        .iter()
-        .filter_map(|(key_id, value)| {
-            let key = catalog.pool_string_opt(*key_id)?;
-            Some(FormatOption {
-                key,
-                value: format_value_display(value, catalog),
-            })
-        })
-        .collect()
 }
 
 fn format_value_display<'a>(value: &'a Value<'a>, catalog: &'a Catalog) -> Cow<'a, str> {
@@ -4662,32 +4609,63 @@ mod tests {
     }
 
     #[test]
-    fn markup_options_with_variable_values_resolve_in_sink() {
+    fn markup_borrows_input_and_preserves_option_order_around_invalid_direction() {
+        struct Link<'a> {
+            url: &'a str,
+            seen: bool,
+        }
+
+        impl FormatSink for Link<'_> {
+            fn literal(&mut self, _: &str) {}
+            fn expression(&mut self, _: &str) {}
+            fn markup_open(&mut self, _: &str, _: &[FormatOption<'_>]) {}
+            fn markup_close(&mut self, _: &str, _: &[FormatOption<'_>]) {}
+
+            fn markup(
+                &mut self,
+                _: MarkupKind,
+                _: &str,
+                id: Option<&str>,
+                options: &[FormatOption<'_>],
+            ) {
+                let [href, identifier] = options else {
+                    panic!("{options:?}")
+                };
+                assert_eq!(href.key, "href");
+                assert!(core::ptr::eq(href.value.as_ref(), self.url));
+                assert_eq!(identifier.key, "u:id");
+                assert_eq!(id, Some("42"));
+                self.seen = true;
+            }
+        }
         let code = TestOps::new()
             .push_const(2)
             .load_arg(3)
-            .markup_open(1, 1)
-            .out_slice(0, 5)
-            .markup_close(1, 0)
+            .push_const(4)
+            .push_const(5)
+            .push_const(6)
+            .load_arg(7)
+            .markup_open(1, 3)
             .halt()
             .build();
-        let catalog = catalog_for_test(&["main", "a", "href", "url"], "click", &code);
-        let mut formatter = formatter_noop(&catalog);
-        let args = vec![(arg_id(&catalog, "url"), Value::from("https://test.com"))];
-        let mut sink = CollectingSink::default();
-        formatter
+        let catalog = catalog_for_test(
+            &["main", "a", "href", "url", "u:dir", "rtl", "u:id", "id"],
+            "",
+            &code,
+        );
+        let url = String::from("https://example.com/");
+        let args = [(3, Value::from(url.as_str())), (7, Value::Int(42))];
+        let mut sink = Link {
+            url: &url,
+            seen: false,
+        };
+        let errors = formatter_noop(&catalog)
             .format_to_for_test_by_id("main", &args, &mut sink)
             .unwrap();
+        assert!(sink.seen);
         assert_eq!(
-            sink.events,
-            vec![
-                SinkEvent::MarkupOpen(
-                    "a".to_string(),
-                    vec![("href".to_string(), "https://test.com".to_string()),]
-                ),
-                SinkEvent::Literal("click".to_string()),
-                SinkEvent::MarkupClose("a".to_string(), vec![]),
-            ]
+            errors,
+            [FormatError::Function(MessageFunctionError::BadOption)]
         );
     }
 
