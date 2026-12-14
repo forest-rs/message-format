@@ -143,20 +143,20 @@ fn collect_icu_parts(
 
 // Scratch text borrowed only for the duration of a structured sink callback.
 // Callers can retry with owned storage before emitting any part.
-struct InlineText {
+pub(super) struct InlineText {
     bytes: [u8; 128],
     len: usize,
 }
 
 impl InlineText {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self {
             bytes: [0; 128],
             len: 0,
         }
     }
 
-    fn locale<'a>(&'a mut self, locale: &'a Locale) -> Cow<'a, str> {
+    pub(super) fn locale<'a>(&'a mut self, locale: &'a Locale) -> Cow<'a, str> {
         if let Some(tag) = locale.writeable_borrow() {
             return Cow::Borrowed(tag);
         }
@@ -479,7 +479,12 @@ impl BuiltinHostCatalogIndex {
 /// Structured sinks receive them through [`FormatSink::bidi_isolation`],
 /// separately from the value and its fields. Selection uses the original data.
 ///
-/// # Structured numbers
+/// # Structured output
+///
+/// Bare strings, literal expressions and `:string` annotations report
+/// the formatting locale to structured sinks. The locale describes the
+/// formatting context. The direction of the text remains unknown unless
+/// supplied explicitly.
 ///
 /// For integer and floating-point arguments, `{$n}` and `{$n :number}`
 /// both deliver a [number](FormattedValueKind::Number) to structured
@@ -761,6 +766,10 @@ pub(crate) fn fallback_locales(locale: &Locale) -> impl Iterator<Item = Locale> 
 
 impl Host for BuiltinHost {
     type CatalogIndex = BuiltinHostCatalogIndex;
+
+    fn locale(&self) -> Option<&Locale> {
+        Some(&self.locale)
+    }
 
     fn locale_direction(&self) -> Option<FormatDirection> {
         self.direction
