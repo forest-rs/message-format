@@ -422,24 +422,48 @@ fn decode_strings(bytes: &[u8], range: &Range<usize>) -> Result<StringPool, Cata
     if remaining.len() != offset as usize {
         return Err(CatalogError::ChunkOutOfBounds);
     }
-    // One UTF-8 check covers the pool. Every boundary still needs to fall
-    // between code points before a string can be borrowed by ID.
-    let data = str::from_utf8(remaining).map_err(|_| CatalogError::InvalidUtf8)?;
-    let mut previous = None;
-    let mut strictly_sorted = true;
-    for &(off, len) in &entries {
-        let value = data
-            .get(off as usize..(off + len) as usize)
-            .ok_or(CatalogError::InvalidUtf8)?;
-        // Other producers may assign arbitrary IDs or repeat a string.
-        strictly_sorted = strictly_sorted && previous.is_none_or(|prev| prev < value);
-        previous = Some(value);
+    // Every byte is a boundary for ASCII. Otherwise check all starts, even
+    // for unordered pools. The lengths above cover the text exactly, so
+    // each end is the next start or the end of the validated string.
+    if !remaining.is_ascii() {
+        let data = str::from_utf8(remaining).map_err(|_| CatalogError::InvalidUtf8)?;
+        if entries
+            .iter()
+            .any(|&(off, _)| !data.is_char_boundary(off as usize))
+        {
+            return Err(CatalogError::InvalidUtf8);
+        }
     }
+
+    // Other producers may assign arbitrary IDs or repeat a string.
+    let strictly_sorted = entries
+        .iter()
+        .map(|&entry| string_order_key(remaining, entry))
+        .is_sorted_by(|a, b| a < b);
     Ok(StringPool {
         entries,
-        start: range.end - data.len(),
+        start: range.end - remaining.len(),
         strictly_sorted,
     })
+}
+
+// Compare the first eight bytes as one big-endian integer to avoid a
+// memcmp per pair of short names. Break ties with the original string,
+// including longer names and keys that differ only by trailing NULs.
+fn string_order_key(pool: &[u8], (offset, len): (u32, u32)) -> (u64, &[u8]) {
+    let tail = &pool[offset as usize..];
+    let key = &tail[..len as usize];
+    let prefix = match (len, tail.first_chunk::<8>()) {
+        (0, _) => 0,
+        // Mask out bytes belonging to the next string.
+        (_, Some(word)) => u64::from_be_bytes(*word) & (u64::MAX << ((8 - len.min(8)) * 8)),
+        _ => {
+            let mut word = [0; 8];
+            word[..key.len()].copy_from_slice(key);
+            u64::from_be_bytes(word)
+        }
+    };
+    (prefix, key)
 }
 
 fn decode_messages(bytes: &[u8], range: &Range<usize>) -> Result<Vec<MessageEntry>, CatalogError> {
@@ -1271,6 +1295,40 @@ mod tests {
     }
 
     #[test]
+    fn pool_order_matches_string_order_even_when_prefixes_tie() {
+        let keys = [
+            "",
+            "\0",
+            "a",
+            "a\0",
+            "a\0\0",
+            "ab",
+            "abcdefg",
+            "abcdefgh",
+            "abcdefghx",
+            "abcdefghy",
+            "é",
+            "🍋",
+        ];
+        for left in keys {
+            for right in keys {
+                for tail in ["", "zzzzzzzz"] {
+                    let bytes = [left, right, tail].concat();
+                    let key = |start, text: &str| {
+                        string_order_key(
+                            bytes.as_bytes(),
+                            (start, u32::try_from(text.len()).unwrap()),
+                        )
+                    };
+                    let first = key(0, left);
+                    let second = key(u32::try_from(left.len()).unwrap(), right);
+                    assert_eq!(first.cmp(&second), left.cmp(right), "{left:?} {right:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn lookup_preserves_the_first_id_in_any_pool_order() {
         let names: Vec<_> = (0..64).map(|n| format!("clé_{n:02}")).collect();
         let mut strings: Vec<_> = names.iter().map(|name| name.as_str()).collect();
@@ -1980,6 +2038,11 @@ mod tests {
         ] {
             assert_eq!(check(malformed), CatalogError::ChunkOutOfBounds);
         }
+        // An inversion must not short-circuit boundary checks later in the pool.
+        assert_eq!(
+            check(&[4, 0, 0, 0, 1, 1, 1, 1, b'z', b'a', 0xc3, 0xa9]),
+            CatalogError::InvalidUtf8
+        );
         // The complete text is valid but neither half of é is a string.
         assert_eq!(
             check(&[2, 0, 0, 0, 1, 1, 0xc3, 0xa9]),
