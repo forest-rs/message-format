@@ -21,7 +21,7 @@ use crate::runtime::value::{NumberSelection, NumberValue, ResolvedNumber};
 use crate::runtime::{
     catalog::{Catalog, read_i32},
     error::{FormatError, HostCallError, MessageFunctionError, Trap},
-    schema::decode_opcode_and_next_pc,
+    schema::{CaseTable, decode_opcode_and_next_pc},
     value::{Args, OwnedValue, ResolvedString, StrId, Value, ValueDirection},
 };
 
@@ -1197,6 +1197,39 @@ impl CaseSelector<'_> {
             None => false,
         })
     }
+
+    fn match_table(
+        &self,
+        table: CaseTable<'_>,
+        catalog: &Catalog,
+        values: &[StoredValue],
+        args: &dyn Args,
+        locals: &[usize],
+        fuel: &mut Option<u64>,
+    ) -> Result<(u32, u32), FormatError> {
+        let fallback = table.primary.len();
+        for (row, &key) in table.primary.iter().enumerate() {
+            consume_fuel(fuel)?;
+            if !self.matches(catalog, u16::from_le_bytes(key).into())? {
+                continue;
+            }
+            // A primary hit commits to its branch. Its children can only
+            // inherit the shared fallback, never retry a later primary key.
+            let start = table.slots.len() * row;
+            for (&slot, &key) in table.slots.iter().zip(&table.secondary[start..]) {
+                consume_fuel(fuel)?;
+                let local = SelectorValue::Local(u16::from_le_bytes(slot).into());
+                if !local
+                    .resolve(values, args, locals, catalog)?
+                    .matches(catalog, u16::from_le_bytes(key).into())?
+                {
+                    return Ok(CaseTable::literal(table.literals[fallback]));
+                }
+            }
+            return Ok(CaseTable::literal(table.literals[row]));
+        }
+        Ok(CaseTable::literal(table.literals[fallback]))
+    }
 }
 
 fn consume_fuel(fuel: &mut Option<u64>) -> Result<(), FormatError> {
@@ -1461,6 +1494,16 @@ fn run_bytecode<H: Host, S: FormatSink + ?Sized>(
                     pc = apply_rel_jump(pc, next_pc, read_i32(code, base + 5)?)?;
                     continue;
                 }
+            }
+            Opcode::CaseTable => {
+                let Some(selector) = selector.as_ref() else {
+                    return Err(FormatError::Trap(Trap::CaseStringWithoutSelector));
+                };
+                let cases = selector.resolve(values, args, locals, catalog)?;
+                let table = CaseTable::from_instruction(&code[base..next_pc as usize]);
+                let (offset, len) =
+                    cases.match_table(table, catalog, values, args, locals, &mut remaining_fuel)?;
+                emit_literal_slice(sink, catalog, offset, len);
             }
             Opcode::CaseStr => {
                 let Some(selector) = selector.as_ref() else {
@@ -4021,6 +4064,66 @@ mod tests {
         let mut formatter = formatter_noop(&catalog);
         for (key, fuel, expected) in [("a", 5, "H"), ("b", 6, "H"), ("c", 6, "")] {
             let args = [(arg_id(&catalog, "sel"), Value::from(key))];
+            formatter.set_fuel(Some(fuel - 1));
+            assert_eq!(
+                formatter.format_by_id_for_test("main", &args).unwrap_err(),
+                FormatError::Trap(Trap::FuelExhausted)
+            );
+            formatter.set_fuel(Some(fuel));
+            assert_eq!(
+                formatter.format_by_id_for_test("main", &args).unwrap(),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn table_fuel_counts_only_the_keys_examined() {
+        let mut code = TestOps::new()
+            .load_arg(2)
+            .store_local(0)
+            .select_arg(1)
+            .build();
+        code.extend_from_slice(&[
+            Opcode::CaseTable as u8,
+            1,
+            2,
+            0,
+            0,
+            0, // secondary selector in local zero
+            3,
+            0,
+            4,
+            0, // primary keys
+            4,
+            0,
+            3,
+            0, // secondary keys
+            0,
+            0,
+            0,
+            1,
+            1,
+            0,
+            0,
+            1,
+            2,
+            0,
+            0,
+            1,
+            Opcode::SelectEnd as u8,
+            Opcode::Halt as u8,
+        ]);
+        let catalog = catalog_for_test(&["main", "x", "y", "a", "b"], "AB?", &code);
+        let mut formatter = formatter_noop(&catalog);
+        for (x, y, comparisons, expected) in [
+            ("a", "b", 2, "A"),
+            ("b", "a", 3, "B"),
+            ("c", "a", 2, "?"),
+            ("b", "b", 3, "?"),
+        ] {
+            let args = [(1, Value::from(x)), (2, Value::from(y))];
+            let fuel = 6 + comparisons;
             formatter.set_fuel(Some(fuel - 1));
             assert_eq!(
                 formatter.format_by_id_for_test("main", &args).unwrap_err(),

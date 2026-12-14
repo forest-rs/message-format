@@ -56,10 +56,10 @@ fn arg<'a>(catalog: &Catalog, name: &str, value: Value<'a>) -> (u32, Value<'a>) 
 fn opcodes(catalog: &Catalog) -> Vec<schema::Opcode> {
     let mut result = Vec::new();
     let mut pc = 0;
-    while pc < catalog.code().len() {
-        let opcode = schema::Opcode::try_from(catalog.code()[pc]).expect("valid opcode");
-        result.push(opcode);
-        pc += opcode.bytes();
+    while (pc as usize) < catalog.code().len() {
+        let decoded = schema::decode(catalog.code(), pc).expect("valid instruction");
+        result.push(decoded.opcode);
+        pc = decoded.next_pc;
     }
     result
 }
@@ -333,8 +333,12 @@ fn repeated_match_prefix_keeps_the_first_key_origin() {
 
 #[test]
 fn leaf_selects_fall_through_on_a_miss_and_share_the_default() {
-    let bytes =
-        compile_str(".input {$x :string} .match $x a {{A}} b {{B}} c {{B}} * {{B}}").unwrap();
+    // Keep the general path by using a result too wide for a table.
+    let wide = "é".repeat(128);
+    let bytes = compile_str(
+        &".input {$x :string} .match $x a {{A}} b {{B}} c {{B}} * {{B}}".replace('A', &wide),
+    )
+    .unwrap();
     let catalog = Catalog::from_vec(bytes).unwrap();
     let instructions = opcodes(&catalog);
     assert!(!instructions.contains(&schema::Opcode::CaseDefault));
@@ -346,8 +350,89 @@ fn leaf_selects_fall_through_on_a_miss_and_share_the_default() {
         2
     );
     let mut formatter = Formatter::new(&catalog, NoopHost).unwrap();
-    for (key, expected) in [("a", "A"), ("b", "B"), ("c", "B"), ("d", "B")] {
+    for (key, expected) in [("a", wide.as_str()), ("b", "B"), ("c", "B"), ("d", "B")] {
         let args = [arg(&catalog, "x", Value::from(key))];
+        assert_eq!(
+            formatter.format_by_id_for_test("main", &args).unwrap(),
+            expected
+        );
+    }
+}
+
+#[test]
+fn literal_table_shares_repeated_text_even_in_an_append_only_pool() {
+    let bytes = compile(
+        ".input {$x :string} .match $x a {{A}} b {{A}} c {{B}} * {{B}}",
+        CompileOptions {
+            literal_deduplication: LiteralDeduplication::Disabled,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(chunk_len(&bytes, *b"LITS"), 2);
+    let catalog = Catalog::from_vec(bytes).unwrap();
+    assert!(opcodes(&catalog).contains(&schema::Opcode::CaseTable));
+    let mut formatter = Formatter::new(&catalog, NoopHost).unwrap();
+    for (key, expected) in [("a", "A"), ("b", "A"), ("c", "B"), ("d", "B")] {
+        let args = [arg(&catalog, "x", Value::from(key))];
+        assert_eq!(
+            formatter.format_by_id_for_test("main", &args).unwrap(),
+            expected
+        );
+    }
+}
+
+#[test]
+fn table_uses_declared_slots_and_normalized_secondary_keys() {
+    let bytes = compile_str(concat!(
+        ".input {$z :string} .input {$x :string} .input {$y :string} ",
+        ".match $x $y $z a café yes {{first}} b tea no {{last}} * * * {{miss}}",
+    ))
+    .unwrap();
+    let catalog = Catalog::from_vec(bytes).unwrap();
+    let ops = opcodes(&catalog);
+    assert!(ops.contains(&schema::Opcode::CaseTable));
+    assert!(!ops.contains(&schema::Opcode::CaseStr));
+    let mut formatter = Formatter::new(&catalog, NoopHost).unwrap();
+    for (x, y, z, expected) in [
+        ("a", "cafe\u{301}", "yes", "first"),
+        ("b", "tea", "no", "last"),
+        ("a", "tea", "no", "miss"),
+        ("b", "tea", "yes", "miss"),
+        ("x", "tea", "no", "miss"),
+    ] {
+        let args = [
+            arg(&catalog, "x", Value::from(x)),
+            arg(&catalog, "y", Value::from(y)),
+            arg(&catalog, "z", Value::from(z)),
+        ];
+        assert_eq!(
+            formatter.format_by_id_for_test("main", &args).unwrap(),
+            expected
+        );
+    }
+}
+
+#[test]
+fn table_does_not_skip_a_partial_wildcard_or_its_empty_result() {
+    let bytes = compile_str(concat!(
+        ".input {$x :string} .input {$y :string} ",
+        ".match $x $y a x {{first}} a * {{}} b y {{second}} * x {{third}} * * {{other}}",
+    ))
+    .unwrap();
+    let catalog = Catalog::from_vec(bytes).unwrap();
+    assert!(!opcodes(&catalog).contains(&schema::Opcode::CaseTable));
+    let mut formatter = Formatter::new(&catalog, NoopHost).unwrap();
+    for (x, y, expected) in [
+        ("a", "x", "first"),
+        ("a", "y", ""),
+        ("b", "x", "third"),
+        ("b", "z", "other"),
+    ] {
+        let args = [
+            arg(&catalog, "x", Value::from(x)),
+            arg(&catalog, "y", Value::from(y)),
+        ];
         assert_eq!(
             formatter.format_by_id_for_test("main", &args).unwrap(),
             expected

@@ -108,6 +108,17 @@ pub enum Opcode {
     /// uses the same rules as [`Self::SelectLocal`] followed by [`Self::CaseStr`].
     /// Leaves the stack and any enclosing selector unchanged.
     JmpIfLocalMiss = 0x34,
+    /// Match the active selector and optional string locals, then emit one
+    /// literal. The first primary hit chooses a row. A secondary miss or no
+    /// primary hit selects the final (fallback) literal.
+    ///
+    /// The header holds a `u8` secondary column count and a little-endian
+    /// `u16` row count. Next come the local slots, primary keys, then
+    /// row-major secondary keys (all little-endian `u16`). Each row and the
+    /// fallback have a three-byte little-endian literal offset and a one-byte
+    /// length. Use [`Decoded::next_pc`] to skip the complete table. Each
+    /// key comparison consumes one extra unit of fuel.
+    CaseTable = 0x35,
     /// Host function call.
     CallFunc = 0x40,
     /// Set expression fallback string for error recovery.
@@ -127,7 +138,10 @@ pub enum Opcode {
 impl Opcode {
     // Keep opcode conversion and width lookup visible to the checked
     // decoder. The verifier and VM both use this path for every instruction.
-    /// Instruction width in bytes (opcode byte + operands).
+    /// Width in bytes of the opcode and its fixed operands.
+    ///
+    /// For [`Self::CaseTable`] this is just the four-byte header. Use
+    /// [`decode`] and [`Decoded::next_pc`] to walk an instruction stream.
     #[must_use]
     #[inline(always)]
     pub fn bytes(self) -> usize {
@@ -150,6 +164,7 @@ impl Opcode {
             Self::SelectArg | Self::SelectStringArg => 5,
             Self::SelectBegin => 1,
             Self::CaseStr | Self::JmpIfLocalMiss => 9,
+            Self::CaseTable => 4,
             Self::CaseDefault => 5,
             Self::SelectEnd => 1,
             Self::CallFunc => 5,
@@ -196,6 +211,7 @@ impl TryFrom<u8> for Opcode {
             0x32 => Ok(Self::CaseDefault),
             0x33 => Ok(Self::SelectEnd),
             0x34 => Ok(Self::JmpIfLocalMiss),
+            0x35 => Ok(Self::CaseTable),
             0x40 => Ok(Self::CallFunc),
             0x41 => Ok(Self::ExprFallback),
             0x42 => Ok(Self::CallSelect),
@@ -292,7 +308,15 @@ pub(crate) fn decode_opcode_and_next_pc(
         .ok_or(CatalogError::TruncatedInstruction { pc })?;
     let opcode =
         Opcode::try_from(raw).map_err(|opcode| CatalogError::UnknownOpcode { pc, opcode })?;
-    let len = opcode.bytes();
+    let len = if opcode == Opcode::CaseTable {
+        let &[_, columns, lo, hi] = code[pc_usize..]
+            .first_chunk()
+            .ok_or(CatalogError::TruncatedInstruction { pc })?;
+        // At most 256 columns and 65,535 rows, including on 32-bit targets.
+        CaseTable::size(columns, u16::from_le_bytes([lo, hi]))
+    } else {
+        opcode.bytes()
+    };
     let len_u32 = u32::try_from(len).map_err(|_| CatalogError::TruncatedInstruction { pc })?;
     let next_pc = pc
         .checked_add(len_u32)
@@ -301,6 +325,42 @@ pub(crate) fn decode_opcode_and_next_pc(
         return Err(CatalogError::TruncatedInstruction { pc });
     }
     Ok((pc_usize, opcode, next_pc))
+}
+
+/// Columns borrowed from one complete, width-checked `CaseTable` instruction.
+pub(crate) struct CaseTable<'a> {
+    pub(crate) slots: &'a [[u8; 2]],
+    pub(crate) primary: &'a [[u8; 2]],
+    pub(crate) secondary: &'a [[u8; 2]],
+    pub(crate) literals: &'a [[u8; 4]],
+}
+
+impl<'a> CaseTable<'a> {
+    pub(crate) fn size(columns: u8, rows: u16) -> usize {
+        let columns = usize::from(columns);
+        // One slot per secondary column, then all keys and a fallback slice.
+        Opcode::CaseTable.bytes() + 2 * columns + (6 + 2 * columns) * usize::from(rows) + 4
+    }
+
+    #[inline]
+    pub(crate) fn from_instruction(bytes: &'a [u8]) -> Self {
+        let columns = usize::from(bytes[1]);
+        let rows = usize::from(u16::from_le_bytes([bytes[2], bytes[3]]));
+        let body = &bytes[Opcode::CaseTable.bytes()..];
+        let (ids, literals) = body.split_at(body.len() - 4 * (rows + 1));
+        let (slots, keys) = ids.as_chunks::<2>().0.split_at(columns);
+        let (primary, secondary) = keys.split_at(rows);
+        Self {
+            slots,
+            primary,
+            secondary,
+            literals: literals.as_chunks().0,
+        }
+    }
+
+    pub(crate) fn literal([lo, mid, hi, len]: [u8; 4]) -> (u32, u32) {
+        (u32::from_le_bytes([lo, mid, hi, 0]), u32::from(len))
+    }
 }
 
 /// Fluent bytecode builder for tests.

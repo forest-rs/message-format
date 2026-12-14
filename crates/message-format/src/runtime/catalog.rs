@@ -740,6 +740,19 @@ fn validate_instruction_operands(
                 return Err(CatalogError::InvalidStringRef { pc: decoded.pc, id });
             }
         }
+        Opcode::CaseTable => {
+            let table = vm::CaseTable::from_instruction(&code[base..decoded.next_pc as usize]);
+            for key in table.primary.iter().chain(table.secondary) {
+                let id = u32::from(u16::from_le_bytes(*key));
+                if id as usize >= string_count {
+                    return Err(CatalogError::InvalidStringRef { pc: decoded.pc, id });
+                }
+            }
+            for &slice in table.literals {
+                let (offset, len) = vm::CaseTable::literal(slice);
+                validate_literal_ref(decoded.pc, offset, len, literals)?;
+            }
+        }
         Opcode::JmpIfLocalMiss => {
             let id = u32::from(read_u16(code, base + 3)?);
             if id as usize >= string_count {
@@ -921,6 +934,17 @@ impl AbstractExecutionVerifier {
 
             let (pops, pushes) = stack_effect(code, decoded);
             match decoded.opcode {
+                Opcode::CaseTable => {
+                    let table = vm::CaseTable::from_instruction(
+                        &code[pc as usize..decoded.next_pc as usize],
+                    );
+                    for &slot in table.slots {
+                        let slot = u32::from(u16::from_le_bytes(slot));
+                        if slot >= state.initialized_locals {
+                            return Err(CatalogError::InvalidLocalSlot { pc, slot });
+                        }
+                    }
+                }
                 Opcode::CheckSelector
                 | Opcode::LoadLocal
                 | Opcode::SelectLocal
@@ -1012,7 +1036,7 @@ fn update_select_depth(select_depth: &mut u8, decoded: vm::Decoded) -> Result<()
                         opcode: decoded.opcode,
                     })?;
         }
-        Opcode::CaseStr | Opcode::CaseDefault if *select_depth == 0 => {
+        Opcode::CaseStr | Opcode::CaseDefault | Opcode::CaseTable if *select_depth == 0 => {
             return Err(CatalogError::InvalidSelectSequence {
                 pc: decoded.pc,
                 opcode: decoded.opcode,
@@ -2172,6 +2196,94 @@ mod tests {
             Err(CatalogError::InvalidSelectSequence {
                 pc: 5,
                 opcode: Opcode::OutSliceHalt
+            })
+        );
+    }
+
+    #[test]
+    fn table_payload_is_one_instruction_with_checked_keys_slots_and_slices() {
+        let entry = [MessageEntry {
+            name_str_id: 0,
+            entry_pc: 0,
+        }];
+        let check = |code: &[u8]| verify_code(code, &entry, 1, Some("é"), 0);
+        let mut code = TestOps::new()
+            .load_arg(0)
+            .store_local(0)
+            .select_arg(0)
+            .build();
+        let start = code.len();
+        let pc = u32::try_from(start).unwrap();
+        code.extend_from_slice(&[
+            Opcode::CaseTable as u8,
+            1,
+            1,
+            0,
+            0,
+            0, // local
+            0,
+            0,
+            0,
+            0, // primary and secondary key
+            0,
+            0,
+            0,
+            2,
+            0,
+            0,
+            0,
+            2, // result and fallback
+        ]);
+        let end = code.len();
+        code.extend_from_slice(&[Opcode::SelectEnd as u8, Opcode::Halt as u8]);
+        assert_eq!(check(&code), Ok(()));
+        assert_eq!(vm::decode(&code, pc).unwrap().next_pc as usize, end);
+        for cut in start + 1..end {
+            assert_eq!(
+                check(&code[..cut]),
+                Err(CatalogError::TruncatedInstruction { pc })
+            );
+        }
+        for pos in [6, 8] {
+            let mut invalid = code.clone();
+            invalid[start + pos] = 1;
+            assert_eq!(
+                check(&invalid),
+                Err(CatalogError::InvalidStringRef { pc, id: 1 })
+            );
+        }
+        for pos in [13, 17] {
+            let mut invalid = code.clone();
+            invalid[start + pos] = 1;
+            assert_eq!(
+                check(&invalid),
+                Err(CatalogError::InvalidLiteralRef {
+                    pc,
+                    offset: 0,
+                    len: 1
+                })
+            );
+        }
+        let mut invalid = code.clone();
+        invalid[start + 4] = 1;
+        assert_eq!(
+            check(&invalid),
+            Err(CatalogError::InvalidLocalSlot { pc, slot: 1 })
+        );
+        assert_eq!(
+            check(&code[start..]),
+            Err(CatalogError::InvalidSelectSequence {
+                pc: 0,
+                opcode: Opcode::CaseTable
+            })
+        );
+        code[0] = Opcode::Jmp as u8;
+        code[1..5].copy_from_slice(&(pc - 5 + 4).to_le_bytes());
+        assert_eq!(
+            check(&code),
+            Err(CatalogError::BadJump {
+                from_pc: 0,
+                to_pc: i64::from(pc + 4)
             })
         );
     }

@@ -367,19 +367,120 @@ fn single_string_case<'a>(
     let (None, [arm]) = (&select.default, select.arms.as_slice()) else {
         return None;
     };
+    let slot = string_local(&select.selector)?;
+    let key = u16::try_from(*strings.get(&arm.key)?).ok()?;
+    Some((slot, key, &arm.parts))
+}
+
+fn string_local(selector: &SelectorExpr) -> Option<u16> {
     let SelectorExpr::CheckedLocal {
         slot,
         func: Some(func),
-    } = &select.selector
+    } = selector
     else {
         return None;
     };
     if func.name != "string" || !func.options.is_empty() {
         return None;
     }
-    let slot = u16::try_from(*slot).ok()?;
-    let key = u16::try_from(*strings.get(&arm.key)?).ok()?;
-    Some((slot, key, &arm.parts))
+    u16::try_from(*slot).ok()
+}
+
+// The wildcard path fixes the secondary slots. Each primary key must
+// lead through the same slots, with one string key per slot and no
+// intermediate fallback. A repeated prefix or partial wildcard therefore
+// keeps the ordinary nested dispatch.
+fn table_keys<'a>(
+    select: &'a SelectExpr,
+    strings: &StringPool<'_>,
+    literal_bytes: usize,
+    code: &mut Vec<u8>,
+) -> Option<&'a str> {
+    let rows = u16::try_from(select.arms.len()).ok()?;
+    if rows < 2 {
+        return None;
+    }
+    let mut parts = select.default.as_deref()?;
+    let start = code.len();
+    code.extend_from_slice(&[schema::Opcode::CaseTable as u8, 0]);
+    code.extend_from_slice(&rows.to_le_bytes());
+    let slots = code.len();
+    let mut columns = 0_u8;
+    while let [Part::Select(child)] = parts {
+        if !child.arms.is_empty() {
+            return None;
+        }
+        let slot = string_local(&child.selector)?;
+        code.extend_from_slice(&slot.to_le_bytes());
+        columns = columns.checked_add(1)?;
+        parts = child.default.as_deref()?;
+    }
+    let [Part::Text(default)] = parts else {
+        return None;
+    };
+    u8::try_from(default.len()).ok()?;
+    code[start + 1] = columns;
+    let keys = code.len();
+    code.resize(keys + 2 * select.arms.len(), 0);
+    let mut end = literal_bytes.checked_add(default.len())?;
+    for (row, arm) in select.arms.iter().enumerate() {
+        let key = u16::try_from(*strings.get(&arm.key)?).ok()?;
+        let pos = keys + row * 2;
+        code[pos..pos + 2].copy_from_slice(&key.to_le_bytes());
+        let mut parts = arm.parts.as_slice();
+        for pos in (slots..keys).step_by(2) {
+            let [Part::Select(child)] = parts else {
+                return None;
+            };
+            let (slot, key, rest) = single_string_case(child, strings)?;
+            if code[pos..pos + 2] != slot.to_le_bytes() {
+                return None;
+            }
+            code.extend_from_slice(&key.to_le_bytes());
+            parts = rest;
+        }
+        let [Part::Text(text)] = parts else {
+            return None;
+        };
+        u8::try_from(text.len()).ok()?;
+        end = end.checked_add(text.len())?;
+    }
+    // Bound offsets before interning anything, even without deduplication.
+    (end < 1 << 24).then_some(default)
+}
+
+fn emit_table_literals(
+    select: &SelectExpr,
+    default: &str,
+    literals: &mut LiteralPool,
+    code: &mut Vec<u8>,
+) -> Result<(), CompileError> {
+    let mut intern = |text: &str| {
+        let (offset, len) = literals.intern(text)?;
+        Ok::<_, CompileError>((offset | (len << 24)).to_le_bytes())
+    };
+    let fallback = intern(default)?;
+    // Share adjacent bodies and the default even in append-only literal pools.
+    let mut previous = (default, fallback);
+    for arm in &select.arms {
+        let mut parts = arm.parts.as_slice();
+        while let [Part::Select(child)] = parts {
+            parts = &child.arms[0].parts;
+        }
+        let [Part::Text(text)] = parts else {
+            unreachable!("checked by table_keys")
+        };
+        if text == default {
+            code.extend_from_slice(&fallback);
+        } else {
+            if text != previous.0 {
+                previous = (text, intern(text)?);
+            }
+            code.extend_from_slice(&previous.1);
+        }
+    }
+    code.extend_from_slice(&fallback);
+    Ok(())
 }
 
 fn lower_select(
@@ -403,6 +504,14 @@ fn lower_select(
     }
 
     emit_selector_start(select, string_map, func_map, code)?;
+
+    let start = code.len();
+    if let Some(default) = table_keys(select, string_map, literals.bytes.len(), code) {
+        emit_table_literals(select, default, literals, code)?;
+        code.push(schema::Opcode::SelectEnd as u8);
+        return Ok(());
+    }
+    code.truncate(start);
 
     let mut case_end = code.len();
     for arm in &select.arms {

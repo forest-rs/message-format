@@ -70,7 +70,8 @@ impl<'a, H: Host> Formatter<'a, H> {
         })
     }
 
-    /// Set the maximum number of instructions the VM may execute per message.
+    /// Set the VM fuel budget per message. Each instruction costs one unit,
+    /// plus one per key compared within a literal match table.
     ///
     /// When the budget is exhausted, formatting returns
     /// [`FormatError::Trap`]. Pass `None` for unlimited execution (the
@@ -178,7 +179,8 @@ impl<'a, H: Host> MultiFormatter<'a, H> {
         })
     }
 
-    /// Set the maximum number of instructions the VM may execute per message.
+    /// Set the VM fuel budget per message. Each instruction costs one unit,
+    /// plus one per key compared within a literal match table.
     ///
     /// When the budget is exhausted, formatting returns
     /// [`FormatError::Trap`]. Pass `None` for unlimited execution (the
