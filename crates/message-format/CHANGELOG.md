@@ -1,0 +1,44 @@
+<!-- Instructions
+
+This changelog follows the patterns described here: <https://keepachangelog.com/en/>.
+
+Subheadings to categorize changes are `added, changed, deprecated, removed, fixed, security`.
+
+-->
+
+# Changelog
+
+The latest release notes for `message-format` are for [0.1.0](#010-2026-12-14).
+
+## [Unreleased]
+
+## [0.1.0][] (2026-12-14)
+
+This release has an [MSRV][] of 1.88.
+
+This is the initial release.
+
+### Added
+
+- Compile MessageFormat 2 messages into binary catalogs with the `compile`
+  feature. Load verified catalogs from embedded bytes or owned buffers.
+- Format numbers, currencies, percentages, dates and times with ICU4X.
+  Select variants by plural category or exact value and isolate placeholders
+  for bidirectional display by default.
+- Load translations once with `CatalogSet`. Fall back to a parent locale or
+  the source catalog when a translation omits a message.
+- Generate typed Rust methods from a source catalog with `RustMessages` in
+  `build.rs`, or declare them with `messages!`. Both text and streaming
+  methods reuse the same prepared binding.
+- Format strict or best-effort text, or stream markup, localized values and
+  individual number fields to a `FormatSink`. Collect recoverable errors
+  separately with a `DiagnosticsSink`.
+- Check message IDs and input names across translations. Validate custom
+  function calls against a manifest and implement functions with a host.
+- Use the runtime and compiler with `no_std` and allocation. Enable `sync`
+  to move formatters between threads.
+
+[Unreleased]: https://github.com/forest-rs/message-format/compare/message-format-0.1.0...HEAD
+[0.1.0]: https://github.com/forest-rs/message-format/releases/tag/message-format-0.1.0
+
+[MSRV]: https://github.com/forest-rs/message-format#minimum-supported-rust-version
