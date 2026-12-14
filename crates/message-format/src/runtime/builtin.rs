@@ -440,6 +440,14 @@ impl BuiltinHostCatalogIndex {
 /// Structured sinks receive them through [`FormatSink::bidi_isolation`],
 /// separately from the value and its fields. Selection uses the original data.
 ///
+/// # Structured numbers
+///
+/// For integer and floating-point arguments, `{$n}` and `{$n :number}`
+/// both deliver a [number](FormattedValueKind::Number) to structured
+/// sinks. The fields in [`FormattedValue::fields`] describe the localized
+/// text, including the sign and grouping separators. A bare string such
+/// as `"123"` stays text unless explicitly annotated.
+///
 /// # Digit counts
 ///
 /// Digit counts use one or two ASCII digits without leading zeros. Fraction
@@ -592,23 +600,12 @@ impl BuiltinHost {
         match value {
             Value::String(value) => Some(Cow::Borrowed(value.text())),
             Value::Formatted(value) => Some(Cow::Borrowed(value.text())),
-            Value::Int(_) | Value::Float(_) => {
-                let number = ResolvedNumber::new(
-                    number::parse_number_value(value, catalog).ok()?,
-                    NumberFormatOptions::DEFAULT,
-                    NumberSelection::None,
-                    false,
-                );
+            _ => {
+                let number = default_number(catalog, value)?;
                 render_resolved_number(&self.locale, &mut self.icu_formatters, &number)
                     .ok()
                     .map(Cow::Owned)
             }
-            Value::Number(number) => {
-                render_resolved_number(&self.locale, &mut self.icu_formatters, number)
-                    .ok()
-                    .map(Cow::Owned)
-            }
-            _ => None,
         }
     }
 
@@ -972,18 +969,18 @@ impl Host for BuiltinHost {
                     });
                     return true;
                 }
-                Value::Number(number) => {
-                    return emit_resolved_number(
-                        &self.locale,
-                        &mut self.icu_formatters,
-                        number,
-                        |text, fields| {
-                            emit(FormattedValueKind::Number, text, fields, self.direction);
-                        },
-                    )
-                    .is_ok();
-                }
                 _ => {}
+            }
+            if let Some(number) = default_number(catalog, value) {
+                return emit_resolved_number(
+                    &self.locale,
+                    &mut self.icu_formatters,
+                    &number,
+                    |text, fields| {
+                        emit(FormattedValueKind::Number, text, fields, self.direction);
+                    },
+                )
+                .is_ok();
             }
         }
         if let Value::Int(value) = value {
@@ -1004,6 +1001,19 @@ impl Host for BuiltinHost {
             .direction()
             .emit(sink, |sink| sink.expression(&formatted));
         true
+    }
+}
+
+fn default_number<'a>(catalog: &Catalog, value: &'a Value<'_>) -> Option<Cow<'a, ResolvedNumber>> {
+    match value {
+        Value::Number(number) => Some(Cow::Borrowed(number)),
+        Value::Int(_) | Value::Float(_) => Some(Cow::Owned(ResolvedNumber::new(
+            number::parse_number_value(value, catalog).ok()?,
+            NumberFormatOptions::DEFAULT,
+            NumberSelection::None,
+            false,
+        ))),
+        _ => None,
     }
 }
 
