@@ -711,6 +711,38 @@ impl core::fmt::Write for CountingSink {
     }
 }
 
+#[derive(Clone, Copy)]
+enum NumberMode {
+    Metadata,
+    Text,
+    Fields,
+}
+
+struct NumberSink(NumberMode, CountingSink);
+
+impl FormatSink for NumberSink {
+    fn wants_structured_output(&self) -> bool {
+        true
+    }
+    fn literal(&mut self, _: &str) {}
+    fn expression(&mut self, _: &str) {}
+    fn markup_open(&mut self, _: &str, _: &[message_format::runtime::FormatOption<'_>]) {}
+    fn markup_close(&mut self, _: &str, _: &[message_format::runtime::FormatOption<'_>]) {}
+
+    fn formatted_number(&mut self, n: &message_format::runtime::FormattedNumber<'_>) {
+        black_box((n.id, n.locale, n.direction));
+        self.1.events += 1;
+        match self.0 {
+            NumberMode::Metadata => {}
+            NumberMode::Text => n.write_to(&mut self.1).unwrap(),
+            NumberMode::Fields => n.for_each_field(|kind, text| {
+                black_box(kind);
+                self.1.bytes += text.len();
+            }),
+        }
+    }
+}
+
 fn bench_formatting(c: &mut Criterion) {
     let plain_catalog = build_plain_catalog();
     let select_catalog = build_select_catalog();
@@ -1643,6 +1675,36 @@ fn bench_runtime_compiled_declarations(c: &mut Criterion) {
                     .format_to(message, black_box(&args), &mut sink, None)
                     .expect("format");
                 black_box((sink.events, sink.bytes));
+            });
+        });
+    }
+
+    for (label, mode) in [
+        ("metadata", NumberMode::Metadata),
+        ("write", NumberMode::Text),
+        ("visit", NumberMode::Fields),
+    ] {
+        let mut sink = NumberSink(mode, CountingSink::default());
+        formatter
+            .format_to(message, &args, &mut sink, None)
+            .unwrap();
+        assert_eq!(sink.1.events, 1, "one numeric event per placeholder");
+        assert_eq!(
+            sink.1.bytes,
+            if matches!(mode, NumberMode::Metadata) {
+                0
+            } else {
+                "-12,345".len()
+            },
+            "only text and field consumers render the number",
+        );
+        group.bench_function(format!("structured_bare_number_{label}"), |b| {
+            b.iter(|| {
+                sink.1.reset();
+                formatter
+                    .format_to(message, black_box(&args), &mut sink, None)
+                    .expect("format");
+                black_box((sink.1.events, sink.1.bytes));
             });
         });
     }

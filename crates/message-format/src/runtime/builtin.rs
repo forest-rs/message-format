@@ -37,6 +37,7 @@ mod number;
 mod options;
 mod temporal;
 
+pub use number::FormattedNumber;
 use number::{
     CATEGORY_NAMES, CachedDecimalFormatter, CachedPercentFormatter, emit_number_parts,
     emit_resolved_number, project_resolved_number, render_resolved_number, resolve_number,
@@ -181,6 +182,44 @@ impl fmt::Write for InlineText {
         self.len = end;
         Ok(())
     }
+}
+
+// ICU writes individual digits. Buffer just the current run, so the
+// caller can consume a field without materializing the complete amount.
+fn visit_decimal(
+    formatted: &icu_decimal::FormattedDecimal<'_>,
+    mut visit: impl FnMut(FormatFieldKind<'_>, &str),
+) {
+    let mut text = InlineText::new();
+    let mut overflow = String::new();
+    let mut current = FormatFieldKind::LITERAL;
+    let mut flush = |kind, text: &InlineText, overflow: &str| {
+        if !overflow.is_empty() {
+            visit(kind, overflow);
+        } else if text.len != 0 {
+            visit(kind, text.as_str());
+        }
+    };
+    let mut record = |kind, value: &str| {
+        if kind != current {
+            flush(current, &text, &overflow);
+            overflow.clear();
+            text.len = 0;
+            current = kind;
+        }
+        if !overflow.is_empty() {
+            overflow.push_str(value);
+        } else if text.write_str(value).is_err() {
+            overflow.push_str(text.as_str());
+            overflow.push_str(value);
+        }
+        Ok(())
+    };
+    let mut collector = PartCollector::new(PartCategory::Decimal, &mut record);
+    formatted
+        .write_to_parts(&mut collector)
+        .expect("unbounded field buffer");
+    flush(current, &text, &overflow);
 }
 
 // Record boundaries while ICU writes, then borrow fields from the finished text.
@@ -785,7 +824,7 @@ impl Host for BuiltinHost {
             && let Some(Value::Int(amount)) = args.first()
         {
             if matches!(entry.func, BuiltinFn::Number | BuiltinFn::Integer) {
-                self.write_integer(*amount, sink, direction)
+                self.write_integer(*amount, sink, direction, false)
                     .map_err(into_host_call_error)?;
                 return Ok(None);
             }
@@ -943,70 +982,68 @@ impl Host for BuiltinHost {
         value: &Value<'_>,
         sink: &mut dyn FormatSink,
     ) -> bool {
-        if sink.wants_structured_output() {
-            let number_fields = sink.wants_number_fields();
+        let structured = sink.wants_structured_output();
+        let direction = value.direction();
+        let integer = match value {
+            Value::Int(n) => Some(*n),
+            Value::Number(n) if n.format == NumberFormatOptions::DEFAULT => match n.value {
+                NumberValue::Integer(n) => Some(n),
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some(n) = integer {
+            return self.write_integer(n, sink, direction, structured).is_ok();
+        }
+        if structured {
             let mut tag = InlineText::new();
-            let mut emit = |kind, text: &str, fields: &[FormatField<'_>], direction| {
-                value.direction().emit_part(
+            let mut emit = |kind, text: &str, fields: &[FormatField<'_>], locale_direction| {
+                direction.emit_part(
                     sink,
                     FormattedValue {
                         kind,
                         value: Cow::Borrowed(text),
                         locale: Some(tag.locale(&self.locale)),
                         id: None,
-                        direction,
+                        direction: locale_direction,
                         fields,
                     },
                 );
             };
             match value {
-                Value::String(text) => {
-                    emit(FormattedValueKind::String, text.text(), &[], None);
-                    return true;
+                Value::String(v) => emit(FormattedValueKind::String, v.text(), &[], None),
+                Value::Formatted(v) if v.kind() == FormattedValueKind::Number => {
+                    number::NumberSource::Stored(v).emit(
+                        &self.locale,
+                        self.direction,
+                        direction,
+                        sink,
+                    );
                 }
-                Value::Formatted(value) => {
-                    let mut present = |fields: &[FormatField<'_>]| {
-                        emit(value.kind(), value.text(), fields, self.direction);
+                Value::Formatted(v) => emit_resolved_parts(v, |fields| {
+                    emit(v.kind(), v.text(), fields, self.direction);
+                }),
+                _ => {
+                    let Some(number) = default_number(catalog, value) else {
+                        return false;
                     };
-                    if !number_fields && value.kind() == FormattedValueKind::Number {
-                        present(&[]);
-                    } else {
-                        emit_resolved_parts(value, present);
-                    }
-                    return true;
+                    return emit_resolved_number(
+                        &self.locale,
+                        &mut self.icu_formatters,
+                        &number,
+                        |source| {
+                            source.emit(&self.locale, self.direction, direction, sink);
+                        },
+                    )
+                    .is_ok();
                 }
-                _ => {}
             }
-            if let Some(number) = default_number(catalog, value) {
-                return emit_resolved_number(
-                    &self.locale,
-                    &mut self.icu_formatters,
-                    &number,
-                    number_fields,
-                    |text, fields| {
-                        emit(FormattedValueKind::Number, text, fields, self.direction);
-                    },
-                )
-                .is_ok();
-            }
-        }
-        if let Value::Int(value) = value {
-            return self
-                .write_integer(*value, sink, ValueDirection::Unspecified)
-                .is_ok();
-        }
-        if let Value::Number(number) = value
-            && number.format == NumberFormatOptions::DEFAULT
-            && let NumberValue::Integer(value) = number.value
-        {
-            return self.write_integer(value, sink, number.direction).is_ok();
+            return true;
         }
         let Some(formatted) = self.default_text(catalog, value) else {
             return false;
         };
-        value
-            .direction()
-            .emit(sink, |sink| sink.expression(&formatted));
+        direction.emit(sink, |sink| sink.expression(&formatted));
         true
     }
 }

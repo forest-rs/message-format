@@ -472,6 +472,89 @@ fn whole_number_events_retain_metadata_and_leave_date_fields_alone() {
 
 #[cfg(feature = "compile")]
 #[test]
+fn structured_numbers_can_choose_a_presentation_per_occurrence() {
+    #[derive(Default)]
+    struct Amounts {
+        text: String,
+        ids: Vec<String>,
+        fields: Vec<(String, String)>,
+    }
+    impl FormatSink for Amounts {
+        fn wants_structured_output(&self) -> bool {
+            true
+        }
+        fn literal(&mut self, s: &str) {
+            self.text.push_str(s);
+        }
+        fn expression(&mut self, s: &str) {
+            self.text.push_str(s);
+        }
+        fn markup_open(&mut self, _: &str, _: &[vm::FormatOption<'_>]) {}
+        fn markup_close(&mut self, _: &str, _: &[vm::FormatOption<'_>]) {}
+        fn formatted_number(&mut self, number: &FormattedNumber<'_>) {
+            if number.id.is_some() {
+                assert_eq!(number.locale, "en-US");
+            }
+            self.ids.push(number.id.unwrap_or_default().to_string());
+            match number.id {
+                Some("skip") => assert_eq!(number.direction, Some(FormatDirection::RightToLeft)),
+                Some("text") => number.write_to(&mut self.text).unwrap(),
+                _ => number.for_each_field(|kind, text| {
+                    self.fields.push((kind.to_string(), text.to_string()));
+                    self.text.push_str(text);
+                }),
+            }
+        }
+    }
+
+    let catalog = Catalog::compile_str(
+        ".local $v = {$n :number u:id=text} {{{$n :integer u:id=skip u:dir=rtl}{$v}{$n}}}",
+    )
+    .unwrap();
+    let host = BuiltinHost::new(&"en-US".parse().unwrap()).unwrap();
+    let mut fmt = crate::runtime::Formatter::new(&catalog, host).unwrap();
+    let args = [(catalog.string_id("n").unwrap(), Value::Int(12345))];
+    let mut sink = Amounts::default();
+    fmt.format_to(fmt.resolve("main").unwrap(), &args, &mut sink, None)
+        .unwrap();
+    assert_eq!(sink.ids, ["skip", "text", ""]);
+    assert_eq!(sink.text, "\u{2067}\u{2069}12,345\u{2068}12,345\u{2069}");
+    assert_eq!(
+        sink.fields,
+        [
+            ("integer".to_string(), "12".to_string()),
+            ("group".to_string(), ",".to_string()),
+            ("integer".to_string(), "345".to_string()),
+        ]
+    );
+
+    for src in [
+        "{$n :currency currency=USD}",
+        "{$n :percent}",
+        "{$n :number notation=scientific}",
+        "{$n :number minimumFractionDigits=2}",
+    ] {
+        let catalog = Catalog::compile_str(src).unwrap();
+        let host = BuiltinHost::new(&"fr-FR".parse().unwrap()).unwrap();
+        let mut formatter = crate::runtime::Formatter::new(&catalog, host).unwrap();
+        let message = formatter.resolve("main").unwrap();
+        let args = [(catalog.string_id("n").unwrap(), Value::Float(-12345.5))];
+        let mut full = StructuredSink::default();
+        let mut streamed = Amounts::default();
+        formatter
+            .format_to(message, &args, &mut full, None)
+            .unwrap();
+        formatter
+            .format_to(message, &args, &mut streamed, None)
+            .unwrap();
+        assert_eq!(streamed.ids, [""]);
+        assert_eq!(streamed.text, full.value, "{src}");
+        assert_eq!(streamed.fields, full.fields, "{src}");
+    }
+}
+
+#[cfg(feature = "compile")]
+#[test]
 fn reused_dates_keep_their_fields_and_original_time() {
     let catalog = Catalog::compile_str(
         ".local $d = {|2026-11-04T12:34:56| :date} {{{$d} / {$d :time} / {$d}}}",
@@ -1230,15 +1313,14 @@ fn unmodified_decimals_preserve_sign_scale_and_grouping() {
             render_resolved_number(&locale, &mut cache, &number).unwrap(),
             expected
         );
-        emit_resolved_number(&locale, &mut cache, &number, true, |text, fields| {
+        emit_resolved_number(&locale, &mut cache, &number, |source| {
+            let number = FormattedNumber::new("fr-FR", None, source);
+            let mut text = String::new();
+            number.write_to(&mut text).unwrap();
             assert_eq!(text, expected);
-            assert_eq!(
-                fields
-                    .iter()
-                    .map(|field| field.value.as_ref())
-                    .collect::<String>(),
-                text
-            );
+            let mut joined = String::new();
+            number.for_each_field(|_, s| joined.push_str(s));
+            assert_eq!(joined, text);
         })
         .unwrap();
     }
@@ -1283,6 +1365,17 @@ fn structured_decimals_preserve_all_fields_past_inline_capacity() {
             assert_eq!(fields, expected);
         })
         .unwrap();
+        let mut seen = vec![];
+        visit_decimal(&formatted, |kind, text| {
+            seen.push((kind.to_string(), text.to_string()));
+        });
+        assert_eq!(
+            seen,
+            expected
+                .iter()
+                .map(|field| (field.kind.to_string(), field.value.to_string()))
+                .collect::<Vec<_>>()
+        );
         let expected = formatted.to_string();
         let number = ResolvedNumber::new(
             NumberValue::Decimal(Box::new(value)),
@@ -1293,9 +1386,12 @@ fn structured_decimals_preserve_all_fields_past_inline_capacity() {
             NumberSelection::None,
             false,
         );
-        emit_resolved_number(&locale, &mut cache, &number, false, |text, fields| {
-            assert_eq!(text, expected);
-            assert!(fields.is_empty());
+        emit_resolved_number(&locale, &mut cache, &number, |source| {
+            let number = FormattedNumber::new("en", None, source);
+            number.present(false, |v| {
+                assert_eq!(v.value, expected);
+                assert!(v.fields.is_empty());
+            });
         })
         .unwrap();
     }

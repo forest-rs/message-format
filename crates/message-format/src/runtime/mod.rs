@@ -65,6 +65,8 @@
 //! [`FormatSink::wants_structured_output`] and inspect [`FormattedValue::fields`]
 //! in [`FormatSink::formatted_value`]. Use [`FormatFieldKind`] to distinguish
 //! localized digits, signs, date components and other fields.
+//! Override [`FormatSink::formatted_number`] to choose per number whether
+//! to read metadata, write text directly or inspect individual fields.
 //!
 //! The basic callbacks handle
 //!
@@ -207,6 +209,7 @@
 
 pub use builtin::BuiltinHost;
 pub use builtin::BuiltinHostCatalogIndex;
+pub use builtin::FormattedNumber;
 pub(crate) use builtin::fallback_locales;
 pub use builtin::locale_fallback_candidates;
 pub use catalog::Catalog;

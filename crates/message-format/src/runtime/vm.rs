@@ -19,6 +19,7 @@ use crate::common::text::parse_number_literal_parts;
 pub use crate::runtime::schema::{Decoded, FlowKind, Opcode, decode};
 use crate::runtime::value::{NumberSelection, NumberValue, ResolvedNumber};
 use crate::runtime::{
+    FormattedNumber,
     catalog::{Catalog, read_i32},
     error::{FormatError, HostCallError, MessageFunctionError, Trap},
     schema::{CaseTable, decode_opcode_and_next_pc},
@@ -752,6 +753,21 @@ pub trait FormatSink {
     /// Markup close tag with options.
     fn markup_close(&mut self, name: &str, options: &[FormatOption<'_>]);
 
+    /// A number, percentage or currency from the built-in host.
+    ///
+    /// Structured sinks can choose a presentation for each occurrence. For
+    /// example, inspect [`FormattedNumber::id`] to style just the currency
+    /// field of a total and write other amounts directly to a text buffer.
+    /// Forwarding sinks should delegate this callback to preserve that choice.
+    ///
+    /// By default, calls [`Self::formatted_value`] once, including individual
+    /// fields unless [`Self::wants_number_fields`] returns `false`.
+    fn formatted_number(&mut self, number: &FormattedNumber<'_>) {
+        number.present(self.wants_number_fields(), |value| {
+            self.formatted_value(value);
+        });
+    }
+
     /// A semantically typed formatted value.
     fn formatted_value(&mut self, value: &FormattedValue<'_>) {
         self.expression(&value.value);
@@ -1049,6 +1065,15 @@ impl<S: FormatSink + ?Sized> FormatSink for SinkForward<'_, S> {
 
     fn markup_close(&mut self, name: &str, options: &[FormatOption<'_>]) {
         self.sink.markup_close(name, options);
+    }
+
+    fn formatted_number(&mut self, number: &FormattedNumber<'_>) {
+        if let Some(id) = self.id {
+            self.sink.formatted_number(&number.with_id(id));
+        } else {
+            self.direct_direction
+                .emit(self.sink, |sink| sink.formatted_number(number));
+        }
     }
 
     fn formatted_value(&mut self, value: &FormattedValue<'_>) {
@@ -2682,13 +2707,20 @@ impl ValueDirection {
         sink: &mut S,
         mut value: FormattedValue<'_>,
     ) {
-        value.direction = match self {
-            Self::Unspecified => value.direction,
+        value.direction = self.resolve_direction(value.direction);
+        self.emit(sink, |sink| sink.formatted_value(&value));
+    }
+
+    pub(super) fn resolve_direction(
+        self,
+        default: Option<FormatDirection>,
+    ) -> Option<FormatDirection> {
+        match self {
+            Self::Unspecified => default,
             Self::Auto => None,
             Self::Ltr => Some(FormatDirection::LeftToRight),
             Self::Rtl => Some(FormatDirection::RightToLeft),
-        };
-        self.emit(sink, |sink| sink.formatted_value(&value));
+        }
     }
 
     pub(crate) fn emit<S: FormatSink + ?Sized>(self, sink: &mut S, emit: impl FnOnce(&mut S)) {
