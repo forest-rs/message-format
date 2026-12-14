@@ -944,6 +944,7 @@ impl Host for BuiltinHost {
         sink: &mut dyn FormatSink,
     ) -> bool {
         if sink.wants_structured_output() {
+            let number_fields = sink.wants_number_fields();
             let mut tag = InlineText::new();
             let mut emit = |kind, text: &str, fields: &[FormatField<'_>], direction| {
                 value.direction().emit_part(
@@ -964,9 +965,14 @@ impl Host for BuiltinHost {
                     return true;
                 }
                 Value::Formatted(value) => {
-                    emit_resolved_parts(value, |fields| {
+                    let mut present = |fields: &[FormatField<'_>]| {
                         emit(value.kind(), value.text(), fields, self.direction);
-                    });
+                    };
+                    if !number_fields && value.kind() == FormattedValueKind::Number {
+                        present(&[]);
+                    } else {
+                        emit_resolved_parts(value, present);
+                    }
                     return true;
                 }
                 _ => {}
@@ -976,6 +982,7 @@ impl Host for BuiltinHost {
                     &self.locale,
                     &mut self.icu_formatters,
                     &number,
+                    number_fields,
                     |text, fields| {
                         emit(FormattedValueKind::Number, text, fields, self.direction);
                     },

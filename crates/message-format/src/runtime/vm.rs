@@ -685,6 +685,21 @@ pub trait FormatSink {
     fn wants_structured_output(&self) -> bool {
         false
     }
+
+    /// Whether a structured sink needs the individual fields of a number.
+    ///
+    /// Return `false` to style or identify a whole amount without collecting
+    /// digits, separators or currency symbols separately. The built-in host
+    /// still delivers the complete text, locale, direction and any ID through
+    /// [`Self::formatted_value`], with an empty [`FormattedValue::fields`].
+    /// This applies to numbers, percentages and currencies. Date and time
+    /// fields are unaffected. Forwarding sinks should delegate this method.
+    ///
+    /// Defaults to `true`. Only consulted for structured output.
+    fn wants_number_fields(&self) -> bool {
+        true
+    }
+
     /// Literal text from the message pattern.
     fn literal(&mut self, s: &str);
     /// Expression output (variable interpolation, literal expressions, function results).
@@ -926,7 +941,8 @@ pub struct FormattedValue<'a> {
     /// Resolved direction, when known from an explicit option or locale.
     /// An explicit `u:dir=auto` leaves the direction unknown.
     pub direction: Option<FormatDirection>,
-    /// Semantic subfields of the formatted value.
+    /// Semantic subfields of the formatted value. A structured sink can skip
+    /// numeric fields with [`FormatSink::wants_number_fields`].
     pub fields: &'a [FormatField<'a>],
 }
 
@@ -991,6 +1007,9 @@ impl<'a, S: FormatSink + ?Sized> SinkForward<'a, S> {
 impl<S: FormatSink + ?Sized> FormatSink for SinkForward<'_, S> {
     fn wants_structured_output(&self) -> bool {
         self.sink.wants_structured_output()
+    }
+    fn wants_number_fields(&self) -> bool {
+        self.sink.wants_number_fields()
     }
     fn literal(&mut self, s: &str) {
         self.sink.literal(s);

@@ -6,7 +6,7 @@
 use super::{
     BorrowedFields, BuiltinHost, BuiltinHostCatalogIndex, BuiltinOptionKey, Catalog, DirectOutput,
     EffectiveOptions, FormatError, FormatField, FormatFieldKind, FormatSink, IcuFormatterCache,
-    ImplementationFailure, MessageFunctionError, NumberFormatOptions, NumberGrouping,
+    ImplementationFailure, InlineText, MessageFunctionError, NumberFormatOptions, NumberGrouping,
     NumberSelection, NumberValue, OwnedValue, PresentationOutput, ResolvedFormatted,
     ResolvedNumber, ResolvedPresentation, UnsupportedOperation, Value, ValueDirection, bad_operand,
     bad_option, emit_decimal, implementation_failure, numeric_source, unsupported_operation,
@@ -430,15 +430,31 @@ pub(super) fn emit_resolved_number(
     locale: &Locale,
     cache: &mut IcuFormatterCache,
     number: &ResolvedNumber,
+    collect_fields: bool,
     emit: impl FnOnce(&str, &[FormatField<'_>]),
 ) -> Result<(), FormatError> {
     match prepare_number(locale, cache, NumberInput::Operand(number))? {
         PreparedNumber::Text(text, layout) => {
-            emit_number_parts(&text, layout, |fields| emit(&text, fields));
+            if collect_fields {
+                emit_number_parts(&text, layout, |fields| emit(&text, fields));
+            } else {
+                emit(&text, &[]);
+            }
             Ok(())
         }
         PreparedNumber::Decimal(decimal, formatter) => {
-            emit_decimal(&formatter.format(&decimal), emit)
+            use writeable::Writeable;
+            let formatted = formatter.format(&decimal);
+            if collect_fields {
+                return emit_decimal(&formatted, emit);
+            }
+            let mut text = InlineText::new();
+            if formatted.write_to(&mut text).is_ok() {
+                emit(text.as_str(), &[]);
+            } else {
+                emit(&formatted.write_to_string(), &[]);
+            }
+            Ok(())
         }
     }
 }
@@ -1067,6 +1083,7 @@ mod tests {
             &locale,
             &mut IcuFormatterCache::default(),
             &number,
+            true,
             |text, fields| {
                 assert_eq!(text, "42,000 %");
                 assert!(
