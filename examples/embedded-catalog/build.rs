@@ -22,7 +22,9 @@ fn compile_catalogs() -> Result<(), Box<dyn Error>> {
     println!("cargo::rerun-if-changed=messages.rs");
     let out = PathBuf::from(env::var("OUT_DIR")?);
     let parent = read_catalog("fr")?;
-    check_inputs(&parent)?;
+    parent
+        .check_inputs(Messages::INPUTS)
+        .map_err(|error| format!("messages/fr.json and messages.rs disagree on inputs: {error}"))?;
     let regional = read_catalog("fr-CA")?;
     let issues = regional.unexpected_arguments(&parent);
     if !issues.is_empty() {
@@ -34,28 +36,6 @@ fn compile_catalogs() -> Result<(), Box<dyn Error>> {
 
     fs::write(out.join("fr.mfcat"), parent.compile_bytes()?)?;
     fs::write(out.join("fr-CA.mfcat"), regional.compile_bytes()?)?;
-    Ok(())
-}
-
-fn check_inputs(source: &CatalogBuilder) -> Result<(), Box<dyn Error>> {
-    let messages = source
-        .message_arguments()
-        .collect::<std::collections::BTreeMap<_, _>>();
-    for &(id, inputs) in Messages::INPUTS {
-        let Some(actual) = messages.get(id) else {
-            return Err(
-                format!("messages/fr.json is missing {id:?} declared in messages.rs").into(),
-            );
-        };
-        let mut expected = inputs.to_vec();
-        expected.sort_unstable();
-        if expected != *actual {
-            return Err(format!(
-                "message {id:?} reads {actual:?} but messages.rs declares {inputs:?}"
-            )
-            .into());
-        }
-    }
     Ok(())
 }
 

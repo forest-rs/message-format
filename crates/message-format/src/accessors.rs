@@ -40,9 +40,9 @@
 /// The declaration chooses the Rust types and parameter order. Parameter
 /// names must match MF2 inputs without the `$`. Method names `new`,
 /// `set_fuel`, `INPUTS` and `__formatter` are reserved. To check names at build
-/// time, include the same declaration in `build.rs` and compare
-/// `Labels::INPUTS` (ID and argument names in declaration order) with
-/// `CatalogBuilder::message_arguments()`. The macro itself does no I/O.
+/// time, include the same declaration in `build.rs` and call
+/// `builder.check_inputs(Labels::INPUTS)?` on the complete source catalog.
+/// The macro itself does no I/O.
 /// See the [embedded example](https://github.com/forest-rs/message-format/tree/main/examples/embedded-catalog).
 #[macro_export]
 macro_rules! messages {

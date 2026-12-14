@@ -45,7 +45,7 @@ let label = messages.items(42)?;
 
 The example declares Rust method names, parameter types and message IDs in
 [`messages.rs`](https://github.com/forest-rs/message-format/blob/main/examples/embedded-catalog/messages.rs). Its build script checks
-the declared names against `CatalogBuilder::message_arguments()`. The
+the full source catalog with `parent.check_inputs(Messages::INPUTS)?`. The
 `messages!` macro generates the methods and binds each message on its first
 call. The application chooses the Rust types because a placeholder can
 accept several kinds of value.

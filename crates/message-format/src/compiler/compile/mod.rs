@@ -36,7 +36,7 @@ mod frontend;
 mod interning;
 mod lowering;
 mod translation;
-pub use translation::UnexpectedArgument;
+pub use translation::{InputMismatch, UnexpectedArgument};
 
 pub use error::{CompileError, DiagnosticContext};
 use frontend::parse_message_parts;
