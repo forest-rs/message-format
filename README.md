@@ -40,15 +40,31 @@ regional catalog and finds `Aide` and `Articles : 42` in the French source catal
 let formatter = catalogs.formatter(&"fr-CA".parse()?)?;
 let mut messages = Messages::new(formatter);
 let greeting = messages.welcome("Ada")?;
-let label = messages.items(42)?;
+let mut label = String::new();
+messages.items_to(42, &mut label, None)?;
 ```
 
-The example declares Rust method names, parameter types and message IDs in
-[`messages.rs`](https://github.com/forest-rs/message-format/blob/main/examples/embedded-catalog/messages.rs). Its build script checks
-the full source catalog with `parent.check_inputs(Messages::INPUTS)?`. The
-`messages!` macro generates the methods and binds each message on its first
-call. The application chooses the Rust types because a placeholder can
-accept several kinds of value.
+The [build script](https://github.com/forest-rs/message-format/blob/main/examples/embedded-catalog/build.rs)
+generates the Rust methods from the French source catalog.
+
+```rust,ignore
+use message_format::compiler::RustMessages;
+
+let helpers = RustMessages::new("Messages")
+    .strip_prefix("cart.")
+    .argument_type("count", "i64")
+    .generate(&parent)?;
+fs::write(out.join("messages.rs"), helpers)?;
+```
+
+Use `include!(concat!(env!("OUT_DIR"), "/messages.rs"));` in the application.
+Arguments default to `&str` in alphabetical order by normalized name. The
+`messages!` macro binds each message on first use. The text method rejects
+incomplete output. Its `_to` companion reuses the same binding to stream
+to a string or a structured `FormatSink` with optional diagnostics.
+
+For full control over parameter order and types, write a `messages!`
+declaration by hand and check it with `parent.check_inputs(Messages::INPUTS)?`.
 
 The example's `build.rs` tracks two JSON files and compiles each to a separate
 `.mfcat` file in Cargo's `OUT_DIR`. The application embeds those bytes with

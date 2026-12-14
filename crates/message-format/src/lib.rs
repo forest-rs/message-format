@@ -24,9 +24,10 @@
 //! The application needs only the runtime, available with the default features.
 //!
 //! The [embedded catalog example](https://github.com/forest-rs/message-format/tree/main/examples/embedded-catalog)
-//! checks the application's declared argument names against the source catalog
-//! at build time. It generates typed methods such as `messages.welcome("Ada")`
-//! using [`messages!`].
+//! uses `compiler::RustMessages` to generate a [`messages!`] declaration from
+//! the source locale. Use `messages.welcome("Ada")` for strict text and
+//! `messages.welcome_to("Ada", &mut sink, None)` to stream structured output.
+//! You can also write the declaration yourself to control argument order.
 //!
 //! # Compile a message at runtime
 //!

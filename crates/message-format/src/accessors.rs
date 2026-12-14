@@ -53,7 +53,8 @@
 /// `set_fuel`, `INPUTS` and `__formatter` are reserved. To check names at build
 /// time, include the same declaration in `build.rs` and call
 /// `builder.check_inputs(Labels::INPUTS)?` on the complete source catalog.
-/// The macro itself does no I/O.
+/// The macro itself does no I/O. To generate this declaration in `build.rs`,
+/// use `message_format::compiler::RustMessages` with the `compile` feature.
 /// See the [embedded example](https://github.com/forest-rs/message-format/tree/main/examples/embedded-catalog).
 #[macro_export]
 macro_rules! messages {

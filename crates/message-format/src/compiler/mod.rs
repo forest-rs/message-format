@@ -126,12 +126,14 @@ pub use manifest::{
     FunctionSchema, FunctionSelectorKeyKind, ManifestParseError,
 };
 pub use resource::{MessageResource, ResourceInput, ResourceSpan};
+pub use rust::{RustMessageError, RustMessages};
 pub use semantic::{DetachedSourceSpan, SourceId, SourceInfo, SourceKind, SourceSpan};
 
 mod compile;
 mod emit;
 mod manifest;
 mod resource;
+mod rust;
 
 /// Semantic representation used between frontend analysis and bytecode lowering.
 pub mod semantic;
