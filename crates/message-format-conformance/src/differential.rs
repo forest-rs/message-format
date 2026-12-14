@@ -444,6 +444,26 @@ mod tests {
     }
 
     #[test]
+    fn string_parts_keep_the_formatting_locale_across_expression_forms() {
+        let result = observe(&DifferentialCase {
+            id: "string-parts".into(),
+            src: ".local $v = {|123|} {{{$x}{$v}{|123|}{$x :string}}}".into(),
+            locale: "fr-CA".into(),
+            bidi_isolation: "none".into(),
+            params: BTreeMap::from([("x".into(), serde_json::json!("123"))]),
+        });
+        assert!(result.errors.is_empty());
+        assert_eq!(result.output.as_deref(), Some("123123123123"));
+        assert_eq!(result.parts.len(), 4);
+        for part in result.parts {
+            assert_eq!(
+                part,
+                serde_json::json!({"type": "string", "value": "123", "locale": "fr-CA"})
+            );
+        }
+    }
+
+    #[test]
     fn bare_numbers_keep_their_fields_through_interpolation_and_local_reuse() {
         for n in [serde_json::json!(-12345), serde_json::json!(12345.5)] {
             let result = observe(&DifferentialCase {

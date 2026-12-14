@@ -322,6 +322,15 @@ pub trait Host {
     /// Catalog-specific data computed once and reused across format calls.
     type CatalogIndex;
 
+    /// Formatting locale for structured string expressions, if known.
+    ///
+    /// A bare string or literal expression uses this locale for its
+    /// [`FormattedValue::locale`] metadata. It implies no text direction.
+    /// Hosts that do not supply a locale leave the field empty.
+    fn locale(&self) -> Option<&crate::Locale> {
+        None
+    }
+
     /// Direction shared by the message and locale-formatted output, when known.
     ///
     /// Default isolation leaves left-to-right numbers and dates in a
@@ -482,6 +491,10 @@ pub trait Host {
 /// Delegating implementation for boxed hosts
 impl<H: Host + ?Sized> Host for Box<H> {
     type CatalogIndex = H::CatalogIndex;
+
+    fn locale(&self) -> Option<&crate::Locale> {
+        H::locale(self)
+    }
 
     fn locale_direction(&self) -> Option<FormatDirection> {
         H::locale_direction(self)
@@ -1694,7 +1707,9 @@ where
             let off = read_u32(catalog.code(), base + 1)?;
             let len = read_u32(catalog.code(), base + 5)?;
             with_isolation(sink, opcode == Opcode::OutExprIsolated, |sink| {
-                emit_expr_literal_slice(sink, catalog, off, len);
+                if let Some(text) = catalog.literal_opt(off, len) {
+                    emit_string_expression(sink, text, host);
+                }
             });
         }
         Opcode::OutVal | Opcode::OutValIsolated => {
@@ -2307,17 +2322,6 @@ fn emit_literal_slice<S: FormatSink + ?Sized>(sink: &mut S, catalog: &Catalog, o
     }
 }
 
-fn emit_expr_literal_slice<S: FormatSink + ?Sized>(
-    sink: &mut S,
-    catalog: &Catalog,
-    off: u32,
-    len: u32,
-) {
-    if let Some(text) = catalog.literal_opt(off, len) {
-        emit_string_expression(sink, text);
-    }
-}
-
 fn emit_markup<S: FormatSink + ?Sized>(
     sink: &mut S,
     catalog: &Catalog,
@@ -2384,7 +2388,7 @@ impl<'a> ValueView<'a> {
         }
     }
 
-    fn emit_expression<S: FormatSink + ?Sized>(self, sink: &mut S) {
+    fn emit_expression<S: FormatSink + ?Sized>(self, sink: &mut S, host: &impl Host) {
         match self {
             Self::Null => {}
             Self::Bool(v) => sink.expression(if v { "true" } else { "false" }),
@@ -2393,7 +2397,7 @@ impl<'a> ValueView<'a> {
                 sink.expression(rendered.as_str());
             }
             Self::Float(v) => sink.expression(&v.to_string()),
-            Self::Text(v) | Self::ExactText(v) => emit_string_expression(sink, v),
+            Self::Text(v) | Self::ExactText(v) => emit_string_expression(sink, v, host),
             Self::Fallback(v) => emit_fallback(sink, v),
             #[cfg(any(test, feature = "conformance"))]
             Self::ResolvedSelect(v) => sink.expression(v),
@@ -2491,12 +2495,13 @@ impl<'a> ValueView<'a> {
     }
 }
 
-fn emit_string_expression<S: FormatSink + ?Sized>(sink: &mut S, value: &str) {
+fn emit_string_expression<S: FormatSink + ?Sized>(sink: &mut S, value: &str, host: &impl Host) {
     if sink.wants_structured_output() {
+        let mut tag = super::builtin::InlineText::new();
         sink.formatted_value(&FormattedValue {
             kind: FormattedValueKind::String,
             value: Cow::Borrowed(value),
-            locale: None,
+            locale: host.locale().map(|locale| tag.locale(locale)),
             id: None,
             direction: None,
             fields: &[],
@@ -2660,7 +2665,12 @@ fn display_matches_case(value: &impl fmt::Display, case: &str) -> bool {
     writer.equal && writer.position == writer.expected.len()
 }
 
-fn emit_value_ref<S: FormatSink + ?Sized>(sink: &mut S, catalog: &Catalog, value: &Value<'_>) {
+fn emit_value_ref<S: FormatSink + ?Sized>(
+    sink: &mut S,
+    catalog: &Catalog,
+    value: &Value<'_>,
+    host: &impl Host,
+) {
     if sink.wants_structured_output() {
         let part = match value {
             Value::String(text) => Some((FormattedValueKind::String, Cow::Borrowed(text.text()))),
@@ -2689,7 +2699,7 @@ fn emit_value_ref<S: FormatSink + ?Sized>(sink: &mut S, catalog: &Catalog, value
     } else if let Some(view) = ValueView::from_value(value, catalog) {
         value
             .direction()
-            .emit(sink, |sink| view.emit_expression(sink));
+            .emit(sink, |sink| view.emit_expression(sink, host));
     }
 }
 
@@ -2767,7 +2777,7 @@ fn emit_output_value<H: Host, S: FormatSink + ?Sized>(
             None => SinkForward::new(sink),
         };
         if !host.format_default_to(catalog, index, value, &mut forwarded) {
-            emit_value_ref(&mut forwarded, catalog, value);
+            emit_value_ref(&mut forwarded, catalog, value, host);
         }
     });
 }
@@ -4032,9 +4042,9 @@ mod tests {
         let neg_inf = ValueView::Float(f64::NEG_INFINITY);
 
         let mut sink = String::new();
-        nan.emit_expression(&mut sink);
-        inf.emit_expression(&mut sink);
-        neg_inf.emit_expression(&mut sink);
+        nan.emit_expression(&mut sink, &NoopHost);
+        inf.emit_expression(&mut sink, &NoopHost);
+        neg_inf.emit_expression(&mut sink, &NoopHost);
         assert_eq!(
             sink,
             format!("{}{}{}", f64::NAN, f64::INFINITY, f64::NEG_INFINITY)
