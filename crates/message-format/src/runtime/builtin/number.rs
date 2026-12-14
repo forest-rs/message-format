@@ -5,12 +5,12 @@
 
 use super::{
     BorrowedFields, BuiltinHost, BuiltinHostCatalogIndex, BuiltinOptionKey, Catalog, DirectOutput,
-    EffectiveOptions, FormatError, FormatField, FormatFieldKind, FormatSink, IcuFormatterCache,
-    ImplementationFailure, InlineText, MessageFunctionError, NumberFormatOptions, NumberGrouping,
-    NumberSelection, NumberValue, OwnedValue, PresentationOutput, ResolvedFormatted,
-    ResolvedNumber, ResolvedPresentation, UnsupportedOperation, Value, ValueDirection, bad_operand,
-    bad_option, emit_decimal, implementation_failure, numeric_source, unsupported_operation,
-    value_text,
+    EffectiveOptions, FormatDirection, FormatError, FormatField, FormatFieldKind, FormatSink,
+    FormattedValue, FormattedValueKind, IcuFormatterCache, ImplementationFailure, InlineText,
+    MessageFunctionError, NumberFormatOptions, NumberGrouping, NumberSelection, NumberValue,
+    OwnedValue, PresentationOutput, ResolvedFormatted, ResolvedNumber, ResolvedPresentation,
+    UnsupportedOperation, Value, ValueDirection, bad_operand, bad_option, emit_decimal,
+    implementation_failure, numeric_source, unsupported_operation, value_text,
 };
 use crate::common::text::parse_number_literal;
 use crate::runtime::value::{NumberLayout, NumberNotation, NumberStyle};
@@ -58,6 +58,7 @@ impl BuiltinHost {
         value: i64,
         sink: &mut dyn FormatSink,
         direction: ValueDirection,
+        structured: bool,
     ) -> Result<(), FormatError> {
         let formatter = cached_decimal_formatter(
             &self.locale,
@@ -65,7 +66,13 @@ impl BuiltinHost {
             NumberGrouping::Auto,
             None,
         )?;
-        DirectOutput(sink, direction).write(&formatter.format(&Decimal::from(value)));
+        let decimal = Decimal::from(value);
+        let formatted = formatter.format(&decimal);
+        if structured {
+            NumberSource::Decimal(&formatted).emit(&self.locale, self.direction, direction, sink);
+        } else {
+            DirectOutput(sink, direction).write(&formatted);
+        }
         Ok(())
     }
 
@@ -426,37 +433,168 @@ fn render_number_text(
     }
 }
 
+/// A number borrowed for one [`FormatSink::formatted_number`] callback.
+///
+/// Read the metadata without requesting text, call [`Self::write_to`] to
+/// append the whole amount, or use [`Self::for_each_field`] for text and fields
+/// together. Each request renders independently. Values such as stored
+/// currencies and percentages may already have text from resolution.
+///
+/// ```
+/// use message_format::runtime::{FormatFieldKind, FormatOption, FormatSink, FormattedNumber};
+///
+/// struct Totals(String);
+///
+/// impl FormatSink for Totals {
+///     fn wants_structured_output(&self) -> bool { true }
+///     fn literal(&mut self, text: &str) { self.0.push_str(text); }
+///     fn expression(&mut self, text: &str) { self.0.push_str(text); }
+///     fn markup_open(&mut self, _: &str, _: &[FormatOption<'_>]) {}
+///     fn markup_close(&mut self, _: &str, _: &[FormatOption<'_>]) {}
+///
+///     fn formatted_number(&mut self, number: &FormattedNumber<'_>) {
+///         if number.id == Some("total") {
+///             number.for_each_field(|kind, text| {
+///                 if kind == FormatFieldKind::CURRENCY { self.0.push('['); }
+///                 self.0.push_str(text);
+///                 if kind == FormatFieldKind::CURRENCY { self.0.push(']'); }
+///             });
+///         } else {
+///             number.write_to(&mut self.0).unwrap();
+///         }
+///     }
+/// }
+/// ```
+#[derive(Debug)]
+pub struct FormattedNumber<'a> {
+    /// Resolved locale of this presentation.
+    pub locale: &'a str,
+    /// Explicit or inherited `u:id`, if present.
+    pub id: Option<&'a str>,
+    /// Resolved direction, or `None` for automatic or unknown direction.
+    pub direction: Option<FormatDirection>,
+    source: NumberSource<'a>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(super) enum NumberSource<'a> {
+    Decimal(&'a icu_decimal::FormattedDecimal<'a>),
+    Text(&'a str, NumberLayout),
+    Stored(&'a ResolvedFormatted),
+}
+
+impl NumberSource<'_> {
+    pub(super) fn emit(
+        self,
+        locale: &Locale,
+        default: Option<FormatDirection>,
+        direction: ValueDirection,
+        sink: &mut dyn FormatSink,
+    ) {
+        let mut tag = InlineText::new();
+        let locale = tag.locale(locale);
+        let number = FormattedNumber::new(&locale, direction.resolve_direction(default), self);
+        direction.emit(sink, |sink| sink.formatted_number(&number));
+    }
+}
+
+impl<'a> FormattedNumber<'a> {
+    pub(super) fn new(
+        locale: &'a str,
+        direction: Option<FormatDirection>,
+        source: NumberSource<'a>,
+    ) -> Self {
+        Self {
+            locale,
+            id: None,
+            direction,
+            source,
+        }
+    }
+
+    pub(crate) fn with_id(&'a self, id: &'a str) -> Self {
+        Self {
+            id: Some(id),
+            ..*self
+        }
+    }
+
+    /// Write the localized amount without collecting fields. Isolation
+    /// controls are separate sink events and are not part of this text.
+    pub fn write_to(&self, out: &mut (impl core::fmt::Write + ?Sized)) -> core::fmt::Result {
+        use writeable::Writeable;
+        match self.source {
+            NumberSource::Decimal(d) => d.write_to(out),
+            NumberSource::Text(text, _) => out.write_str(text),
+            NumberSource::Stored(v) => out.write_str(v.text()),
+        }
+    }
+
+    /// Visit each semantic field in display order. Concatenating the field
+    /// texts gives the same result as [`Self::write_to`], including literals.
+    /// Adjacent digits of the same field arrive together.
+    pub fn for_each_field(&self, mut visit: impl FnMut(FormatFieldKind<'_>, &str)) {
+        if let NumberSource::Decimal(d) = self.source {
+            super::visit_decimal(d, visit);
+        } else {
+            self.present(true, |value| {
+                for field in value.fields {
+                    visit(field.kind, &field.value);
+                }
+            });
+        }
+    }
+
+    #[inline]
+    pub(crate) fn present(&self, fields: bool, visit: impl FnOnce(&FormattedValue<'_>)) {
+        use writeable::Writeable;
+        let emit = |text: &str, fields: &[FormatField<'_>]| {
+            visit(&FormattedValue {
+                kind: FormattedValueKind::Number,
+                locale: Some(Cow::Borrowed(self.locale)),
+                id: self.id,
+                direction: self.direction,
+                value: Cow::Borrowed(text),
+                fields,
+            });
+        };
+        match self.source {
+            NumberSource::Stored(v) if fields => {
+                super::emit_resolved_parts(v, |f| emit(v.text(), f));
+            }
+            NumberSource::Stored(v) => emit(v.text(), &[]),
+            NumberSource::Text(text, layout) if fields => {
+                emit_number_parts(text, layout, |f| emit(text, f));
+            }
+            NumberSource::Text(text, _) => emit(text, &[]),
+            NumberSource::Decimal(d) if fields => {
+                emit_decimal(d, emit).expect("unbounded field collection cannot fail");
+            }
+            NumberSource::Decimal(d) => {
+                let mut text = InlineText::new();
+                if d.write_to(&mut text).is_ok() {
+                    emit(text.as_str(), &[]);
+                } else {
+                    emit(&d.write_to_string(), &[]);
+                }
+            }
+        }
+    }
+}
+
 pub(super) fn emit_resolved_number(
     locale: &Locale,
     cache: &mut IcuFormatterCache,
     number: &ResolvedNumber,
-    collect_fields: bool,
-    emit: impl FnOnce(&str, &[FormatField<'_>]),
+    emit: impl FnOnce(NumberSource<'_>),
 ) -> Result<(), FormatError> {
     match prepare_number(locale, cache, NumberInput::Operand(number))? {
-        PreparedNumber::Text(text, layout) => {
-            if collect_fields {
-                emit_number_parts(&text, layout, |fields| emit(&text, fields));
-            } else {
-                emit(&text, &[]);
-            }
-            Ok(())
-        }
+        PreparedNumber::Text(text, layout) => emit(NumberSource::Text(&text, layout)),
         PreparedNumber::Decimal(decimal, formatter) => {
-            use writeable::Writeable;
-            let formatted = formatter.format(&decimal);
-            if collect_fields {
-                return emit_decimal(&formatted, emit);
-            }
-            let mut text = InlineText::new();
-            if formatted.write_to(&mut text).is_ok() {
-                emit(text.as_str(), &[]);
-            } else {
-                emit(&formatted.write_to_string(), &[]);
-            }
-            Ok(())
+            emit(NumberSource::Decimal(&formatter.format(&decimal)));
         }
     }
+    Ok(())
 }
 
 enum PreparedNumber<'a> {
@@ -1083,19 +1221,23 @@ mod tests {
             &locale,
             &mut IcuFormatterCache::default(),
             &number,
-            true,
-            |text, fields| {
-                assert_eq!(text, "42,000 %");
-                assert!(
-                    fields
-                        .iter()
-                        .any(|field| field.kind == FormatFieldKind::DECIMAL && field.value == ",")
-                );
-                assert!(
-                    !fields
-                        .iter()
-                        .any(|field| field.kind == FormatFieldKind::GROUP)
-                );
+            |source| {
+                let number = FormattedNumber::new("de-DE", None, source);
+                number.present(true, |value| {
+                    assert_eq!(value.value, "42,000 %");
+                    let fields = value.fields;
+                    assert!(
+                        fields
+                            .iter()
+                            .any(|field| field.kind == FormatFieldKind::DECIMAL
+                                && field.value == ",")
+                    );
+                    assert!(
+                        !fields
+                            .iter()
+                            .any(|field| field.kind == FormatFieldKind::GROUP)
+                    );
+                });
             },
         )
         .expect("formatted");
