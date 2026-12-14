@@ -119,7 +119,8 @@ impl<'a> MessageFormatter<'a> {
         })
     }
 
-    /// Set the maximum number of VM instructions per format operation.
+    /// Set the VM fuel budget per format operation. Each instruction costs one
+    /// unit, plus one per key compared within a literal match table.
     pub fn set_fuel(&mut self, fuel: Option<u64>) {
         self.inner.set_fuel(fuel);
     }

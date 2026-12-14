@@ -19,6 +19,8 @@ use message_format::runtime::{
     vm,
 };
 
+mod selector_fixture;
+
 trait RuntimeFormatExt<H: Host> {
     fn format_for_bench(
         &mut self,
@@ -1842,8 +1844,41 @@ fn bench_changing_arguments(c: &mut Criterion) {
     group.finish();
 }
 
+fn bench_match_rows(c: &mut Criterion) {
+    let mut group = c.benchmark_group("format/two_selectors");
+    for &rows in selector_fixture::SIZES {
+        let catalog = compile_catalog(&selector_fixture::build_two_selector_source(rows));
+        let mut formatter = Formatter::new(&catalog, NoopHost).expect("formatter");
+        let message = formatter.resolve("main").expect("message");
+        let last = rows - 2;
+        for (case, x, y, expected) in [
+            ("first", 0, 0, "hello"),
+            ("last", last, last, "hello"),
+            ("miss", rows, rows, "fallback"),
+            ("second_miss", last, rows, "fallback"),
+        ] {
+            let args = [
+                (arg_id(&catalog, "x"), Value::from(format!("k{x}"))),
+                (arg_id(&catalog, "y"), Value::from(format!("v{y}"))),
+            ];
+            let mut text = formatter.format_for_bench(message, &args).expect("format");
+            assert_eq!(text, expected, "{case} in a {rows}-row match");
+            let mut run = || {
+                text.clear();
+                formatter
+                    .format_to(message, black_box(&args), &mut text, None)
+                    .expect("format");
+                black_box(&text);
+            };
+            group.bench_function(BenchmarkId::new(case, rows), |b| b.iter(&mut run));
+        }
+    }
+    group.finish();
+}
+
 criterion_group!(
     benches,
+    bench_match_rows,
     bench_named_arguments,
     bench_changing_arguments,
     bench_formatting,

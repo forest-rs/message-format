@@ -15,6 +15,7 @@ use message_format::compiler::{
 use message_format::runtime::Catalog;
 
 mod catalog_fixture;
+mod selector_fixture;
 use catalog_fixture::{CASES, CatalogFixture};
 
 fn build_mixed_catalog(message_count: usize) -> Vec<u8> {
@@ -140,8 +141,23 @@ fn bench_string_id(c: &mut Criterion) {
     group.finish();
 }
 
+fn bench_match_load(c: &mut Criterion) {
+    let mut group = c.benchmark_group("load/two_selectors");
+    for &rows in selector_fixture::SIZES {
+        let source = selector_fixture::build_two_selector_source(rows);
+        let bytes = message_format::compiler::compile_str(&source).expect("valid match");
+        // Model an embedded catalog without timing a buffer copy.
+        let bytes: &'static [u8] = bytes.leak();
+        group.bench_function(BenchmarkId::from_parameter(rows), |b| {
+            b.iter(|| Catalog::from_static(black_box(bytes)).expect("load succeeds"));
+        });
+    }
+    group.finish();
+}
+
 criterion_group!(
     benches,
+    bench_match_load,
     bench_catalog_load,
     bench_mixed_catalog_load,
     bench_string_id

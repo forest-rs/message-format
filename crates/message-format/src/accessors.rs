@@ -66,7 +66,7 @@ macro_rules! messages {
                 Self { __formatter: formatter, $($method: ::core::option::Option::None,)* }
             }
 
-            /// Set the maximum number of VM instructions per call.
+            /// Set the VM fuel budget per call, including table key comparisons.
             pub fn set_fuel(&mut self, fuel: ::core::option::Option<u64>) {
                 self.__formatter.set_fuel(fuel);
             }

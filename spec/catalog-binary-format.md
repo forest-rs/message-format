@@ -113,6 +113,37 @@ inherits the enclosing fallback. Wider slots or string IDs use the general
 select sequence. Existing catalogs remain readable. Readers that predate
 `0x34` reject it as an unknown opcode.
 
+#### Literal match table
+
+`CaseTable` (`0x35`) compares the active selector against a column of
+primary keys. The first match selects a row. The VM then compares that
+row's secondary keys against the named local slots in order, using the
+same comparison as `JmpIfLocalMiss`. A missing primary key or the first
+secondary mismatch selects the fallback. The VM emits exactly one literal
+event and continues after the table. The value stack and active selector
+are unchanged. The instruction costs one fuel unit plus one per key examined.
+
+All integers are unsigned and little-endian. The four-byte header includes
+the opcode. The counts below exclude the fallback.
+
+| Item, in wire order | Encoding |
+| --- | --- |
+| Header | `0x35`, `u8` secondary column count C, `u16` row count R |
+| Secondary local slots | C × `u16` |
+| Primary key IDs in `STRL` | R × `u16` |
+| Secondary key IDs in `STRL` | R × C × `u16`, row-major |
+| Row literals, then fallback | (R + 1) × (three-byte offset, one-byte length) in `LITS` |
+
+The total instruction width is `8 + 2*C + R*(6 + 2*C)` bytes. Only the
+opcode is an instruction boundary. All key IDs and UTF-8 slice boundaries
+must be valid, and every secondary slot must be initialized. With zero
+secondary columns a primary hit immediately emits that row's literal.
+
+The compiler uses this layout for multiple literal arms with a shared
+literal fallback. Each secondary test must be a checked, optionless string
+local with a single key and an inherited miss. General branches handle
+other bodies, projections, fallback paths and operands too large to encode.
+
 ### `FUNC` (optional)
 
 - `u32 func_count`
