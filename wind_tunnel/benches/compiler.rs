@@ -14,6 +14,7 @@ use message_format_resource_json::{JsonProfile, parse_json_resource};
 use message_format_resource_toml::parse_resource_toml;
 
 mod catalog_fixture;
+mod selector_fixture;
 use catalog_fixture::{CASES, CatalogFixture};
 
 fn build_raw_match_source(variant_count: usize) -> String {
@@ -27,16 +28,6 @@ fn build_raw_match_source(variant_count: usize) -> String {
         source.push_str("}}\n");
     }
     source.push_str(" * {{fallback}}\n");
-    source
-}
-
-fn build_two_selector_source(row_count: usize) -> String {
-    let mut source = String::from(".input {$x :string}\n.input {$y :string}\n.match $x $y\n");
-    // Distinct prefixes force a separate second-level dispatch for each row.
-    for index in 0..row_count - 1 {
-        source.push_str(&format!("k{index} v{index} {{{{hello}}}}\n"));
-    }
-    source.push_str("* * {{fallback}}");
     source
 }
 
@@ -92,7 +83,12 @@ fn bench_single_message(
 
 fn bench_message_compile(c: &mut Criterion) {
     bench_single_message(c, "raw_match", &[8, 64, 256], build_raw_match_source);
-    bench_single_message(c, "two_selectors", &[8, 64, 256], build_two_selector_source);
+    bench_single_message(
+        c,
+        "two_selectors",
+        selector_fixture::SIZES,
+        selector_fixture::build_two_selector_source,
+    );
     bench_single_message(
         c,
         "raw_message_declarations",
