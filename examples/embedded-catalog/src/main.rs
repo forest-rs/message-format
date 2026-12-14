@@ -3,7 +3,7 @@
 
 //! Decode the embedded catalogs once and borrow them for each request.
 
-include!("../messages.rs");
+include!(concat!(env!("OUT_DIR"), "/messages.rs"));
 
 use std::error::Error;
 
@@ -27,7 +27,9 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut messages = Messages::new(catalogs.formatter(&"fr-CA".parse()?)?);
     println!("{}", messages.welcome("Ada")?);
     println!("{}", messages.help()?);
-    println!("{}", messages.items(42)?);
+    let mut label = String::new();
+    messages.items_to(42, &mut label, None)?;
+    println!("{label}");
     Ok(())
 }
 
@@ -43,6 +45,10 @@ fn regional_catalog_overrides_only_its_own_messages() -> Result<(), Box<dyn Erro
         assert_eq!(messages.welcome("Ada")?, welcome);
         assert_eq!(messages.help()?, "Aide");
         assert_eq!(messages.items(42)?, "Articles : 42");
+        let mut output = String::new();
+        messages.welcome_to("Ada", &mut output, None)?;
+        messages.help_to(&mut output, None)?;
+        assert_eq!(output, format!("{welcome}Aide"));
     }
     Ok(())
 }
@@ -51,7 +57,7 @@ fn regional_catalog_overrides_only_its_own_messages() -> Result<(), Box<dyn Erro
 fn messages_reuse_bindings_across_calls_and_recover_after_errors() -> Result<(), Box<dyn Error>> {
     let catalogs = load()?;
     let mut messages = Messages::new(catalogs.formatter(&"fr".parse()?)?);
-    assert_eq!(Messages::INPUTS[0], ("welcome", &["name"][..]));
+    assert!(Messages::INPUTS.contains(&("welcome", &["name"][..])));
     messages.set_fuel(Some(0));
     assert!(messages.welcome("Ada").is_err());
     messages.set_fuel(None);

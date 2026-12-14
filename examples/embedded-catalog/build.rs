@@ -5,10 +5,8 @@
 
 use std::{env, error::Error, fs, path::PathBuf, process::ExitCode};
 
-use message_format::compiler::CatalogBuilder;
+use message_format::compiler::{CatalogBuilder, RustMessages};
 use message_format_resource_json::parse_flat_json_resource;
-
-include!("messages.rs");
 
 fn main() -> ExitCode {
     if let Err(error) = compile_catalogs() {
@@ -19,12 +17,12 @@ fn main() -> ExitCode {
 }
 
 fn compile_catalogs() -> Result<(), Box<dyn Error>> {
-    println!("cargo::rerun-if-changed=messages.rs");
     let out = PathBuf::from(env::var("OUT_DIR")?);
     let parent = read_catalog("fr")?;
-    parent
-        .check_inputs(Messages::INPUTS)
-        .map_err(|error| format!("messages/fr.json and messages.rs disagree on inputs: {error}"))?;
+    let helpers = RustMessages::new("Messages")
+        .strip_prefix("cart.")
+        .argument_type("count", "i64")
+        .generate(&parent)?;
     let regional = read_catalog("fr-CA")?;
     let issues = regional.unexpected_arguments(&parent);
     if !issues.is_empty() {
@@ -34,6 +32,7 @@ fn compile_catalogs() -> Result<(), Box<dyn Error>> {
         return Err("check the argument names in the regional translations".into());
     }
 
+    fs::write(out.join("messages.rs"), helpers)?;
     fs::write(out.join("fr.mfcat"), parent.compile_bytes()?)?;
     fs::write(out.join("fr-CA.mfcat"), regional.compile_bytes()?)?;
     Ok(())
