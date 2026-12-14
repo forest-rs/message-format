@@ -444,6 +444,35 @@ mod tests {
     }
 
     #[test]
+    fn bare_numbers_keep_their_fields_through_interpolation_and_local_reuse() {
+        for n in [serde_json::json!(-12345), serde_json::json!(12345.5)] {
+            let result = observe(&DifferentialCase {
+                id: "numeric-parts".into(),
+                src: ".local $v = {$n} {{{$n}{$v}{$n :number}}}".into(),
+                locale: "fr-FR".into(),
+                bidi_isolation: "none".into(),
+                params: BTreeMap::from([("n".into(), n)]),
+            });
+            assert!(result.errors.is_empty());
+            let [direct, local, annotated] = result.parts.as_slice() else {
+                panic!("expected three number parts, got {:?}", result.parts);
+            };
+            assert_eq!(direct, annotated);
+            assert_eq!(local, annotated);
+            assert_eq!(direct["type"], "number");
+            assert_eq!(direct["locale"], "fr-FR");
+            assert_eq!(direct["dir"], "ltr");
+            let fields = direct["parts"].as_array().unwrap();
+            assert!(fields.iter().any(|field| field["type"] == "group"));
+            let text: String = fields
+                .iter()
+                .map(|f| f["value"].as_str().unwrap())
+                .collect();
+            assert_eq!(result.output.unwrap(), text.repeat(3));
+        }
+    }
+
+    #[test]
     fn part_ids_follow_their_source_across_reuse_and_overrides() {
         fn ids(result: &DifferentialObservation) -> Vec<&str> {
             result
@@ -594,13 +623,15 @@ mod tests {
 
     #[test]
     fn isolation_surrounds_the_same_parts_and_diagnostics() {
-        for src in [
-            "Total {$x}",
-            ".input {$x :number} {{Total {$x}}}",
-            ".local $d = {|2024-02-20| :date} {{Day {$d}}}",
-            "Hello {$missing}",
-            "Hello {|world|}",
-            "Hello {world :string u:dir=inherit}",
+        // Bare arguments still use first-strong isolation even when the
+        // formatter supplies a direction on the resulting numeric part.
+        for (src, expect_isolation) in [
+            ("Total {$x}", true),
+            (".input {$x :number} {{Total {$x}}}", false),
+            (".local $d = {|2024-02-20| :date} {{Day {$d}}}", false),
+            ("Hello {$missing}", true),
+            ("Hello {|world|}", true),
+            ("Hello {world :string u:dir=inherit}", true),
         ] {
             let mut case = DifferentialCase {
                 id: "isolation".to_string(),
@@ -619,7 +650,8 @@ mod tests {
             assert_eq!(plain.phase, DifferentialPhase::Format, "{src}");
             assert_eq!(plain.parts.len(), 2, "{src}");
             assert_eq!(isolated.errors, plain.errors, "{src}");
-            if plain.parts[1]["dir"] == "ltr" {
+            if !expect_isolation {
+                assert_eq!(plain.parts[1]["dir"], "ltr");
                 assert_eq!(isolated.parts, plain.parts, "{src}");
                 continue;
             }
