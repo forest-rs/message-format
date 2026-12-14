@@ -70,7 +70,8 @@ toml = { default-features = false, features = [
 ], optional = true, version = "1" }
 
 [package.metadata.docs.rs]
-all-features = true
+# Keep the WG test host and its value variants out of application docs.
+features = ["compile", "profiling", "sync"]
 
 [lints]
 workspace = true
