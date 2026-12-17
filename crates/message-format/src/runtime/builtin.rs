@@ -451,7 +451,7 @@ impl BuiltinHostCatalogIndex {
 ///
 /// Pass [`Self::new`]'s result to [`crate::runtime::Formatter::new`] to use
 /// these functions with runtime arguments. The host locale controls both
-/// plural selection and presentation, even when [`crate::runtime::MultiFormatter::new`]
+/// plural selection and presentation, even when [`crate::runtime::Formatter::from_catalogs`]
 /// searches several catalogs. For translations in different languages use
 /// [`crate::CatalogSet::formatter`] to select plurals in each message's language.
 ///

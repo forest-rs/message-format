@@ -130,19 +130,6 @@ fn stored_value<'a>(
         .ok_or(FormatError::Trap(Trap::InvalidValueIndex))
 }
 
-/// Resolved message handle for repeated formatting.
-///
-/// Get one from [`crate::runtime::Formatter::resolve`].
-/// Pass it to [`crate::runtime::Formatter::format_to`] with the same catalog.
-///
-/// A handle identifies executable code within its catalog. Different message
-/// IDs can resolve to equal handles when they share a program. Keep the
-/// original message ID for diagnostics or source lookup.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct MessageHandle {
-    pub(crate) entry_pc: u32,
-}
-
 /// Options passed to [`Host::call`] for a single function invocation.
 ///
 /// Use [`Catalog::string_id`] to find the key for [`Self::get`].
@@ -308,16 +295,6 @@ impl<'a> IntoIterator for FunctionOptions<'a> {
 
     fn into_iter(self) -> Self::IntoIter {
         self.iter()
-    }
-}
-
-impl MessageHandle {
-    /// Resolve a message id directly from a catalog.
-    pub fn from_catalog(catalog: &Catalog, message_id: &str) -> Result<Self, FormatError> {
-        let entry_pc = catalog
-            .message_pc(message_id)
-            .ok_or_else(|| FormatError::UnknownMessageId(message_id.to_string()))?;
-        Ok(Self { entry_pc })
     }
 }
 

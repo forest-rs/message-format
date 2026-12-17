@@ -14,7 +14,7 @@ use icu_locale_core::Locale;
 use message_format::compiler::compile_str;
 use message_format::runtime::{
     Args, BuiltinHost, Catalog, FormatError, FormatSink, Formatter, Host, HostFn, MessageArgs,
-    MessageHandle, MultiFormatter, NoopHost, Value,
+    MessageHandle, NoopHost, Value,
     catalog::{FuncEntry, MessageEntry, build_catalog, build_catalog_with_funcs},
     vm,
 };
@@ -980,7 +980,7 @@ fn bench_formatting(c: &mut Criterion) {
     ] {
         let args = message_args(catalog, &[("amount", Value::Int(42))]);
         let host = BuiltinHost::new(&en_us).expect("host");
-        let mut formatter = MultiFormatter::new([catalog], host).expect("formatter");
+        let mut formatter = Formatter::from_catalogs([catalog], host).expect("formatter");
         let message = formatter.resolve("main").expect("message");
         let mut sink = CountingSink::default();
         icu_group.bench_function(format!("direct_{name}_en-US"), |b| {
@@ -1023,7 +1023,8 @@ fn bench_formatting(c: &mut Criterion) {
     );
     {
         let host = BuiltinHost::new(&en_us).expect("host");
-        let mut formatter = MultiFormatter::new([&icu_datetime_catalog], host).expect("formatter");
+        let mut formatter =
+            Formatter::from_catalogs([&icu_datetime_catalog], host).expect("formatter");
         let message = formatter.resolve("main").expect("message");
         let mut sink = CountingSink::default();
         icu_group.bench_function("direct_datetime_fractional_en-US", |b| {
@@ -1047,7 +1048,7 @@ fn bench_formatting(c: &mut Criterion) {
         ("datetime", &icu_datetime_catalog, &icu_datetime_args),
     ] {
         let host = BuiltinHost::new(&en_us).expect("host");
-        let mut formatter = MultiFormatter::new([catalog], host).expect("formatter");
+        let mut formatter = Formatter::from_catalogs([catalog], host).expect("formatter");
         let message = formatter.resolve("main").expect("message");
         let mut sink = CountingSink::default();
         icu_group.bench_function(format!("direct_{name}_en-US"), |b| {
@@ -1103,7 +1104,7 @@ fn bench_formatting(c: &mut Criterion) {
     });
     icu_group.bench_function("money_dynamic_currency_en-US", |b| {
         let host = BuiltinHost::new(&en_us).expect("host");
-        let mut formatter = MultiFormatter::new([&money_catalog], host).expect("formatter");
+        let mut formatter = Formatter::from_catalogs([&money_catalog], host).expect("formatter");
         let message = formatter.resolve("main").expect("message");
         let mut sink = CountingSink::default();
         b.iter(|| {

@@ -44,7 +44,7 @@ fn strict_text(
 #[derive(Debug, Clone, Copy)]
 pub struct ResolvedMessage<'a> {
     catalog: &'a Catalog,
-    handle: runtime::MultiMessageHandle,
+    handle: runtime::MessageHandle,
 }
 
 impl<'a> ResolvedMessage<'a> {
@@ -76,7 +76,7 @@ impl<'a> ResolvedMessage<'a> {
     fn checked_handle(
         self,
         formatter: &Formatter<'_>,
-    ) -> Result<runtime::MultiMessageHandle, FormatError> {
+    ) -> Result<runtime::MessageHandle, FormatError> {
         let entry = formatter.inner.indexed_catalog_for(self.handle)?;
         if !core::ptr::eq(self.catalog, entry.translation) {
             return Err(FormatError::Trap(runtime::Trap::InvalidCatalogIndex));
@@ -104,7 +104,7 @@ impl<'a> ResolvedMessage<'a> {
 /// enabling this feature if it constructs its own formatter.
 #[derive(Debug)]
 pub struct Formatter<'a> {
-    inner: runtime::MultiFormatter<'a, alloc::boxed::Box<runtime::BuiltinHost>, &'a Catalog>,
+    inner: runtime::Engine<'a, alloc::boxed::Box<runtime::BuiltinHost>, &'a Catalog>,
 }
 
 impl<'a> Formatter<'a> {
@@ -171,7 +171,7 @@ impl<'a> Formatter<'a> {
         locale: &Locale,
     ) -> Result<Self, FormatError> {
         let host = alloc::boxed::Box::new(runtime::BuiltinHost::new(locale)?);
-        let inner = runtime::MultiFormatter::new_with_index(catalogs, host, |host, entry| {
+        let inner = runtime::Engine::new_with_index(catalogs, host, |host, entry| {
             Ok(runtime::IndexedCatalog {
                 catalog: &entry.raw,
                 index: host.index_translation(&entry.raw, entry.locale())?,

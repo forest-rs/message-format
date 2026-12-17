@@ -49,6 +49,8 @@ These calls can still compile and produce different results.
 - Import `Formatter`, `Value`, `OwnedValue`, errors and
   `locale_fallback_candidates` from the crate root. `MessageFormatter` is now
   `Formatter`. Use `catalog.formatter(&locale)` for a single catalog.
+- For custom hosts, use `runtime::Formatter::from_catalogs` in place of
+  `MultiFormatter::new`. Both constructors use `MessageHandle`.
 - Import `FormatSink`, `DiagnosticsSink` and structured output types from
   `message_format::parts`.
 - Add a catch-all arm when matching `CompileError`, `CatalogError`,

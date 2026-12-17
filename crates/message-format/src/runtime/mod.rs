@@ -166,8 +166,8 @@ pub use error::{
     UnsupportedOperation,
 };
 #[cfg(feature = "icu")]
-pub(crate) use formatter::IndexedCatalog;
-pub use formatter::{Formatter, MultiFormatter, MultiMessageHandle};
+pub(crate) use formatter::{Engine, IndexedCatalog};
+pub use formatter::{Formatter, MessageHandle};
 pub use schema::{FuncEntry, MessageEntry, Opcode};
 #[cfg(any(test, feature = "conformance"))]
 pub use value::ResolvedSelect;
@@ -176,7 +176,7 @@ pub use value::{ResolvedFormatted, ResolvedNumber};
 pub use vm::{
     DiagnosticsSink, ExpressionWriter, FormatDirection, FormatField, FormatFieldKind, FormatOption,
     FormatSink, FormattedValue, FormattedValueKind, FunctionOptions, Host, HostFn, MarkupKind,
-    MessageHandle, NoopHost,
+    NoopHost,
 };
 
 /// Catalog decoding and verification.
