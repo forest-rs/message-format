@@ -101,7 +101,7 @@ impl<const N: usize> PreparedMessage<'_, N> {
             ids: &self.ids,
             values,
         };
-        formatter.inner.format_to(handle, &args, sink, diagnostics)
+        formatter.inner.stream_to(handle, &args, sink, diagnostics)
     }
 }
 

@@ -18,7 +18,7 @@ pub(crate) fn format<H: Host>(
     args: &dyn Args,
 ) -> Result<String, FormatError> {
     let mut out = String::new();
-    formatter.format_to(message, args, &mut out, None)?;
+    formatter.stream_to(message, args, &mut out, None)?;
     Ok(out)
 }
 
@@ -39,12 +39,12 @@ pub(crate) fn format_with_diagnostics_by_id<H: Host>(
     let message = formatter.resolve(message_id)?;
     let mut out = String::new();
     let mut errors = vec![];
-    formatter.format_to(message, args, &mut out, Some(&mut errors))?;
+    formatter.stream_to(message, args, &mut out, Some(&mut errors))?;
     Ok(FormatOutput { value: out, errors })
 }
 
 #[cfg(test)]
-pub(crate) fn format_to_by_id<H: Host>(
+pub(crate) fn stream_to_by_id<H: Host>(
     formatter: &mut Executor<'_, H>,
     message_id: &str,
     args: &dyn Args,
@@ -52,6 +52,6 @@ pub(crate) fn format_to_by_id<H: Host>(
 ) -> Result<Vec<FormatError>, FormatError> {
     let message = formatter.resolve(message_id)?;
     let mut errors = vec![];
-    formatter.format_to(message, args, sink, Some(&mut errors))?;
+    formatter.stream_to(message, args, sink, Some(&mut errors))?;
     Ok(errors)
 }

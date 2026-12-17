@@ -16,7 +16,7 @@ use crate::runtime::{
 /// Execute catalog messages with caller-provided arguments and host functions.
 ///
 /// Use [`Self::new`] to bind a [`Program`] to a [`Host`]. Pass the result
-/// of [`Self::resolve`] to [`Self::format_to`] with [`MessageArgs`].
+/// of [`Self::resolve`] to [`Self::stream_to`] with [`MessageArgs`].
 ///
 /// This example assumes a loaded catalog whose `"main"` message invokes a host
 /// function and formats its result. A [`String`](alloc::string::String) collects
@@ -30,7 +30,7 @@ use crate::runtime::{
 /// let mut formatter = Executor::new(catalog, host)?;
 /// let message = formatter.resolve("main")?;
 /// let mut out = String::new();
-/// formatter.format_to(message, &[], &mut out, None)?;
+/// formatter.stream_to(message, &[], &mut out, None)?;
 /// # Ok(out)
 /// # }
 /// ```
@@ -117,14 +117,14 @@ impl<'a, H: Host> Executor<'a, H> {
     ///
     /// Use a handle from this executor. Argument IDs are local to the catalog
     /// that supplied the message. Use [`Self::args_for`] to bind them there.
-    pub fn format_to<S: FormatSink + ?Sized>(
+    pub fn stream_to<S: FormatSink + ?Sized>(
         &mut self,
         message: MessageHandle,
         args: &dyn Args,
         sink: &mut S,
         diagnostics: Option<&mut dyn DiagnosticsSink>,
     ) -> Result<(), FormatError> {
-        self.inner.format_to(message, args, sink, diagnostics)
+        self.inner.stream_to(message, args, sink, diagnostics)
     }
 }
 
@@ -133,7 +133,7 @@ impl<'a, H: Host> Executor<'a, H> {
 /// Reuse only with its original executor. Several IDs can share an entry
 /// point, so retain the authored ID separately for diagnostics.
 /// Obtain it from [`Executor::resolve`]. Use [`Executor::args_for`]
-/// to bind names in the selected catalog, then call [`Executor::format_to`].
+/// to bind names in the selected catalog, then call [`Executor::stream_to`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MessageHandle {
     catalog_idx: u32,
@@ -285,7 +285,7 @@ impl<'a, H: Host, L> Engine<'a, H, L> {
             .ok_or(FormatError::Trap(Trap::InvalidCatalogIndex))
     }
 
-    pub(crate) fn format_to<S: FormatSink + ?Sized>(
+    pub(crate) fn stream_to<S: FormatSink + ?Sized>(
         &mut self,
         message: MessageHandle,
         args: &dyn Args,
@@ -409,7 +409,7 @@ mod tests {
         let mut mf = mf;
         let mut sink = String::new();
         assert_eq!(
-            mf.format_to(
+            mf.stream_to(
                 bad_handle,
                 &vec![] as &Vec<(u32, Value<'_>)>,
                 &mut sink,
@@ -444,7 +444,7 @@ mod tests {
 
         let mut sink = String::new();
         let mut diagnostics = vec![];
-        mf.format_to(handle, &args, &mut sink, Some(&mut diagnostics))
+        mf.stream_to(handle, &args, &mut sink, Some(&mut diagnostics))
             .unwrap();
         assert!(diagnostics.is_empty());
         assert_eq!(sink, "world");
@@ -464,7 +464,7 @@ mod tests {
         let message = formatter.resolve("main").unwrap();
         let mut first = String::new();
         formatter
-            .format_to(message, &vec![] as &Vec<(u32, Value<'_>)>, &mut first, None)
+            .stream_to(message, &vec![] as &Vec<(u32, Value<'_>)>, &mut first, None)
             .unwrap();
         let values_capacity = formatter.inner.vm.values.capacity();
         let stack_capacity = formatter.inner.vm.stack.capacity();
@@ -478,7 +478,7 @@ mod tests {
 
         let mut second = String::new();
         formatter
-            .format_to(
+            .stream_to(
                 message,
                 &vec![] as &Vec<(u32, Value<'_>)>,
                 &mut second,
@@ -520,7 +520,7 @@ mod tests {
         let second = formatter.resolve("second").unwrap();
         let mut sink = String::new();
         formatter
-            .format_to(first, &vec![] as &Vec<(u32, Value<'_>)>, &mut sink, None)
+            .stream_to(first, &vec![] as &Vec<(u32, Value<'_>)>, &mut sink, None)
             .unwrap();
         let values_capacity = formatter.inner.vm.values.capacity();
         let stack_capacity = formatter.inner.vm.stack.capacity();
@@ -535,7 +535,7 @@ mod tests {
         formatter.set_fuel(Some(2));
         assert_eq!(
             formatter
-                .format_to(second, &vec![] as &Vec<(u32, Value<'_>)>, &mut sink, None)
+                .stream_to(second, &vec![] as &Vec<(u32, Value<'_>)>, &mut sink, None)
                 .unwrap_err(),
             FormatError::Trap(Trap::FuelExhausted)
         );
@@ -548,7 +548,7 @@ mod tests {
 
         formatter.set_fuel(None);
         formatter
-            .format_to(second, &vec![] as &Vec<(u32, Value<'_>)>, &mut sink, None)
+            .stream_to(second, &vec![] as &Vec<(u32, Value<'_>)>, &mut sink, None)
             .expect("rerun after clearing fuel");
         assert!(formatter.inner.vm.values.is_empty());
         assert!(formatter.inner.vm.stack.is_empty());
@@ -581,7 +581,7 @@ mod tests {
         let second_handle = formatter.resolve("second").unwrap();
         let mut sink = String::new();
         formatter
-            .format_to(
+            .stream_to(
                 first_handle,
                 &vec![] as &Vec<(u32, Value<'_>)>,
                 &mut sink,
@@ -594,7 +594,7 @@ mod tests {
         formatter.set_fuel(Some(1));
         assert_eq!(
             formatter
-                .format_to(
+                .stream_to(
                     second_handle,
                     &vec![] as &Vec<(u32, Value<'_>)>,
                     &mut sink,
@@ -608,7 +608,7 @@ mod tests {
         sink.clear();
         formatter.set_fuel(None);
         formatter
-            .format_to(
+            .stream_to(
                 second_handle,
                 &vec![] as &Vec<(u32, Value<'_>)>,
                 &mut sink,

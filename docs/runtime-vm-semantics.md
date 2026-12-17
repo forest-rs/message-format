@@ -23,7 +23,7 @@ The VM executes validated catalog bytecode with:
 Pipeline:
 1. `Program::from_bytes` decodes and verifies catalog structure.
 2. `Executor::resolve` maps message id to entry PC.
-3. `Executor::format_to` executes from entry PC to `OP_HALT`.
+3. `Executor::stream_to` executes from entry PC to `OP_HALT`.
 
 ## Core Invariants
 
@@ -113,7 +113,7 @@ Host implementations must be side-effect safe for repeated calls because the VM 
 
 ## Structured Output (FormatSink)
 
-`Executor::format_to` dispatches formatting events to a caller-provided `FormatSink`. The sink receives four event types.
+`Executor::stream_to` dispatches formatting events to a caller-provided `FormatSink`. The four basic callbacks are listed below. Opt into structured values or override `markup` to receive richer events.
 
 - `literal(s)` — literal text from the message pattern (`OP_OUT_SLICE`, `OP_OUT_LIT`).
 - `expression(s)` — expression output from interpolation, literal expressions, or function results (`OP_OUT_EXPR`, `OP_OUT_VAL`).

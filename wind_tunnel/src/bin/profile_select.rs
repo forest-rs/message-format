@@ -201,7 +201,7 @@ fn main() {
                 out.clear();
                 let mut sink = String::new();
                 formatter
-                    .format_to(message, &args, &mut sink, None)
+                    .stream_to(message, &args, &mut sink, None)
                     .expect("format");
                 checksum = checksum.wrapping_add(black_box(out.len()));
             }
@@ -220,7 +220,7 @@ fn main() {
                 out.clear();
                 let mut sink = String::new();
                 formatter
-                    .format_to(message, &args, &mut sink, None)
+                    .stream_to(message, &args, &mut sink, None)
                     .expect("format");
                 checksum = checksum.wrapping_add(black_box(out.len()));
             }
@@ -239,7 +239,7 @@ fn main() {
                 out.clear();
                 let mut sink = String::new();
                 formatter
-                    .format_to(message, &args, &mut sink, None)
+                    .stream_to(message, &args, &mut sink, None)
                     .expect("format");
                 checksum = checksum.wrapping_add(black_box(out.len()));
             }
@@ -258,7 +258,7 @@ fn main() {
                 out.clear();
                 let mut sink = String::new();
                 formatter
-                    .format_to(message, &args, &mut sink, None)
+                    .stream_to(message, &args, &mut sink, None)
                     .expect("format");
                 checksum = checksum.wrapping_add(black_box(out.len()));
             }

@@ -520,7 +520,7 @@ fn run_wg_test_result(test: &WgTest) -> (bool, String) {
                 };
                 let mut sink = PartsSink::default();
                 let mut errors = Vec::new();
-                match formatter.format_to(message, &args, &mut sink, Some(&mut errors)) {
+                match formatter.stream_to(message, &args, &mut sink, Some(&mut errors)) {
                     Ok(()) => {
                         let actual = errors
                             .iter()

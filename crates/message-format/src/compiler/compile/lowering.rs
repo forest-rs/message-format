@@ -964,7 +964,7 @@ mod tests {
         let mut output = String::new();
         let mut errors = Vec::new();
         formatter
-            .format_to(handle, &args, &mut output, Some(&mut errors))
+            .stream_to(handle, &args, &mut output, Some(&mut errors))
             .expect("formatted");
         assert!(errors.is_empty(), "{errors:?}");
         output

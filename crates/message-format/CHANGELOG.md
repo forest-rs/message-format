@@ -75,7 +75,8 @@ These calls can still compile and produce different results.
   borrows the selected translation. Resolve or prepare it again after changing
   fallback chains. A different winning catalog or slot now returns
   `FormatError::IncompatibleFormatter(id)` before any output.
-- Replace application calls to `format_to` with `stream_to`. Call it on
+- Replace `format_to` with `stream_to` on `host::Executor` and application
+  types. Call it on
   the formatter with an ID or on a resolved or prepared message with
   `&mut formatter`. Streaming reports recoverable errors through an optional
   diagnostics sink and can leave partial output on fatal errors.

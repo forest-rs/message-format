@@ -32,7 +32,7 @@ trait RuntimeFormatExt<H: Host> {
         message_id: &str,
         args: &dyn Args,
     ) -> Result<String, FormatError>;
-    fn format_to_by_id_for_bench<S: FormatSink + ?Sized>(
+    fn stream_to_by_id_for_bench<S: FormatSink + ?Sized>(
         &mut self,
         message_id: &str,
         args: &dyn Args,
@@ -47,7 +47,7 @@ impl<H: Host> RuntimeFormatExt<H> for Executor<'_, H> {
         args: &dyn Args,
     ) -> Result<String, FormatError> {
         let mut sink = String::new();
-        self.format_to(message, args, &mut sink, None)?;
+        self.stream_to(message, args, &mut sink, None)?;
         Ok(sink)
     }
 
@@ -60,14 +60,14 @@ impl<H: Host> RuntimeFormatExt<H> for Executor<'_, H> {
         self.format_for_bench(message, args)
     }
 
-    fn format_to_by_id_for_bench<S: FormatSink + ?Sized>(
+    fn stream_to_by_id_for_bench<S: FormatSink + ?Sized>(
         &mut self,
         message_id: &str,
         args: &dyn Args,
         sink: &mut S,
     ) -> Result<(), FormatError> {
         let message = self.resolve(message_id)?;
-        self.format_to(message, args, sink, None)?;
+        self.stream_to(message, args, sink, None)?;
         Ok(())
     }
 }
@@ -987,7 +987,7 @@ fn bench_formatting(c: &mut Criterion) {
             b.iter(|| {
                 sink.reset();
                 formatter
-                    .format_to(message, black_box(&args), &mut sink, None)
+                    .stream_to(message, black_box(&args), &mut sink, None)
                     .expect("format");
                 black_box(&sink);
             });
@@ -1031,7 +1031,7 @@ fn bench_formatting(c: &mut Criterion) {
             b.iter(|| {
                 sink.reset();
                 formatter
-                    .format_to(
+                    .stream_to(
                         message,
                         black_box(&fractional_datetime_args),
                         &mut sink,
@@ -1055,7 +1055,7 @@ fn bench_formatting(c: &mut Criterion) {
             b.iter(|| {
                 sink.reset();
                 formatter
-                    .format_to(message, black_box(args), &mut sink, None)
+                    .stream_to(message, black_box(args), &mut sink, None)
                     .expect("format");
                 black_box(&sink);
             });
@@ -1110,7 +1110,7 @@ fn bench_formatting(c: &mut Criterion) {
         b.iter(|| {
             sink.reset();
             formatter
-                .format_to(message, black_box(&money_args), &mut sink, None)
+                .stream_to(message, black_box(&money_args), &mut sink, None)
                 .expect("format");
             black_box(&sink);
         });
@@ -1195,8 +1195,8 @@ fn bench_formatting(c: &mut Criterion) {
         b.iter(|| {
             sink.reset();
             formatter
-                .format_to_by_id_for_bench("main", black_box(&markup_args), &mut sink)
-                .expect("format_to");
+                .stream_to_by_id_for_bench("main", black_box(&markup_args), &mut sink)
+                .expect("stream_to");
             black_box((sink.events, sink.bytes));
         });
     });
@@ -1209,8 +1209,8 @@ fn bench_formatting(c: &mut Criterion) {
         b.iter(|| {
             sink.reset();
             formatter
-                .format_to_by_id_for_bench("main", black_box(&empty_args), &mut sink)
-                .expect("format_to");
+                .stream_to_by_id_for_bench("main", black_box(&empty_args), &mut sink)
+                .expect("stream_to");
             black_box((sink.events, sink.bytes));
         });
     });
@@ -1226,8 +1226,8 @@ fn bench_formatting(c: &mut Criterion) {
         b.iter(|| {
             sink.reset();
             formatter
-                .format_to_by_id_for_bench("main", black_box(&markup_option_args), &mut sink)
-                .expect("format_to");
+                .stream_to_by_id_for_bench("main", black_box(&markup_option_args), &mut sink)
+                .expect("stream_to");
             black_box((sink.events, sink.bytes));
         });
     });
@@ -1640,7 +1640,7 @@ fn bench_runtime_compiled_declarations(c: &mut Criterion) {
             ..CountingSink::default()
         };
         formatter
-            .format_to(message, &args, &mut sink, None)
+            .stream_to(message, &args, &mut sink, None)
             .expect("format");
         assert_eq!(
             sink.bytes,
@@ -1651,7 +1651,7 @@ fn bench_runtime_compiled_declarations(c: &mut Criterion) {
             b.iter(|| {
                 sink.reset();
                 formatter
-                    .format_to(message, black_box(&args), &mut sink, None)
+                    .stream_to(message, black_box(&args), &mut sink, None)
                     .expect("format");
                 black_box((sink.events, sink.bytes));
             });
@@ -1673,7 +1673,7 @@ fn bench_runtime_compiled_declarations(c: &mut Criterion) {
             b.iter(|| {
                 sink.reset();
                 formatter
-                    .format_to(message, black_box(&args), &mut sink, None)
+                    .stream_to(message, black_box(&args), &mut sink, None)
                     .expect("format");
                 black_box((sink.events, sink.bytes));
             });
@@ -1687,7 +1687,7 @@ fn bench_runtime_compiled_declarations(c: &mut Criterion) {
     ] {
         let mut sink = NumberSink(mode, CountingSink::default());
         formatter
-            .format_to(message, &args, &mut sink, None)
+            .stream_to(message, &args, &mut sink, None)
             .unwrap();
         assert_eq!(sink.1.events, 1, "one numeric event per placeholder");
         assert_eq!(
@@ -1703,7 +1703,7 @@ fn bench_runtime_compiled_declarations(c: &mut Criterion) {
             b.iter(|| {
                 sink.1.reset();
                 formatter
-                    .format_to(message, black_box(&args), &mut sink, None)
+                    .stream_to(message, black_box(&args), &mut sink, None)
                     .expect("format");
                 black_box((sink.1.events, sink.1.bytes));
             });
@@ -1734,7 +1734,7 @@ fn bench_runtime_compiled_declarations(c: &mut Criterion) {
             ..CountingSink::default()
         };
         formatter
-            .format_to(message, &[], &mut sink, None)
+            .stream_to(message, &[], &mut sink, None)
             .expect("format");
         assert_eq!(
             sink.bytes,
@@ -1745,7 +1745,7 @@ fn bench_runtime_compiled_declarations(c: &mut Criterion) {
             b.iter(|| {
                 sink.reset();
                 formatter
-                    .format_to(message, black_box(&[]), &mut sink, None)
+                    .stream_to(message, black_box(&[]), &mut sink, None)
                     .expect("format");
                 black_box((sink.events, sink.bytes));
             });
@@ -1879,7 +1879,7 @@ fn bench_changing_arguments(c: &mut Criterion) {
         let mut out = String::new();
         let mut diagnostics = Vec::new();
         runtime
-            .format_to(
+            .stream_to(
                 handle,
                 &[(name_id, name), (code_id, code)],
                 &mut out,
@@ -1932,7 +1932,7 @@ fn bench_match_rows(c: &mut Criterion) {
             let mut run = || {
                 text.clear();
                 formatter
-                    .format_to(message, black_box(&args), &mut text, None)
+                    .stream_to(message, black_box(&args), &mut text, None)
                     .expect("format");
                 black_box(&text);
             };

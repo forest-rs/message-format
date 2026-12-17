@@ -674,7 +674,7 @@ pub trait ExpressionWriter {
     feature = "icu",
     doc = "Pass a sink to [`crate::Formatter::stream_to`] with named arguments or [`crate::PreparedMessage::stream_to`] with positional values."
 )]
-/// With a custom host, use [`crate::host::Executor::format_to`].
+/// With a custom host, use [`crate::host::Executor::stream_to`].
 ///
 /// Return `true` from [`Self::wants_structured_output`] and override
 /// [`Self::formatted_value`] to inspect localized fields. See [`FormatField`]
@@ -3400,7 +3400,7 @@ mod tests {
         ) -> Result<String, FormatError> {
             let message = self.resolve(message_id)?;
             let mut sink = String::new();
-            self.format_to(message, args, &mut sink, None)?;
+            self.stream_to(message, args, &mut sink, None)?;
             Ok(sink)
         }
 
@@ -3412,7 +3412,7 @@ mod tests {
         ) -> Result<Vec<FormatError>, FormatError> {
             let message = self.resolve(message_id)?;
             let mut errors = vec![];
-            self.format_to(message, args, sink, Some(&mut errors))?;
+            self.stream_to(message, args, sink, Some(&mut errors))?;
             Ok(errors)
         }
     }
@@ -4028,7 +4028,7 @@ mod tests {
             .expect("format");
         let mut sink = String::new();
         formatter
-            .format_to(handle, &args, &mut sink, None)
+            .stream_to(handle, &args, &mut sink, None)
             .expect("format");
         let resolved = sink;
         assert_eq!(direct, resolved);

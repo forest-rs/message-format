@@ -168,7 +168,7 @@ fn named(formatter: &mut Executor<'_, BuiltinHost>, posted: PostedMoney) -> Opti
     let mut output = String::new();
     let mut diagnostics = Vec::new();
     formatter
-        .format_to(message, &args, &mut output, Some(&mut diagnostics))
+        .stream_to(message, &args, &mut output, Some(&mut diagnostics))
         .ok()?;
     diagnostics.is_empty().then_some(output)
 }
@@ -192,7 +192,7 @@ fn cached(
     let mut output = String::new();
     let mut diagnostics = Vec::new();
     formatter
-        .format_to(binding.message, &args, &mut output, Some(&mut diagnostics))
+        .stream_to(binding.message, &args, &mut output, Some(&mut diagnostics))
         .ok()?;
     diagnostics.is_empty().then_some(output)
 }

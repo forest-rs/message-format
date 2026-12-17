@@ -42,7 +42,7 @@ fn runtime_format(
     args.insert("amount", value.into()).expect("known argument");
     let mut output = String::new();
     formatter
-        .format_to(message, &args, &mut output, None)
+        .stream_to(message, &args, &mut output, None)
         .expect("runtime format");
     output
 }

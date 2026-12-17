@@ -448,10 +448,10 @@ fn whole_number_events_retain_metadata_and_leave_date_fields_alone() {
             ..Default::default()
         };
         formatter
-            .format_to(message, &args, &mut full, None)
+            .stream_to(message, &args, &mut full, None)
             .unwrap();
         formatter
-            .format_to(message, &args, &mut whole, None)
+            .stream_to(message, &args, &mut whole, None)
             .unwrap();
         assert!(!full.fields.is_empty(), "{src}");
         assert_eq!(whole.kind, full.kind, "{src}");
@@ -512,7 +512,7 @@ fn structured_numbers_can_choose_a_presentation_per_occurrence() {
     let mut fmt = crate::runtime::Executor::new(&catalog, host).unwrap();
     let args = [(catalog.string_id("n").unwrap(), Value::Int(12345))];
     let mut sink = Amounts::default();
-    fmt.format_to(fmt.resolve("main").unwrap(), &args, &mut sink, None)
+    fmt.stream_to(fmt.resolve("main").unwrap(), &args, &mut sink, None)
         .unwrap();
     assert_eq!(sink.ids, ["skip", "text", ""]);
     assert_eq!(sink.text, "\u{2067}\u{2069}12,345\u{2068}12,345\u{2069}");
@@ -539,10 +539,10 @@ fn structured_numbers_can_choose_a_presentation_per_occurrence() {
         let mut full = StructuredSink::default();
         let mut streamed = Amounts::default();
         formatter
-            .format_to(message, &args, &mut full, None)
+            .stream_to(message, &args, &mut full, None)
             .unwrap();
         formatter
-            .format_to(message, &args, &mut streamed, None)
+            .stream_to(message, &args, &mut streamed, None)
             .unwrap();
         assert_eq!(streamed.ids, [""]);
         assert_eq!(streamed.text, full.value, "{src}");
@@ -561,9 +561,9 @@ fn reused_dates_keep_their_fields_and_original_time() {
     let mut formatter = crate::runtime::Executor::new(&catalog, host).unwrap();
     let message = formatter.resolve("main").unwrap();
     let mut plain = String::new();
-    formatter.format_to(message, &[], &mut plain, None).unwrap();
+    formatter.stream_to(message, &[], &mut plain, None).unwrap();
     let mut sink = StructuredSink::default();
-    formatter.format_to(message, &[], &mut sink, None).unwrap();
+    formatter.stream_to(message, &[], &mut sink, None).unwrap();
     assert_eq!(sink.value, plain);
     let fields: Vec<_> = sink
         .fields

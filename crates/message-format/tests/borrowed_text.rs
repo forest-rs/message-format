@@ -41,7 +41,7 @@ fn host_receives_original_operand_and_dynamic_option() {
     args.push("name", name.as_str()).unwrap();
     args.push("title", title.as_str()).unwrap();
     let mut out = String::new();
-    formatter.format_to(message, &args, &mut out, None).unwrap();
+    formatter.stream_to(message, &args, &mut out, None).unwrap();
     assert_eq!(out, format!("\u{2068}{name}\u{2069}"));
 }
 

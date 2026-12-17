@@ -47,7 +47,7 @@ impl MoneyBinding {
         let mut output = String::new();
         let mut diagnostics = Vec::new();
         formatter
-            .format_to(self.message, &args, &mut output, Some(&mut diagnostics))
+            .stream_to(self.message, &args, &mut output, Some(&mut diagnostics))
             .ok()?;
         // Preserve the downstream caller's strict fallback-on-any-diagnostic rule.
         diagnostics.is_empty().then_some(output)

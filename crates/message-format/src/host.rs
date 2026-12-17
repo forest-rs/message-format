@@ -23,7 +23,7 @@
 //! let message = executor.resolve("main")?;
 //! let mut text = String::new();
 //! let mut errors = Vec::new();
-//! executor.format_to(message, &[], &mut text, Some(&mut errors))?;
+//! executor.stream_to(message, &[], &mut text, Some(&mut errors))?;
 //! assert!(errors.is_empty());
 //! assert!(text.contains("ready"));
 //! # }
@@ -36,7 +36,7 @@
 //! [`FunctionOptions::was_unresolved`] distinguishes an unresolved variable.
 //! Callbacks may borrow input text but must return an [`OwnedValue`].
 //!
-//! [`Executor::format_to`] sends events to a [`crate::parts::FormatSink`].
+//! [`Executor::stream_to`] sends events to a [`crate::parts::FormatSink`].
 //! Pass a diagnostics sink to keep recoverable errors alongside the output.
 //! A fatal [`crate::FormatError`] stops execution.
 

@@ -386,7 +386,7 @@ impl ResolvedMessage<'_> {
         args.with_bound(&self.catalog.raw, |values| {
             formatter
                 .inner
-                .format_to(self.handle, values, sink, diagnostics)
+                .stream_to(self.handle, values, sink, diagnostics)
         })
     }
 }

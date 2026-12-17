@@ -129,7 +129,7 @@ pub fn observe(case: &DifferentialCase) -> DifferentialObservation {
     };
     let mut sink = PartsSink::default();
     let mut errors = Vec::new();
-    if let Err(error) = formatter.format_to(message, &args, &mut sink, Some(&mut errors)) {
+    if let Err(error) = formatter.stream_to(message, &args, &mut sink, Some(&mut errors)) {
         errors.push(error);
     }
     observation(

@@ -626,7 +626,7 @@ fn repeated_bare_string_selector_does_not_require_a_host() {
     let mut diagnostics = Vec::new();
 
     formatter
-        .format_to(message, &args, &mut output, Some(&mut diagnostics))
+        .stream_to(message, &args, &mut output, Some(&mut diagnostics))
         .expect("formatted");
 
     assert_eq!(output, "A");
@@ -645,7 +645,7 @@ fn bare_string_selector_is_host_free_when_a_fallback_arm_reads_the_input() {
     let mut diagnostics = Vec::new();
 
     formatter
-        .format_to(message, &args, &mut output, Some(&mut diagnostics))
+        .stream_to(message, &args, &mut output, Some(&mut diagnostics))
         .expect("formatted");
 
     assert_eq!(output, "A");
@@ -662,7 +662,7 @@ fn missing_bare_string_input_reports_once_before_selector_validation() {
     let mut diagnostics = Vec::new();
 
     formatter
-        .format_to(
+        .stream_to(
             message,
             &Vec::<(u32, Value<'_>)>::new(),
             &mut output,
@@ -688,7 +688,7 @@ fn unused_string_input_is_still_resolved_once() {
     let mut diagnostics = Vec::new();
 
     formatter
-        .format_to(
+        .stream_to(
             message,
             &Vec::<(u32, Value<'_>)>::new(),
             &mut output,
@@ -749,7 +749,7 @@ fn single_string_case_distinguishes_null_from_a_missing_argument() {
     let mut output = String::new();
     let mut diagnostics = Vec::new();
     formatter
-        .format_to(
+        .stream_to(
             formatter.resolve("main").unwrap(),
             &args,
             &mut output,
@@ -783,7 +783,7 @@ fn string_selector_retries_do_not_repeat_declaration_diagnostics() {
     let mut diagnostics = Vec::new();
 
     formatter
-        .format_to(message, &args, &mut output, Some(&mut diagnostics))
+        .stream_to(message, &args, &mut output, Some(&mut diagnostics))
         .expect("formatted");
 
     assert_eq!(output, "OTHER");
@@ -807,7 +807,7 @@ fn string_input_diagnostic_precedes_later_declaration_diagnostic() {
     let mut diagnostics = Vec::new();
 
     formatter
-        .format_to(
+        .stream_to(
             message,
             &Vec::<(u32, Value<'_>)>::new(),
             &mut output,
@@ -888,7 +888,7 @@ fn fused_string_to_number_resolves_the_producers_operand() {
         let mut diagnostics = Vec::new();
 
         formatter
-            .format_to(message, &[], &mut output, Some(&mut diagnostics))
+            .stream_to(message, &[], &mut output, Some(&mut diagnostics))
             .expect("formatted");
 
         assert_eq!(output, "42", "source={source}");
@@ -935,7 +935,7 @@ fn ordinary_body_references_prevent_single_use_string_fusion() {
     let mut diagnostics = Vec::new();
 
     formatter
-        .format_to(message, &[], &mut output, Some(&mut diagnostics))
+        .stream_to(message, &[], &mut output, Some(&mut diagnostics))
         .expect("formatted");
 
     assert_eq!(
@@ -1129,7 +1129,7 @@ fn numeric_input_selection_preserves_custom_host_resolution_failure() {
     let mut diagnostics = Vec::new();
 
     formatter
-        .format_to(message, &args, &mut output, Some(&mut diagnostics))
+        .stream_to(message, &args, &mut output, Some(&mut diagnostics))
         .expect("formatted");
 
     assert_eq!(output, "OTHER");
@@ -1154,7 +1154,7 @@ fn stored_custom_selector_errors_collapse_to_one_bad_selector() {
     let mut diagnostics = Vec::new();
 
     formatter
-        .format_to(message, &args, &mut output, Some(&mut diagnostics))
+        .stream_to(message, &args, &mut output, Some(&mut diagnostics))
         .expect("formatted");
 
     assert_eq!(output, "OTHER");
@@ -1176,7 +1176,7 @@ fn stored_custom_selector_keeps_recoverable_host_diagnostics() {
     let mut diagnostics = Vec::new();
 
     formatter
-        .format_to(message, &args, &mut output, Some(&mut diagnostics))
+        .stream_to(message, &args, &mut output, Some(&mut diagnostics))
         .expect("formatted");
 
     assert_eq!(output, "ONE");
@@ -1271,7 +1271,7 @@ fn unused_implicit_argument_alias_remains_eager() {
     let mut diagnostics = Vec::new();
 
     formatter
-        .format_to(message, &[], &mut output, Some(&mut diagnostics))
+        .stream_to(message, &[], &mut output, Some(&mut diagnostics))
         .expect("formatted");
 
     assert_eq!(output, "hello");
@@ -1426,7 +1426,7 @@ fn formatted_numeric_reannotation_preserves_source_and_exactness() {
         let mut diagnostics = Vec::new();
 
         formatter
-            .format_to(message, &[], &mut output, Some(&mut diagnostics))
+            .stream_to(message, &[], &mut output, Some(&mut diagnostics))
             .expect("formatted");
 
         assert_eq!(output, expected, "source={source}");
@@ -1471,7 +1471,7 @@ fn structured_numeric_selector_preserves_dynamic_select_diagnostics() {
     let mut diagnostics = Vec::new();
 
     formatter
-        .format_to(message, &args, &mut output, Some(&mut diagnostics))
+        .stream_to(message, &args, &mut output, Some(&mut diagnostics))
         .expect("formatted");
 
     assert_eq!(output, "OTHER");
@@ -1500,7 +1500,7 @@ fn reannotated_failed_selector_preserves_fallback_provenance() {
     let mut diagnostics = Vec::new();
 
     formatter
-        .format_to(message, &args, &mut output, Some(&mut diagnostics))
+        .stream_to(message, &args, &mut output, Some(&mut diagnostics))
         .expect("formatted");
 
     assert_eq!(output, "bad-option-value");
@@ -1552,7 +1552,7 @@ fn markup_option_variables_are_canonicalized_like_other_variables() {
     let mut sink = MarkupOptionSink::default();
     let mut diagnostics = vec![];
     formatter
-        .format_to(message, &args, &mut sink, Some(&mut diagnostics))
+        .stream_to(message, &args, &mut sink, Some(&mut diagnostics))
         .expect("format");
 
     assert!(diagnostics.is_empty());
@@ -2078,7 +2078,7 @@ fn date_fields_and_length_must_be_literal() {
             let mut output = String::new();
             let mut diagnostics = Vec::new();
             formatter
-                .format_to(message, &args, &mut output, Some(&mut diagnostics))
+                .stream_to(message, &args, &mut output, Some(&mut diagnostics))
                 .expect("formatted");
             assert_eq!(output, expected, "{source}");
             assert_eq!(
@@ -3237,7 +3237,7 @@ fn function_fallback_reannotation_reports_cascading_bad_operand() {
     let mut diagnostics = Vec::new();
 
     formatter
-        .format_to(message, &[], &mut output, Some(&mut diagnostics))
+        .stream_to(message, &[], &mut output, Some(&mut diagnostics))
         .expect("formatted");
 
     assert_eq!(output, "\u{2068}{$var}\u{2069}");
@@ -3262,7 +3262,7 @@ fn universal_id_is_retained_for_custom_host_results() {
     let message = formatter.resolve("main").expect("message");
     let mut sink = UniversalIdSink::default();
     formatter
-        .format_to(message, &[], &mut sink, None)
+        .stream_to(message, &[], &mut sink, None)
         .expect("formatted");
     assert_eq!(sink.output, "\u{2068}result\u{2069}");
     assert_eq!(sink.ids, ["first"]);
@@ -3304,7 +3304,7 @@ fn delegated_builtin_values_preserve_structured_metadata_and_text() {
     let mut sink = UniversalIdSink::default();
 
     formatter
-        .format_to(message, &[], &mut sink, None)
+        .stream_to(message, &[], &mut sink, None)
         .expect("formatted");
 
     assert_eq!(sink.output, "\u{2068}42\u{2069}");
@@ -3317,11 +3317,11 @@ fn delegated_builtin_values_preserve_structured_metadata_and_text() {
     let message = formatter.resolve("main").expect("message");
     let mut plain = String::new();
     formatter
-        .format_to(message, &[], &mut plain, None)
+        .stream_to(message, &[], &mut plain, None)
         .expect("formatted");
     let mut structured = UniversalIdSink::default();
     formatter
-        .format_to(message, &[], &mut structured, None)
+        .stream_to(message, &[], &mut structured, None)
         .expect("formatted");
 
     assert_eq!(plain, "\u{2067}world\u{2069}");
@@ -3347,13 +3347,13 @@ fn universal_id_does_not_change_custom_host_selection() {
         if structured {
             let mut sink = UniversalIdSink::default();
             formatter
-                .format_to(message, &[], &mut sink, Some(&mut diagnostics))
+                .stream_to(message, &[], &mut sink, Some(&mut diagnostics))
                 .expect("formatted");
             assert_eq!(sink.output, "MATCH");
         } else {
             let mut output = String::new();
             formatter
-                .format_to(message, &[], &mut output, Some(&mut diagnostics))
+                .stream_to(message, &[], &mut output, Some(&mut diagnostics))
                 .expect("formatted");
             assert_eq!(output, "MATCH");
         }
@@ -3372,7 +3372,7 @@ fn optionless_string_reannotation_retains_inherited_universal_id() {
     let mut sink = UniversalIdSink::default();
 
     formatter
-        .format_to(message, &[], &mut sink, None)
+        .stream_to(message, &[], &mut sink, None)
         .expect("formatted");
 
     assert_eq!(sink.output, "\u{2068}result\u{2069}");
@@ -3396,7 +3396,7 @@ fn explicit_universal_id_overrides_inherited_id() {
     let mut sink = UniversalIdSink::default();
 
     formatter
-        .format_to(message, &[], &mut sink, None)
+        .stream_to(message, &[], &mut sink, None)
         .expect("formatted");
 
     assert_eq!(sink.output, "\u{2068}foo\u{2069}");
@@ -3427,13 +3427,13 @@ fn universal_id_does_not_change_dynamic_option_values_seen_by_custom_hosts() {
         if structured {
             let mut sink = UniversalIdSink::default();
             formatter
-                .format_to(message, &[], &mut sink, Some(&mut diagnostics))
+                .stream_to(message, &[], &mut sink, Some(&mut diagnostics))
                 .expect("formatted");
             assert_eq!(sink.output, "\u{2068}OK\u{2069}");
         } else {
             let mut output = String::new();
             formatter
-                .format_to(message, &[], &mut output, Some(&mut diagnostics))
+                .stream_to(message, &[], &mut output, Some(&mut diagnostics))
                 .expect("formatted");
             assert_eq!(output, "\u{2068}OK\u{2069}");
         }
@@ -3454,7 +3454,7 @@ fn optionless_string_reannotation_reports_cascading_bad_operand() {
     let mut diagnostics = Vec::new();
 
     formatter
-        .format_to(message, &[], &mut output, Some(&mut diagnostics))
+        .stream_to(message, &[], &mut output, Some(&mut diagnostics))
         .expect("formatted");
 
     assert_eq!(output, "\u{2068}{$var}\u{2069}");
@@ -3505,7 +3505,7 @@ fn function_options_allow_grammar_whitespace_around_equals() {
         let mut diagnostics = Vec::new();
 
         formatter
-            .format_to(message, &[], &mut output, Some(&mut diagnostics))
+            .stream_to(message, &[], &mut output, Some(&mut diagnostics))
             .expect("formatted");
 
         assert_eq!(output, "\u{2068}{:f}\u{2069}", "source={source}");
@@ -3533,7 +3533,7 @@ fn unresolved_operand_still_reports_an_unknown_function() {
         let mut diagnostics = Vec::new();
 
         formatter
-            .format_to(message, &[], &mut output, Some(&mut diagnostics))
+            .stream_to(message, &[], &mut output, Some(&mut diagnostics))
             .expect("formatted");
 
         assert_eq!(output, "\u{2068}{$x}\u{2069}", "source={source}");
@@ -4201,7 +4201,7 @@ fn raw_match_with_percent_input_selects_the_scaled_plural_category() {
         let mut output = String::new();
         let mut diagnostics = Vec::new();
         formatter
-            .format_to(message, &args, &mut output, Some(&mut diagnostics))
+            .stream_to(message, &args, &mut output, Some(&mut diagnostics))
             .expect("formatted");
         assert_eq!(output, expected, "value={value}");
         assert!(diagnostics.is_empty(), "value={value}: {diagnostics:?}");
@@ -4308,7 +4308,7 @@ fn raw_match_rechecks_each_source_local_selector_once() {
     let mut sink = String::new();
     let mut diagnostics = Vec::new();
     formatter
-        .format_to(message, &[], &mut sink, Some(&mut diagnostics))
+        .stream_to(message, &[], &mut sink, Some(&mut diagnostics))
         .expect("formatted");
     assert_eq!(sink, "fallback");
     assert_eq!(

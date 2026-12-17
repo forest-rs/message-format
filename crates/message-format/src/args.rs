@@ -320,7 +320,7 @@ mod tests {
                 let mut out = String::new();
                 let mut diagnostics = alloc::vec::Vec::new();
                 formatter
-                    .format_to(message, &bound, &mut out, Some(&mut diagnostics))
+                    .stream_to(message, &bound, &mut out, Some(&mut diagnostics))
                     .unwrap();
                 assert_eq!(out, expected, "{source}: {name:?}");
                 assert!(diagnostics.is_empty(), "{diagnostics:?}");
