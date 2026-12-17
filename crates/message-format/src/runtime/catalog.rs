@@ -292,6 +292,10 @@ impl Program {
     /// Multiple message IDs can share the same program counter.
     #[must_use]
     pub fn message_pc(&self, message_id: &str) -> Option<u32> {
+        self.message_entry(message_id).map(|entry| entry.entry_pc)
+    }
+
+    pub(crate) fn message_entry(&self, message_id: &str) -> Option<&MessageEntry> {
         let strings = &self.tables.strings;
         let data = &self.bytes[strings.start..];
         self.tables
@@ -302,7 +306,7 @@ impl Program {
                     .cmp(message_id.as_bytes())
             })
             .ok()
-            .map(|idx| self.tables.messages[idx].entry_pc)
+            .map(|idx| &self.tables.messages[idx])
     }
 
     /// Resolve a string-pool ID by exact string contents.

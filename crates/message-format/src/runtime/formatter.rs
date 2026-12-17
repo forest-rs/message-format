@@ -9,7 +9,7 @@ use core::fmt;
 use crate::runtime::{
     catalog::Program,
     error::{FormatError, Trap},
-    value::{Args, MessageArgs},
+    value::{Args, MessageArgs, StrId},
     vm::{DiagnosticsSink, FormatSink, Host, VmState},
 };
 
@@ -79,7 +79,7 @@ impl<'a, H: Host> Executor<'a, H> {
 
     /// Find the first catalog defining this message ID.
     pub fn resolve(&self, message_id: &str) -> Result<MessageHandle, FormatError> {
-        self.inner.resolve(message_id)
+        self.inner.resolve(message_id).map(|(handle, _)| handle)
     }
 
     /// Returns the catalog that a resolved handle points into.
@@ -225,23 +225,55 @@ impl<'a, H: Host, L> Engine<'a, H, L> {
 
     /// Resolve a message id by searching catalogs in order.
     ///
-    /// Returns a handle to the first catalog that contains the message.
-    pub(crate) fn resolve(&self, message_id: &str) -> Result<MessageHandle, FormatError> {
+    /// Keep the authored ID alongside the handle. Several IDs can share code.
+    pub(crate) fn resolve(&self, message_id: &str) -> Result<(MessageHandle, StrId), FormatError> {
         #[cfg(feature = "profiling")]
         profiling::function_scope!();
         for (idx, entry) in self.catalogs.iter().enumerate() {
-            if let Some(entry_pc) = entry.catalog.message_pc(message_id) {
-                return Ok(MessageHandle {
-                    #[allow(
-                        clippy::cast_possible_truncation,
-                        reason = "catalog count is checked in the constructor"
-                    )]
-                    catalog_idx: idx as u32,
-                    entry_pc,
-                });
+            if let Some(message) = entry.catalog.message_entry(message_id) {
+                return Ok((
+                    MessageHandle {
+                        #[allow(
+                            clippy::cast_possible_truncation,
+                            reason = "catalog count is checked in the constructor"
+                        )]
+                        catalog_idx: idx as u32,
+                        entry_pc: message.entry_pc,
+                    },
+                    message.name_str_id,
+                ));
             }
         }
         Err(FormatError::UnknownMessageId(message_id.to_string()))
+    }
+
+    // The same fallback can occupy the same slot in two different chains.
+    // Only earlier catalogs can change the winner. A primary hit needs no lookup.
+    #[cfg(feature = "icu")]
+    pub(crate) fn check_binding(
+        &self,
+        handle: MessageHandle,
+        program: &Program,
+        name: StrId,
+    ) -> Result<(), FormatError> {
+        let slot = handle.catalog_idx as usize;
+        if let Some(entry) = self.catalogs.get(slot)
+            && core::ptr::eq(entry.catalog, program)
+        {
+            if slot == 0 {
+                return Ok(());
+            }
+            let id = program.string(name)?;
+            if !self.catalogs[..slot]
+                .iter()
+                .any(|earlier| earlier.catalog.message_pc(id).is_some())
+            {
+                return Ok(());
+            }
+        }
+        Err(FormatError::IncompatibleFormatter(
+            program.string(name)?.into(),
+        ))
     }
 
     pub(crate) fn indexed_catalog_for(

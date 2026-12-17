@@ -72,7 +72,9 @@ These calls can still compile and produce different results.
   `format_named` and `format_by_id` families.
 - For a resolved message, call `message.format(&mut formatter, args)`
   or `message.format_best_effort(&mut formatter, args)`. The binding
-  borrows the catalog and rejects a different catalog in the same slot.
+  borrows the selected translation. Resolve or prepare it again after changing
+  fallback chains. A different winning catalog or slot now returns
+  `FormatError::IncompatibleFormatter(id)` before any output.
 - Replace application calls to `format_to` with `stream_to`. Call it on
   the formatter with an ID or on a resolved or prepared message with
   `&mut formatter`. Streaming reports recoverable errors through an optional

@@ -37,14 +37,15 @@ fn strict_text(
 /// Call [`Self::format`] for text or [`Self::stream_to`] for structured output.
 /// Both accept the same [`Arguments`] as [`Formatter::format`].
 ///
-/// The formatter remains available for other lookups. Reuse this binding with
-/// the original formatter. If its slot refers to a different catalog or
-/// translation tag, formatting returns [`crate::host::Trap::InvalidCatalogIndex`]
-/// before emitting output.
+/// Reuse the binding with the original formatter. A different presentation
+/// locale works if the same catalog still wins lookup at the same position.
+/// Otherwise rendering returns [`FormatError::IncompatibleFormatter`] before
+/// emitting output. Resolve the ID again when changing fallback chains.
 #[derive(Debug, Clone, Copy)]
 pub struct ResolvedMessage<'a> {
     catalog: &'a Catalog,
     handle: runtime::MessageHandle,
+    name: runtime::StrId,
 }
 
 impl<'a> ResolvedMessage<'a> {
@@ -77,10 +78,9 @@ impl<'a> ResolvedMessage<'a> {
         self,
         formatter: &Formatter<'_>,
     ) -> Result<runtime::MessageHandle, FormatError> {
-        let entry = formatter.inner.indexed_catalog_for(self.handle)?;
-        if !core::ptr::eq(self.catalog, entry.translation) {
-            return Err(FormatError::Trap(runtime::Trap::InvalidCatalogIndex));
-        }
+        formatter
+            .inner
+            .check_binding(self.handle, &self.catalog.raw, self.name)?;
         Ok(self.handle)
     }
 }
@@ -220,18 +220,20 @@ impl<'a> Formatter<'a> {
     ///
     /// Searches catalogs in the order they were provided and returns a handle
     /// to the first catalog that contains the message. Reuse the returned
-    /// handle across repeated formatting calls to avoid per-call lookup.
+    /// handle across repeated calls to skip lookup in the matched catalog.
+    /// Fallback bindings still check earlier catalogs for overrides.
     /// To also bind the argument names once, use [`Self::prepare`].
     /// Inspect [`ResolvedMessage::translation_locale`] to see which translation
     /// supplied this message.
     pub fn resolve(&self, message_id: &str) -> Result<ResolvedMessage<'a>, FormatError> {
         #[cfg(feature = "profiling")]
         profiling::function_scope!();
-        let handle = self.inner.resolve(message_id)?;
+        let (handle, name) = self.inner.resolve(message_id)?;
         let entry = self.inner.indexed_catalog_for(handle)?;
         Ok(ResolvedMessage {
             catalog: entry.translation,
             handle,
+            name,
         })
     }
 
@@ -244,7 +246,9 @@ impl<'a> Formatter<'a> {
         message_id: &str,
         args: impl Arguments,
     ) -> Result<String, FormatError> {
-        self.resolve(message_id)?.format_best_effort(self, args)
+        let mut out = String::new();
+        self.stream_to(message_id, args, &mut out, None)?;
+        Ok(out)
     }
 
     /// Format a message by ID with named [`Arguments`].
@@ -271,7 +275,7 @@ impl<'a> Formatter<'a> {
         message_id: &str,
         args: impl Arguments,
     ) -> Result<String, FormatError> {
-        self.resolve(message_id)?.format(self, args)
+        strict_text(|out, first| self.stream_to(message_id, args, out, Some(first)))
     }
 
     /// Stream a message by ID, keeping placeholders on recoverable errors.
@@ -286,8 +290,8 @@ impl<'a> Formatter<'a> {
         sink: &mut S,
         diagnostics: Option<&mut dyn DiagnosticsSink>,
     ) -> Result<(), FormatError> {
-        self.resolve(message_id)?
-            .stream_to(self, args, sink, diagnostics)
+        let message = self.resolve(message_id)?;
+        message.stream_bound(self, args, sink, diagnostics)
     }
 }
 
@@ -367,9 +371,22 @@ impl ResolvedMessage<'_> {
         sink: &mut S,
         diagnostics: Option<&mut dyn DiagnosticsSink>,
     ) -> Result<(), FormatError> {
-        let handle = self.checked_handle(formatter)?;
+        self.checked_handle(formatter)?;
+        self.stream_bound(formatter, args, sink, diagnostics)
+    }
+
+    // Fresh lookups already established which catalog wins.
+    fn stream_bound<S: FormatSink + ?Sized>(
+        &self,
+        formatter: &mut Formatter<'_>,
+        args: impl Arguments,
+        sink: &mut S,
+        diagnostics: Option<&mut dyn DiagnosticsSink>,
+    ) -> Result<(), FormatError> {
         args.with_bound(&self.catalog.raw, |values| {
-            formatter.inner.format_to(handle, values, sink, diagnostics)
+            formatter
+                .inner
+                .format_to(self.handle, values, sink, diagnostics)
         })
     }
 }
@@ -482,9 +499,64 @@ mod tests {
         let mut out = String::from("prefix");
         assert_eq!(
             message.stream_to(&mut other, &MessageArgs::new(), &mut out, None),
-            Err(FormatError::Trap(Trap::InvalidCatalogIndex))
+            Err(FormatError::IncompatibleFormatter("main".into()))
         );
         assert_eq!(out, "prefix");
+    }
+
+    #[test]
+    fn shared_fallback_does_not_hide_a_better_translation() {
+        use crate::{
+            NO_ARGS,
+            compiler::{CatalogBuilder, ResourceInput, SourceKind},
+            locale,
+        };
+
+        // The compiler can share code between IDs. Only "help" is overridden.
+        let mut builder = CatalogBuilder::new();
+        builder
+            .add_resource_input(
+                ResourceInput::new("source", SourceKind::Generated)
+                    .message("help", "Help")
+                    .message("other", "Help"),
+            )
+            .unwrap();
+        let source = Catalog::from_vec(locale!("en"), builder.compile_bytes().unwrap()).unwrap();
+        let french = Catalog::compile_str(locale!("fr"), "Bonjour").unwrap();
+        let mut builder = CatalogBuilder::new();
+        builder
+            .add_resource_input(
+                ResourceInput::new("translation", SourceKind::Generated).message("help", "Hilfe"),
+            )
+            .unwrap();
+        let german = Catalog::from_vec(locale!("de"), builder.compile_bytes().unwrap()).unwrap();
+        let mut fr = Formatter::new([&french, &source], french.locale()).unwrap();
+        let mut de = Formatter::new([&german, &source], german.locale()).unwrap();
+        let help = fr.resolve("help").unwrap();
+        let prepared = fr.prepare("help", []).unwrap();
+        assert_eq!(help.format(&mut fr, NO_ARGS).unwrap(), "Help");
+        assert_eq!(de.format("help", NO_ARGS).unwrap(), "Hilfe");
+        assert_eq!(
+            fr.resolve("other")
+                .unwrap()
+                .format(&mut de, NO_ARGS)
+                .unwrap(),
+            "Help"
+        );
+
+        let mut out = String::from("prefix");
+        let mut errors = Vec::new();
+        let result = help.stream_to(&mut de, NO_ARGS, &mut out, Some(&mut errors));
+        let mismatch = FormatError::IncompatibleFormatter("help".into());
+        assert_eq!(result, Err(mismatch.clone()));
+        assert_eq!(out, "prefix");
+        assert!(errors.is_empty());
+        assert_eq!(
+            prepared.format_best_effort(&mut de, &[]),
+            Err(mismatch.clone())
+        );
+        let mut single = source.formatter(source.locale()).unwrap();
+        assert_eq!(help.format(&mut single, NO_ARGS), Err(mismatch));
     }
 
     #[test]

@@ -17,10 +17,10 @@ use crate::{
 /// Supply exactly `N` values in the order used at preparation time. A
 /// string slice in that array only needs to live for the rendering call.
 ///
-/// Render with the original formatter. The prepared message always refers
-/// to the original catalog and entry point. Rendering fails with
-/// [`crate::host::Trap::InvalidCatalogIndex`] if its slot holds a different
-/// catalog or translation tag.
+/// Reuse with the original formatter. As with [`ResolvedMessage`], a change
+/// in the winning catalog or its position returns
+/// [`FormatError::IncompatibleFormatter`]. Prepare the message again on the
+/// new formatter so argument names bind to the correct translation.
 #[derive(Clone, Copy, Debug)]
 pub struct PreparedMessage<'a, const N: usize> {
     message: ResolvedMessage<'a>,
@@ -130,7 +130,7 @@ impl<const N: usize> Args for PreparedArgs<'_, N> {
 mod tests {
     use super::*;
     use crate::Catalog;
-    use crate::{MessageArgs, runtime::Trap};
+    use crate::MessageArgs;
 
     #[test]
     fn preparation_binds_the_fallback_catalog_and_can_be_reused() {
@@ -212,7 +212,7 @@ mod tests {
         let mut other_fmt = other.formatter(&en).unwrap();
         assert_eq!(
             message.format(&mut other_fmt, &[]),
-            Err(FormatError::Trap(Trap::InvalidCatalogIndex))
+            Err(FormatError::IncompatibleFormatter("main".into()))
         );
     }
 }

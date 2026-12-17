@@ -230,6 +230,9 @@ pub enum HostCallError {
 pub enum FormatError {
     /// Message id was not found in the catalog.
     UnknownMessageId(String),
+    /// A cached message no longer matches the formatter's translation lookup.
+    /// Resolve or prepare this message ID again on the destination formatter.
+    IncompatibleFormatter(String),
     /// A requested argument was not provided.
     MissingArg(String),
     /// Selector resolution failed.
@@ -434,6 +437,10 @@ impl fmt::Display for FormatError {
             Self::UnknownMessageId(message_id) => {
                 write!(f, "unknown message id {message_id}")
             }
+            Self::IncompatibleFormatter(id) => write!(
+                f,
+                "cached message {id:?} is incompatible with this formatter, resolve or prepare it again"
+            ),
             Self::MissingArg(name) => write!(f, "missing argument {name}"),
             Self::BadSelector { source } => {
                 if let Some(source) = source {
