@@ -872,7 +872,7 @@ pub enum FormatDirection {
 /// other names, preserved exactly by [`Self::as_str`].
 ///
 /// ```
-/// use message_format::{FormatField, FormatFieldKind};
+/// use message_format::parts::{FormatField, FormatFieldKind};
 ///
 /// fn emphasize(field: &FormatField<'_>) -> bool {
 ///     matches!(field.kind, FormatFieldKind::INTEGER | FormatFieldKind::FRACTION)
@@ -990,7 +990,7 @@ impl fmt::Display for FormatFieldKind<'_> {
 /// # #[cfg(all(feature = "icu", feature = "compile"))]
 /// # {
 /// use message_format::{
-///     Catalog, FormatFieldKind, FormatOption, FormatSink, FormattedValue, MessageArgs,
+///     Catalog, MessageArgs, parts::{FormatFieldKind, FormatOption, FormatSink, FormattedValue},
 /// };
 ///
 /// struct Digits(Vec<String>);

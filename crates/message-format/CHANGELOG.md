@@ -46,9 +46,11 @@ These calls can still compile and produce different results.
   enable `icu` for the application formatter, then add `datetime`, `currency`
   and `percent` as needed. Build scripts and resource adapters can compile
   catalogs with just `compile`. The catalog wire format is unchanged.
-- Import `Formatter`, `Value`, `OwnedValue`, errors, sinks and
+- Import `Formatter`, `Value`, `OwnedValue`, errors and
   `locale_fallback_candidates` from the crate root. `MessageFormatter` is now
   `Formatter`. Use `catalog.formatter(&locale)` for a single catalog.
+- Import `FormatSink`, `DiagnosticsSink` and structured output types from
+  `message_format::parts`.
 - Add a catch-all arm when matching `CompileError`, `CatalogError`,
   `FormatError`, `MessageFunctionError` or `UnsupportedOperation`.
   These enums are now non-exhaustive so new diagnostics can be added

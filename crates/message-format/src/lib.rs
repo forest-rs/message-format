@@ -41,6 +41,7 @@ pub use icu_locale_core::Locale;
 #[cfg(feature = "sync")]
 use icu_provider as _;
 
+pub mod parts;
 pub mod runtime;
 
 #[cfg(feature = "compile")]
@@ -66,15 +67,11 @@ pub use args::{MessageArgs, NO_ARGS};
 pub use catalog::{CatalogSet, CatalogSetError, LocalizedCatalog};
 #[cfg(feature = "icu")]
 pub use formatter::{Formatter, PreparedMessage, ResolvedMessage};
-#[doc(inline)]
-pub use runtime::{
-    Catalog, CatalogError, DiagnosticsSink, FormatDirection, FormatError, FormatField,
-    FormatFieldKind, FormatOption, FormatSink, FormattedValue, FormattedValueKind, MarkupKind,
-    MessageFunctionError, UnsupportedOperation,
-};
 #[cfg(feature = "icu")]
 #[doc(inline)]
-pub use runtime::{FormattedNumber, locale_fallback_candidates};
+pub use runtime::locale_fallback_candidates;
+#[doc(inline)]
+pub use runtime::{Catalog, CatalogError, FormatError, MessageFunctionError, UnsupportedOperation};
 
 #[cfg(all(test, feature = "sync"))]
 #[test]
@@ -89,7 +86,10 @@ mod tests {
     #[cfg(feature = "compile")]
     use super::runtime::{FormatError, Trap};
     #[cfg(feature = "compile")]
-    use super::*;
+    use super::{
+        parts::{FormatOption, FormatSink},
+        *,
+    };
     #[cfg(all(feature = "compile", feature = "std"))]
     use alloc::format;
     #[cfg(feature = "compile")]

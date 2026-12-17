@@ -5,7 +5,8 @@ use alloc::string::String;
 
 use super::{Formatter, ResolvedMessage, strict_text};
 use crate::{
-    Catalog, DiagnosticsSink, FormatError, FormatSink, Value,
+    Catalog, FormatError, Value,
+    parts::{DiagnosticsSink, FormatSink},
     runtime::{self, Args, StrId},
 };
 

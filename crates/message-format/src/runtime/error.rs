@@ -203,7 +203,7 @@ pub enum HostCallError {
 
 /// An error resolving or rendering a message.
 ///
-/// A [`crate::DiagnosticsSink`] receives recoverable errors during streaming.
+/// A [`crate::parts::DiagnosticsSink`] receives recoverable errors during streaming.
 /// Fatal errors stop execution and are returned directly.
 #[cfg_attr(
     feature = "icu",

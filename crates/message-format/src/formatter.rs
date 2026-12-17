@@ -6,7 +6,8 @@ use alloc::{string::String, vec::Vec};
 use icu_locale_core::Locale;
 
 use crate::{
-    Catalog, DiagnosticsSink, FormatError, FormatSink, LocalizedCatalog, MessageArgs, Value,
+    Catalog, FormatError, LocalizedCatalog, MessageArgs, Value,
+    parts::{DiagnosticsSink, FormatSink},
     runtime,
 };
 

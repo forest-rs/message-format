@@ -113,7 +113,7 @@ pub enum Value<'a> {
 /// Stored presentation carried by [`Value::Formatted`].
 ///
 /// When a host receives this operand, [`Self::text`] gives the localized
-/// text. For parts during rendering see [`crate::FormattedValue`].
+/// text. For parts during rendering see [`crate::parts::FormattedValue`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct ResolvedFormatted {
     pub(crate) source: OwnedValue,

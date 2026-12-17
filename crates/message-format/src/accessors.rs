@@ -10,7 +10,7 @@
 /// borrowed strings need only live for one call.
 ///
 /// Optionally add a second method name after a comma to stream to a
-/// [sink](crate::FormatSink). Both methods reuse the same binding.
+/// [sink](crate::parts::FormatSink). Both methods reuse the same binding.
 /// The streaming method takes the same arguments followed by the sink and
 /// optional diagnostics. Like [`PreparedMessage::stream_to`](crate::PreparedMessage::stream_to),
 /// it preserves markup and metadata for structured sinks and can produce
@@ -116,8 +116,8 @@ macro_rules! messages {
         pub fn $to(
             &mut self,
             $($arg: $ty,)*
-            sink: &mut (impl $crate::FormatSink + ?Sized),
-            diagnostics: ::core::option::Option<&mut dyn $crate::DiagnosticsSink>,
+            sink: &mut (impl $crate::parts::FormatSink + ?Sized),
+            diagnostics: ::core::option::Option<&mut dyn $crate::parts::DiagnosticsSink>,
         ) -> ::core::result::Result<(), $crate::FormatError> {
             let binding = $crate::messages!(@bind self, $method, $id, $($arg $(as $key)?),*);
             binding.stream_to(&mut self.__formatter, &[$($arg.into()),*], sink, diagnostics)
@@ -129,7 +129,7 @@ macro_rules! messages {
 mod tests {
     use crate::{
         Catalog,
-        runtime::{FormatFieldKind, FormatOption, FormatSink, FormattedValue},
+        parts::{FormatFieldKind, FormatOption, FormatSink, FormattedValue},
     };
     use alloc::{string::String, vec::Vec};
 
