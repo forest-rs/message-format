@@ -130,7 +130,11 @@ pub use rust::{RustMessageError, RustMessages};
 pub use semantic::{DetachedSourceSpan, SourceId, SourceInfo, SourceKind, SourceSpan};
 
 mod compile;
+#[cfg(feature = "std")]
+mod embed;
 mod emit;
+#[cfg(feature = "std")]
+pub use embed::write_catalogs;
 mod manifest;
 mod resource;
 mod rust;

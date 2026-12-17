@@ -37,6 +37,7 @@ The application requests Canadian French. It prints `Allô Ada !` from the
 regional catalog and finds `Aide` and `Articles : 42` in the French source catalog.
 
 ```rust,ignore
+let catalogs = message_format::include_catalogs!("cart")?;
 let formatter = catalogs.formatter(&"fr-CA".parse()?)?;
 let mut messages = Messages::new(formatter);
 let greeting = messages.welcome("Ada")?;
@@ -45,41 +46,11 @@ messages.items_to(42, &mut label, None)?;
 ```
 
 The [build script](https://github.com/forest-rs/message-format/blob/main/examples/embedded-catalog/build.rs)
-generates the Rust methods from the French source catalog.
-
-```rust,ignore
-use message_format::compiler::RustMessages;
-
-let helpers = RustMessages::new("Messages")
-    .strip_prefix("cart.")
-    .argument_type("count", "i64")
-    .generate(&parent)?;
-fs::write(out.join("messages.rs"), helpers)?;
-```
-
-Use `include!(concat!(env!("OUT_DIR"), "/messages.rs"));` in the application.
-Arguments default to `&str` in alphabetical order by normalized name. The
-`messages!` macro binds each message on first use. The text method rejects
-incomplete output. Its `_to` companion reuses the same binding to stream
-to a string or a structured `FormatSink` with optional diagnostics.
-
-For full control over parameter order and types, write a `messages!`
-declaration by hand and check it with `parent.check_inputs(Messages::INPUTS)?`.
-
-The example's `build.rs` tracks two JSON files and compiles each to a separate
-`.mfcat` file in Cargo's `OUT_DIR`. The application embeds those bytes with
-`include_bytes!` and verifies them once with `CatalogSet::from_static`. Each
-formatter borrows its catalogs from the set. Only the build
-script needs the `compile` feature and the JSON adapter.
-
-The build script calls `regional.unexpected_arguments(&parent)` before
-compilation. For example, changing `$name` to `$user` in the regional greeting
-fails the build and reports both message locations. Regional translations may
-omit arguments or whole messages. The check compares argument names only for
-message IDs present in both catalogs.
-
-To check what the application depends on, run
-`cargo tree -p embedded-catalog -e normal,features`.
+uses `RustMessages` to generate typed methods from the source translation.
+It checks for unexpected arguments in the regional translation, then calls
+`compiler::write_catalogs` to embed both catalogs. Only the build script
+needs `compile`, `std` and the JSON adapter. The application loads the set
+once and borrows it for each request.
 
 ## Choosing features
 

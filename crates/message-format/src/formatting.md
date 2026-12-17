@@ -1,9 +1,8 @@
 # Embed translations at build time
 
-For translations shipped with an application, enable `compile` on the
-`message-format` build dependency. A build script can compile one catalog per
-locale into Cargo's `OUT_DIR`. In the application, load the embedded bytes with
-[`CatalogSet::from_static`] once. Call [`CatalogSet::formatter`] for each
+For translations shipped with an application, enable `compile` and `std` on the
+`message-format` build dependency. Pass the locale builders to `compiler::write_catalogs`
+in the build script. In the application, use [`include_catalogs!`] once. Call [`CatalogSet::formatter`] for each
 request. For a single embedded catalog use [`Catalog::from_static`].
 The application needs only the runtime, available with the default features.
 
