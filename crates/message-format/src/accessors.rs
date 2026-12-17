@@ -3,7 +3,7 @@
 
 /// Declare typed methods for a group of messages.
 ///
-/// Each text method calls [`PreparedMessage::format_strict`](crate::PreparedMessage::format_strict).
+/// Each text method calls [`PreparedMessage::format`](crate::PreparedMessage::format).
 /// The first call resolves the ID and argument names. Later calls reuse that
 /// binding, stored inline in the generated struct. Use a small group for
 /// messages that are often rendered together. Values must convert into [`Value`](crate::Value), so
@@ -89,7 +89,7 @@ macro_rules! messages {
                     -> ::core::result::Result<$crate::__String, $crate::FormatError>
                 {
                     let binding = $crate::messages!(@bind self, $method, $id, $($arg $(as $key)?),*);
-                    binding.format_strict(&mut self.__formatter, &[$($arg.into()),*])
+                    binding.format(&mut self.__formatter, &[$($arg.into()),*])
                 }
 
                 $crate::messages!(@stream [$($to)?] $method, $id, $($arg $(as $key)?: $ty),*);

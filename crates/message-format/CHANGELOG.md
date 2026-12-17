@@ -27,10 +27,16 @@ The latest release notes for `message-format` are for [0.1.0](#010-2026-12-14).
   Keep `runtime::Value` for custom hosts and runtime argument buffers.
   Application formatters no longer accept catalog offsets or VM results.
 - Use `format(id, pairs)` for the former `format_named_strict` and
-  `format_best_effort(id, pairs)` for `format_named`. Calls with resolved
-  handles move to `format_resolved` and `format_resolved_strict`.
+  `format_best_effort(id, pairs)` for `format_named`. With a `MessageArgs`
+  buffer, replace `format_by_id_strict` with `format_args` and `format_by_id`
+  with `format_args_best_effort`.
+- For resolved messages, replace `format_strict` with `format_resolved` and
+  `format` with `format_resolved_best_effort`.
   `Formatter::resolve` returns a `ResolvedMessage` borrowing the catalog.
   It rejects use with an unrelated catalog, even at the same slot.
+- **`PreparedMessage::format` now rejects incomplete output.** Rename
+  old `format` calls to `format_best_effort` to keep placeholders. Rename
+  `format_strict` to `format`. Generated text methods remain strict.
 - Replace `CatalogBundle::new(entries, &requested)` with
   `CatalogSet::new(&source, entries)?.formatter(&requested)`. Keep the set
   alive while formatting. It requires a source translation and rejects

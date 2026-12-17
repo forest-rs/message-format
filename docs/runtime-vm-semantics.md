@@ -23,7 +23,7 @@ The VM executes validated catalog bytecode with:
 Pipeline:
 1. `Catalog::from_bytes` decodes and verifies catalog structure.
 2. `Formatter::resolve` maps message id to entry PC.
-3. `Formatter::format` / `Formatter::format_resolved` executes from entry PC to `OP_HALT`.
+3. `Formatter::format_to` executes from entry PC to `OP_HALT`.
 
 ## Core Invariants
 
@@ -113,7 +113,7 @@ Host implementations must be side-effect safe for repeated calls because the VM 
 
 ## Structured Output (FormatSink)
 
-`Formatter::format_to` and `Formatter::format_to_resolved` dispatch formatting events to a consumer-provided `FormatSink` instead of producing a flat `String`. The sink receives four event types:
+`Formatter::format_to` dispatches formatting events to a caller-provided `FormatSink`. The sink receives four event types.
 
 - `literal(s)` — literal text from the message pattern (`OP_OUT_SLICE`, `OP_OUT_LIT`).
 - `expression(s)` — expression output from interpolation, literal expressions, or function results (`OP_OUT_EXPR`, `OP_OUT_VAL`).
@@ -124,7 +124,7 @@ Self-closing markup (`{#br /}`) emits both `markup_open` and `markup_close` in s
 
 Markup options are provided as string key-value pairs. Option values are formatted via display-style conversion (not through `Host::format_default`), since markup options are structural metadata, not user-visible text.
 
-The string-path methods (`format`, `format_resolved`) produce identical output regardless of markup — markup segments contribute nothing to the finalized string.
+A `String` sink ignores markup events and keeps the enclosed text.
 
 ## Error Boundaries
 

@@ -1824,12 +1824,18 @@ fn bench_named_arguments(c: &mut Criterion) {
         let mut formatter = catalog.formatter(&locale("en-US")).unwrap();
         let handle = formatter.resolve("main").unwrap();
         assert_eq!(
-            formatter.format_resolved(handle, &args).unwrap(),
+            formatter
+                .format_resolved_best_effort(handle, &args)
+                .unwrap(),
             format!("Hello {}", "\u{2068}Grace\u{2069}!".repeat(count)).repeat(repetitions),
             "all placeholders must resolve for {label}"
         );
         group.bench_function(label, |b| {
-            b.iter(|| formatter.format_resolved(handle, black_box(&args)).unwrap());
+            b.iter(|| {
+                formatter
+                    .format_resolved_best_effort(handle, black_box(&args))
+                    .unwrap()
+            });
         });
     }
     group.finish();
@@ -1849,7 +1855,7 @@ fn bench_changing_arguments(c: &mut Criterion) {
         let [name, code] = values();
         args.push("name", name);
         args.push("code", code);
-        formatter.format_resolved_strict(message, &args).unwrap()
+        formatter.format_resolved(message, &args).unwrap()
     };
     assert_eq!(named(), expected, "named arguments must render both values");
     group.bench_function("named", |b| b.iter(&mut named));
@@ -1892,7 +1898,7 @@ fn bench_changing_arguments(c: &mut Criterion) {
     group.bench_function("manual_ids", |b| b.iter(&mut manual));
 
     let heading = formatter.prepare("main", ["name", "code"]).unwrap();
-    let mut prepared = || heading.format_strict(&mut formatter, &values()).unwrap();
+    let mut prepared = || heading.format(&mut formatter, &values()).unwrap();
     assert_eq!(
         prepared(),
         expected,

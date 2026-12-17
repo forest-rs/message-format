@@ -1,42 +1,29 @@
 # Message Format Error Model
 
-## First Read
+Compile with `message_format::compiler`, load bytes with
+`message_format::Catalog` and format messages with `message_format::Formatter`.
+Each step has its own error type so callers can distinguish a build problem,
+an invalid catalog and a formatting failure.
 
-Goal: define how failures are reported across compile, catalog load, and format execution.
+`Formatter::format` returns the first diagnostic as an error. Use
+`format_best_effort` for fallback text or `format_to` with a diagnostics
+sink to keep both. A fatal error takes precedence in all three cases.
 
-Non-goals:
-- Defining wire-format bytes (see `spec/catalog-binary-format.md`).
-- Mapping every WG error code in this document.
-
-The project reports errors in three layers:
-- `CompileError` (`message_format::compiler`): source parsing/lowering/encoding failures.
-- `CatalogError` (`message_format::runtime`): binary catalog decoding/verification failures.
-- `FormatError` (`message_format::runtime`): execution-time failures while formatting.
-
-In normal usage:
-1. Compile source with `message_format::compiler`.
-2. Load bytes into `message_format::runtime::Catalog`.
-3. Format messages with `message_format::runtime::Formatter`.
-
-Each step has its own error type so callers can decide whether the failure is a build problem, data corruption/problem, or runtime-input problem.
-
-## Second Read
-
-### Compiler (`CompileError`)
+## Compiler (`CompileError`)
 
 `CompileError` is structured for diagnostics:
 - Most syntax/lowering variants include `line`, `column`, and optional `expected`/`found`.
 - `render_with_source` renders a snippet with caret positioning.
 - Capacity/encoding limits are explicit (`TooManyStrings`, `FunctionIdOverflow`).
 
-### Catalog Load (`CatalogError`)
+## Catalog Load (`CatalogError`)
 
 `CatalogError` is for invalid or unsupported byte catalogs:
 - Header/version/chunk failures (`BadMagic`, `UnsupportedVersion`, `MissingChunk`).
 - Structural bytecode failures (`UnknownOpcode`, `BadJump`, `UnterminatedEntry`).
 - UTF-8 and bounds failures (`InvalidUtf8`, `ChunkOutOfBounds`, `BadPc`).
 
-### Runtime Format (`FormatError`)
+## Runtime Format (`FormatError`)
 
 `FormatError` separates message/input/host/runtime issues:
 - Message/arg lookup (`UnknownMessageId`, `MissingArg`).

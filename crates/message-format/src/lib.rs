@@ -137,12 +137,12 @@ mod tests {
         let mut fmt_file = catalog_file.formatter(&locale("en-US")).expect("fmt");
         let args = MessageArgs::new();
         let out_direct = fmt_direct
-            .format_by_id("main", &args)
+            .format_args("main", &args)
             .expect("format direct");
         let out_str = fmt_str
-            .format_by_id("main", &args)
+            .format_args("main", &args)
             .expect("format compile_str");
-        let out_file = fmt_file.format_by_id("main", &args).expect("format file");
+        let out_file = fmt_file.format_args("main", &args).expect("format file");
 
         assert_eq!(out_direct, "  hello  ");
         assert_eq!(out_str, "  hello  ");
@@ -222,7 +222,7 @@ mod tests {
         let mut args = MessageArgs::new();
         args.insert("name", "Ada");
         assert_eq!(
-            formatter.format_by_id("main", &args).expect("format"),
+            formatter.format_args("main", &args).expect("format"),
             "Salut \u{2068}Ada\u{2069}"
         );
     }
@@ -238,7 +238,7 @@ mod tests {
         let mut formatter = catalogs.formatter(&locale("fr")).expect("formatter");
         let args = MessageArgs::new();
         assert_eq!(
-            formatter.format_by_id("main", &args).expect("format"),
+            formatter.format_args("main", &args).expect("format"),
             "Bonjour"
         );
     }
@@ -262,7 +262,7 @@ mod tests {
         args.insert("name", "Ada");
 
         assert_eq!(
-            formatter.format_by_id("main", &args).expect("format"),
+            formatter.format_args("main", &args).expect("format"),
             "Hello \u{2068}Ada\u{2069}"
         );
     }
@@ -293,7 +293,7 @@ mod tests {
         let mut args = MessageArgs::new();
         args.insert("name", "Ada");
         assert_eq!(
-            formatter.format_by_id("main", &args).expect("format"),
+            formatter.format_args("main", &args).expect("format"),
             "Olá \u{2068}Ada\u{2069}"
         );
     }
@@ -345,11 +345,11 @@ mod tests {
         .unwrap();
         assert_eq!(visited, locale_fallback_candidates(&requested));
         let mut args = MessageArgs::new();
-        assert_eq!(fmt.format_by_id("main", &args).unwrap(), "Olá");
-        assert_eq!(fmt.format_by_id("help", &args).unwrap(), "Help");
+        assert_eq!(fmt.format_args("main", &args).unwrap(), "Olá");
+        assert_eq!(fmt.format_args("help", &args).unwrap(), "Help");
         args.insert("who", "Ada");
         assert_eq!(
-            fmt.format_by_id("bye", &args).unwrap(),
+            fmt.format_args("bye", &args).unwrap(),
             "Bye \u{2068}Ada\u{2069}"
         );
     }
@@ -370,11 +370,7 @@ mod tests {
         ] {
             let mut fmt =
                 Formatter::from_lookup(&locale(tag), |_| None, Some(&source)).expect("formatter");
-            assert_eq!(
-                fmt.format_by_id_strict("main", &args).unwrap(),
-                expected,
-                "{tag}"
-            );
+            assert_eq!(fmt.format_args("main", &args).unwrap(), expected, "{tag}");
         }
     }
 
@@ -385,7 +381,7 @@ mod tests {
         let mut fmt = Formatter::from_lookup(&locale("de-DE"), |_| None, Some(&source)).unwrap();
         let mut args = MessageArgs::new();
         args.insert("amount", 12345_i64);
-        assert_eq!(fmt.format_by_id("main", &args).unwrap(), "Price 12.345");
+        assert_eq!(fmt.format_args("main", &args).unwrap(), "Price 12.345");
         assert_eq!(
             Formatter::from_lookup(&locale("de-DE"), |_| None, None).unwrap_err(),
             FormatError::Trap(Trap::MissingLocaleCatalog)
@@ -416,12 +412,12 @@ mod tests {
 
         // "greeting" found in pt-PT (first catalog in chain)
         assert_eq!(
-            formatter.format_by_id("greeting", &args).expect("format"),
+            formatter.format_args("greeting", &args).expect("format"),
             "Olá"
         );
         // "farewell" not in pt-PT, falls back to pt (second catalog)
         assert_eq!(
-            formatter.format_by_id("farewell", &args).expect("format"),
+            formatter.format_args("farewell", &args).expect("format"),
             "Tchau"
         );
     }
@@ -451,7 +447,7 @@ mod tests {
         // If args resolved against pt-PT (bug), "recipient" would not be
         // interned and silently dropped, producing fallback "{$recipient}".
         assert_eq!(
-            formatter.format_by_id("farewell", &args).expect("format"),
+            formatter.format_args("farewell", &args).expect("format"),
             "Adeus \u{2068}Ada\u{2069}"
         );
     }
@@ -544,7 +540,7 @@ mod tests {
     fn compile_and_format(source: &str, args: &MessageArgs<'_>) -> String {
         let catalog = Catalog::compile_str(source).expect("compile");
         let mut formatter = catalog.formatter(&locale("en-US")).expect("formatter");
-        formatter.format_by_id("main", args).expect("format")
+        formatter.format_args("main", args).expect("format")
     }
 
     #[cfg(feature = "compile")]
@@ -615,7 +611,7 @@ mod tests {
         let mut args = MessageArgs::new();
         args.insert("n", 1_000_000.5);
 
-        let result = formatter.format_by_id("main", &args).expect("format");
+        let result = formatter.format_args("main", &args).expect("format");
 
         assert_eq!(result, "\u{2068}1\u{202f}000\u{202f}000,5\u{2069}");
     }
@@ -629,7 +625,7 @@ mod tests {
         args.insert("n", 1_000_i64);
 
         assert_eq!(
-            formatter.format_by_id("main", &args).expect("format"),
+            formatter.format_args("main", &args).expect("format"),
             "\u{2068}1,000\u{2069}"
         );
     }

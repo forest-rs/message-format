@@ -1448,11 +1448,11 @@ mod tests {
         args.insert("name", "Ada");
         args.insert("n", 42_i64);
         assert_eq!(
-            formatter.format_by_id("greeting", &args).unwrap(),
+            formatter.format_args("greeting", &args).unwrap(),
             "Hello Ada!"
         );
         assert_eq!(
-            formatter.format_by_id("price", &args).unwrap(),
+            formatter.format_args("price", &args).unwrap(),
             "Total 42.00"
         );
     }

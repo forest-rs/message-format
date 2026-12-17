@@ -253,7 +253,7 @@ mod tests {
                 let mut args = MessageArgs::new();
                 args.insert(name, 2_i64);
                 assert_eq!(
-                    facade.format_by_id("main", &args).unwrap(),
+                    facade.format_args("main", &args).unwrap(),
                     expected,
                     "{source}: {name:?}"
                 );

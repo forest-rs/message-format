@@ -28,6 +28,8 @@ renderer already handles isolation.
 [`Formatter::format`] returns an error if a required argument is missing.
 Use [`Formatter::format_best_effort`] to keep a visible placeholder.
 Both return [`FormatError::UnknownMessageId`] for an unknown ID.
+The same convention applies to buffers, resolved messages and prepared
+messages. Choose the method ending in `_best_effort` to keep fallback text.
 
 Pass strings or numbers directly. For mixed types, use [`Value`].
 
@@ -73,7 +75,7 @@ Share catalogs across threads and create a formatter per worker. Enable
 | When you need | Use |
 | --- | --- |
 | One embedded catalog | [`Catalog::from_static`] |
-| A reusable argument buffer | [`MessageArgs`] and [`Formatter::format_by_id_strict`] |
+| A reusable argument buffer | [`MessageArgs`] and [`Formatter::format_args`] |
 | Repeated calls with the same argument names | [`Formatter::prepare`] |
 | Typed methods generated from a catalog | `compiler::RustMessages` and [`messages!`] |
 | Markup, number fields or diagnostics alongside text | [`Formatter::format_to`] with a [`FormatSink`] and optional [`DiagnosticsSink`] |

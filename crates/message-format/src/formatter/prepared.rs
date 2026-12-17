@@ -44,7 +44,7 @@ impl<'a> Formatter<'a> {
     /// let mut fmt = catalog.formatter(&"en".parse().unwrap()).unwrap();
     /// let heading = fmt.prepare("main", ["name", "code"]).unwrap();
     /// for (name, code) in [("Apple", "A"), ("Pear", "P")] {
-    ///     let text = heading.format_strict(&mut fmt, &[name.into(), code.into()]).unwrap();
+    ///     let text = heading.format(&mut fmt, &[name.into(), code.into()]).unwrap();
     ///     assert_eq!(text, format!("\u{2068}{name}\u{2069} (\u{2068}{code}\u{2069})"));
     /// }
     /// # }
@@ -64,7 +64,7 @@ impl<'a> Formatter<'a> {
 
 impl<const N: usize> PreparedMessage<'_, N> {
     /// Render best-effort text, as in [`Formatter::format_best_effort`].
-    pub fn format(
+    pub fn format_best_effort(
         &self,
         formatter: &mut Formatter<'_>,
         values: &[Value<'_>; N],
@@ -74,8 +74,8 @@ impl<const N: usize> PreparedMessage<'_, N> {
         Ok(out)
     }
 
-    /// Reject incomplete output, as in [`Formatter::format_resolved_strict`].
-    pub fn format_strict(
+    /// Reject incomplete output, as in [`Formatter::format`].
+    pub fn format(
         &self,
         formatter: &mut Formatter<'_>,
         values: &[Value<'_>; N],
@@ -153,7 +153,7 @@ mod tests {
         for (name, code) in [("Apple", "A"), ("Pear", "P")] {
             let values = [code.into(), true.into(), name.into()];
             assert_eq!(
-                heading.format_strict(&mut fmt, &values).unwrap(),
+                heading.format(&mut fmt, &values).unwrap(),
                 alloc::format!("\u{2068}{name}\u{2069} (\u{2068}{code}\u{2069})")
             );
             assert_eq!(other.format(&mut fmt, &[]).unwrap(), "Other");
@@ -175,12 +175,12 @@ mod tests {
         for (name, value) in names.into_iter().zip(&values) {
             args.push(name, value.clone());
         }
-        let text = prepared.format_strict(&mut fmt, &values).unwrap();
+        let text = prepared.format(&mut fmt, &values).unwrap();
         assert_eq!(
             text,
             "\u{2068}2\u{2069} \u{2068}2\u{2069} \u{2068}4\u{2069} \u{2068}4\u{2069}"
         );
-        assert_eq!(text, fmt.format_by_id_strict("main", &args).unwrap());
+        assert_eq!(text, fmt.format_args("main", &args).unwrap());
     }
 
     #[test]
@@ -197,7 +197,7 @@ mod tests {
         assert_eq!(out, "Hi \u{2068}{$name}\u{2069}");
         assert_eq!(errors, [FormatError::MissingArg("name".into())]);
         assert_eq!(
-            message.format_strict(&mut fmt, &[]),
+            message.format(&mut fmt, &[]),
             Err(FormatError::MissingArg("name".into()))
         );
 

@@ -54,13 +54,14 @@ impl ResolvedMessage<'_> {
 
 /// Reusable formatter that resolves messages across one or more catalogs.
 ///
-/// When multiple catalogs are provided, messages are resolved by searching
-/// catalogs in the order they were given. This enables message-level fallback:
-/// if a message is missing from the primary catalog, it can be found in a
-/// secondary one without duplicating messages at compile time.
+/// Use [`Self::format`] with name/value pairs or [`Self::format_args`] with a
+/// reusable [`MessageArgs`] buffer. For repeated calls, [`Self::resolve`] caches
+/// the message lookup and [`Self::prepare`] also binds the argument names.
 ///
-/// Arguments are automatically resolved against the catalog that owns the
-/// matched message, so string-pool ids stay consistent.
+/// Each message uses the first catalog that contains its ID. This locale
+/// fallback applies to all methods. String methods return the first diagnostic
+/// as an error unless their name ends in `_best_effort`. Fatal errors always
+/// take precedence. Use [`Self::format_to`] to keep both output and diagnostics.
 ///
 /// Enable the `sync` feature for `Send + Sync`. Formatting still requires
 /// exclusive access. Each thread can borrow the same [`Catalog`] without
@@ -102,7 +103,7 @@ impl<'a> Formatter<'a> {
     ///     |tag| (*tag == fr).then_some(&french),
     ///     Some(&source),
     /// ).unwrap();
-    /// assert_eq!(fmt.format_by_id("main", &MessageArgs::new()).unwrap(), "Bonjour !");
+    /// assert_eq!(fmt.format_args("main", &MessageArgs::new()).unwrap(), "Bonjour !");
     /// # }
     /// ```
     pub fn from_lookup(
@@ -163,13 +164,20 @@ impl<'a> Formatter<'a> {
         })
     }
 
-    /// Format one message from a previously resolved handle.
+    /// Format a message from [`Self::resolve`], rejecting incomplete output.
     ///
-    /// Arguments are resolved against the catalog that owns the matched
-    /// message. Recoverable diagnostics from fallback rendering are ignored
-    /// here. Use [`Self::format_resolved_strict`] to reject them or [`Self::format_to`]
-    /// to preserve markup.
+    /// Arguments are bound to the catalog that supplied the message.
+    /// Use [`Self::format_resolved_best_effort`] to keep fallback text.
     pub fn format_resolved(
+        &mut self,
+        message: ResolvedMessage<'_>,
+        args: &MessageArgs<'_>,
+    ) -> Result<String, FormatError> {
+        strict_text(|out, first| self.format_to(message, args, out, Some(first)))
+    }
+
+    /// Like [`Self::format_resolved`], keeping fallback text on recoverable errors.
+    pub fn format_resolved_best_effort(
         &mut self,
         message: ResolvedMessage<'_>,
         args: &MessageArgs<'_>,
@@ -179,21 +187,6 @@ impl<'a> Formatter<'a> {
         let mut out = String::new();
         self.format_to(message, args, &mut out, None)?;
         Ok(out)
-    }
-
-    /// Render a resolved message only if formatting produces no diagnostics.
-    ///
-    /// Uses the same message lookup and markup flattening as [`Self::format_resolved`].
-    /// Extra arguments are ignored. A fatal error takes precedence over any
-    /// earlier recoverable diagnostics. Otherwise, the first diagnostic is
-    /// returned as an error and the partial output is discarded.
-    /// Use [`Self::format_to`] to collect every diagnostic and the output.
-    pub fn format_resolved_strict(
-        &mut self,
-        message: ResolvedMessage<'_>,
-        args: &MessageArgs<'_>,
-    ) -> Result<String, FormatError> {
-        strict_text(|out, first| self.format_to(message, args, out, Some(first)))
     }
 
     /// Append a resolved message to a [`String`] or stream it to a
@@ -251,27 +244,10 @@ impl<'a> Formatter<'a> {
         self.inner.format_to(handle, &resolved, sink, diagnostics)
     }
 
-    /// Format a message from name/value pairs, borrowing names for this call.
+    /// Like [`Self::format`], keeping fallback text on recoverable errors.
     ///
-    /// Accepts arrays and iterators. The last occurrence of a name wins,
-    /// including canonically equivalent Unicode spellings. Extra names are
-    /// ignored. For mixed types, convert values to [`Value`].
-    ///
-    /// Like [`Self::format_by_id`], this returns best-effort text. Use
-    /// [`Self::format`] to reject incomplete output or
-    /// [`Self::prepare`] to bind the same message and names across calls.
-    ///
-    /// ```
-    /// # #[cfg(feature = "compile")]
-    /// # {
-    /// use message_format::{Catalog, Value};
-    ///
-    /// let catalog = Catalog::compile_str("{$name}: {$count}").unwrap();
-    /// let mut fmt = catalog.formatter(&"en".parse().unwrap()).unwrap();
-    /// let pairs = [("name", Value::from("Ada")), ("count", Value::from(3_i64))];
-    /// assert_eq!(fmt.format_best_effort("main", pairs).unwrap(), "\u{2068}Ada\u{2069}: \u{2068}3\u{2069}");
-    /// # }
-    /// ```
+    /// For example, a missing argument renders as a placeholder. Unknown
+    /// message IDs and fatal execution errors still return an error.
     pub fn format_best_effort<'v>(
         &mut self,
         message_id: &str,
@@ -284,10 +260,11 @@ impl<'a> Formatter<'a> {
 
     /// Format a message by ID with borrowed name/value pairs.
     ///
-    /// Pass an array or iterator. For mixed types convert each argument to
-    /// [`crate::Value`]. Locale fallback still applies. The first diagnostic
-    /// discards partial text and becomes an error. To keep fallback text,
-    /// use [`Self::format_best_effort`].
+    /// Pass an array or iterator. For mixed types, convert values to [`Value`].
+    /// Extra names are ignored. The last occurrence of a name wins, including
+    /// canonically equivalent Unicode spellings. The first diagnostic discards
+    /// partial text and becomes an error. To keep fallback text, use
+    /// [`Self::format_best_effort`].
     ///
     /// ```
     /// # #[cfg(feature = "compile")]
@@ -321,27 +298,10 @@ impl<'a> Formatter<'a> {
         })
     }
 
-    /// Format one message by id.
+    /// Like [`Self::format`], borrowing a reusable [`MessageArgs`] buffer.
     ///
-    /// Recoverable diagnostics from fallback rendering are ignored in this
-    /// convenience API. Use [`Self::format_by_id_strict`] to reject them or
-    /// [`Self::format_to`] to preserve markup.
-    pub fn format_by_id(
-        &mut self,
-        message_id: &str,
-        args: &MessageArgs<'_>,
-    ) -> Result<String, FormatError> {
-        #[cfg(feature = "profiling")]
-        profiling::function_scope!();
-        let message = self.resolve(message_id)?;
-        self.format_resolved(message, args)
-    }
-
-    /// Render by ID, returning the first formatting diagnostic as an error.
-    ///
-    /// Locale fallback still applies. Use this when your application has its
-    /// own fallback text for incomplete output. See [`Self::format_resolved_strict`]
-    /// for error precedence and [`Self::format_by_id`] for best-effort text.
+    /// Pass an empty buffer for a message without inputs. Use
+    /// [`Self::format_args_best_effort`] to keep fallback text.
     ///
     /// ```
     /// # #[cfg(feature = "compile")]
@@ -351,18 +311,30 @@ impl<'a> Formatter<'a> {
     /// let catalog = Catalog::compile_str("Hello {$name}!").unwrap();
     /// let mut fmt = catalog.formatter(&"en".parse().unwrap()).unwrap();
     /// let args = MessageArgs::new();
-    /// assert_eq!(fmt.format_by_id("main", &args).unwrap(), "Hello \u{2068}{$name}\u{2069}!");
-    /// assert_eq!(fmt.format_by_id_strict("main", &args),
+    /// assert_eq!(fmt.format_args_best_effort("main", &args).unwrap(), "Hello \u{2068}{$name}\u{2069}!");
+    /// assert_eq!(fmt.format_args("main", &args),
     ///            Err(FormatError::MissingArg("name".into())));
     /// # }
     /// ```
-    pub fn format_by_id_strict(
+    pub fn format_args(
         &mut self,
         message_id: &str,
         args: &MessageArgs<'_>,
     ) -> Result<String, FormatError> {
         let message = self.resolve(message_id)?;
-        self.format_resolved_strict(message, args)
+        self.format_resolved(message, args)
+    }
+
+    /// Like [`Self::format_args`], keeping fallback text on recoverable errors.
+    pub fn format_args_best_effort(
+        &mut self,
+        message_id: &str,
+        args: &MessageArgs<'_>,
+    ) -> Result<String, FormatError> {
+        #[cfg(feature = "profiling")]
+        profiling::function_scope!();
+        let message = self.resolve(message_id)?;
+        self.format_resolved_best_effort(message, args)
     }
 }
 
@@ -432,24 +404,51 @@ mod tests {
         let message = fmt.resolve("main").unwrap();
         let mut args = MessageArgs::new();
         assert_eq!(
-            fmt.format_resolved_strict(message, &args),
+            fmt.format_resolved(message, &args),
             Err(FormatError::MissingArg("first".into()))
         );
         assert_eq!(
-            fmt.format_resolved(message, &args).unwrap(),
+            fmt.format_resolved_best_effort(message, &args).unwrap(),
             "\u{2068}{$first}\u{2069} \u{2068}{$last}\u{2069}"
         );
         args.push("first", "Ada");
         args.push("last", "Lovelace");
         args.push("unused", true);
         assert_eq!(
-            fmt.format_resolved_strict(message, &args).unwrap(),
+            fmt.format_resolved(message, &args).unwrap(),
             "\u{2068}Ada\u{2069} \u{2068}Lovelace\u{2069}"
         );
         assert_eq!(
-            fmt.format_by_id_strict("unknown", &args),
+            fmt.format_args("unknown", &args),
             Err(FormatError::UnknownMessageId("unknown".into()))
         );
+    }
+
+    #[test]
+    fn all_string_methods_use_the_same_recovery_policy() {
+        let catalog = Catalog::compile_str("Hello {$name}").unwrap();
+        let mut fmt = catalog.formatter(&"en".parse().unwrap()).unwrap();
+        let resolved = fmt.resolve("main").unwrap();
+        let prepared = fmt.prepare("main", []).unwrap();
+        let args = MessageArgs::new();
+        let pairs = [("extra", 1)];
+
+        for result in [
+            fmt.format("main", pairs),
+            fmt.format_args("main", &args),
+            fmt.format_resolved(resolved, &args),
+            prepared.format(&mut fmt, &[]),
+        ] {
+            assert_eq!(result, Err(FormatError::MissingArg("name".into())));
+        }
+        for result in [
+            fmt.format_best_effort("main", pairs),
+            fmt.format_args_best_effort("main", &args),
+            fmt.format_resolved_best_effort(resolved, &args),
+            prepared.format_best_effort(&mut fmt, &[]),
+        ] {
+            assert_eq!(result.unwrap(), "Hello \u{2068}{$name}\u{2069}");
+        }
     }
 
     #[test]
@@ -464,7 +463,7 @@ mod tests {
         assert_eq!(errors, [FormatError::MissingArg("missing".into())]);
         assert_eq!(fatal, Err(FormatError::Trap(Trap::FuelExhausted)));
         assert_eq!(
-            fmt.format_resolved_strict(message, &args),
+            fmt.format_resolved(message, &args),
             Err(FormatError::Trap(Trap::FuelExhausted))
         );
     }

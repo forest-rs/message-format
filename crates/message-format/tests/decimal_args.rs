@@ -25,9 +25,7 @@ fn facade_format(
     let mut formatter = catalog.formatter(&locale).expect("facade formatter");
     let mut args = MessageArgs::new();
     args.insert("amount", value.into());
-    formatter
-        .format_by_id("main", &args)
-        .expect("facade format")
+    formatter.format_args("main", &args).expect("facade format")
 }
 
 fn runtime_format(

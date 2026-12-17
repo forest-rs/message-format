@@ -221,7 +221,7 @@ mod tests {
         let mut args = MessageArgs::new();
         args.insert("n", 42_i64);
         assert_eq!(
-            formatter.format_by_id_strict("price", &args).unwrap(),
+            formatter.format_args("price", &args).unwrap(),
             "Total 42,00"
         );
     }
