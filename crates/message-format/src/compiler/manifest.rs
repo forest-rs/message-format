@@ -13,16 +13,10 @@ use serde::Deserialize;
 
 /// Manifest describing which function names and options are valid during compilation.
 ///
-/// This is a tooling contract, not a runtime host implementation. Use it to
-/// teach the compiler and CLI about custom functions without linking
-/// executable host code into those tools.
-///
-/// Today the compiler and CLI use manifests for validation. The optional
-/// metadata fields (`display_name`, `category`, `doc`, `snippet`) are carried
-/// here so future editor/help surfaces can consume them, but those richer
-/// tooling consumers do not exist yet in this workspace.
-///
-/// The manifest format is TOML:
+/// Build a manifest with [`Self::insert`] or use [`Self::parse`] to read TOML.
+/// Install it with [`crate::compiler::CatalogBuilder::set_function_manifest`].
+/// Validation checks the declared signatures. Rendering still needs a
+/// [`crate::runtime::Host`] that implements the functions.
 ///
 /// ```toml
 /// [functions.string]
@@ -76,6 +70,8 @@ impl FunctionManifest {
 }
 
 /// One function schema entry in a [`FunctionManifest`].
+///
+/// Register with [`FunctionManifest::insert`] or look up by name with [`FunctionManifest::get`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FunctionSchema {
     /// Function identifier as written in source, without the leading `:`.
@@ -230,6 +226,8 @@ impl FunctionSchema {
 }
 
 /// One option rule on a [`FunctionSchema`].
+///
+/// Look up an option by name with [`FunctionSchema::option_schema`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FunctionOptionSchema {
     /// Option key.
@@ -241,6 +239,8 @@ pub struct FunctionOptionSchema {
 }
 
 /// Literal operand kinds the compiler can validate from source.
+///
+/// Pass to [`FunctionSchema::operand_kind`] to restrict literal inputs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum FunctionOperandKind {
@@ -263,6 +263,8 @@ impl fmt::Display for FunctionOperandKind {
 }
 
 /// Allowed value shapes for one function option.
+///
+/// Use with [`FunctionSchema::option`] or [`FunctionSchema::required_option`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum FunctionOptionValueKind {
@@ -287,6 +289,8 @@ impl FunctionOptionValueKind {
 }
 
 /// Accepted `.match` key forms for one selector function.
+///
+/// Set with [`FunctionSchema::selector_keys`] when declaring a selector.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum FunctionSelectorKeyKind {

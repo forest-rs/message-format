@@ -180,6 +180,8 @@ impl<'a> RustMessages<'a> {
 }
 
 /// A catalog or naming problem preventing Rust helper generation.
+///
+/// Returned by [`RustMessages::generate`].
 #[derive(Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum RustMessageError {

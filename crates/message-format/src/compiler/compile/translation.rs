@@ -13,6 +13,7 @@ pub use inputs::InputMismatch;
 
 /// A caller argument read by a translation but absent from the reference message.
 ///
+/// Returned by [`CatalogBuilder::unexpected_arguments`].
 /// Locations identify the whole message in its container. Each source ID
 /// belongs to the catalog that supplied it.
 #[derive(Debug, PartialEq, Eq)]

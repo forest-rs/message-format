@@ -8,6 +8,9 @@ use crate::compiler::manifest::{FunctionOperandKind, FunctionOptionValueKind};
 use crate::compiler::semantic::SourceSpan;
 
 /// Compiler errors for parse and lowering failures.
+///
+/// Handle errors from [`crate::compiler::compile_str`] with [`Self::render_with_source`]
+/// or inspect [`Self::diagnostic_context`] for editor integration.
 #[derive(Debug)]
 pub enum CompileError {
     /// Input line is malformed.
@@ -886,6 +889,8 @@ impl CompileError {
 }
 
 /// Structured diagnostic location extracted from a [`CompileError`].
+///
+/// Use [`CompileError::diagnostic_context`] to locate the problem in the input text.
 #[derive(Debug, Clone)]
 pub struct DiagnosticContext<'a> {
     /// Short human-readable error category.

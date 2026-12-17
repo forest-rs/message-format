@@ -44,7 +44,7 @@ use std::fmt;
 use json_spanned_value::{ErrorExt, spanned::Value as JsonValue};
 use message_format::compiler::{MessageResource, ResourceInput, ResourceSpan, SourceKind};
 
-/// Supported JSON resource/container profiles.
+/// Select the input layout for [`parse_json_resource`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum JsonProfile {
     /// A flat top-level object: `{ "id": "message" }`.
@@ -164,7 +164,7 @@ fn span_from_json_value(source: &str, value: &JsonValue) -> ResourceSpan {
     ResourceSpan::from_source(source, value.start()..value.end())
 }
 
-/// JSON resource parse failure.
+/// A failure from [`parse_json_resource`]. Use [`Self::span`] to highlight the source.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ResourceJsonError {
     /// JSON decoding failed.

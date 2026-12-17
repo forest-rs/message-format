@@ -44,6 +44,8 @@ use interning::{collect_catalog_items, function_dynamic_options};
 use lowering::{LiteralPool, lower_message};
 
 /// Literal-pool optimization mode for compiler-emitted `LITS` bytes.
+///
+/// Set [`CompileOptions::literal_deduplication`] and inspect [`LiteralStats`] to measure savings.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum LiteralDeduplication {
     /// Reuse identical non-empty literal fragments in the emitted catalog.
@@ -56,6 +58,8 @@ pub enum LiteralDeduplication {
 }
 
 /// Compile-time behavior options.
+///
+/// Pass to [`CatalogBuilder::with_options`] or [`crate::compiler::compile()`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CompileOptions {
     /// Apply Unicode's default bidirectional isolation strategy to placeholders.
@@ -91,6 +95,8 @@ impl Default for CompileOptions {
 }
 
 /// Explicitly keyed MF2 message input for multi-source compilation.
+///
+/// Pass one to [`CatalogBuilder::add_input`] or a sequence to [`compile_inputs`].
 #[derive(Debug, Clone)]
 pub struct CompileInput<'a> {
     /// Human-facing source label used for provenance.
@@ -104,6 +110,8 @@ pub struct CompileInput<'a> {
 }
 
 /// One message-to-source entry in an emitted source map.
+///
+/// Find it in [`SourceMap::messages`] by message ID to locate a translation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MessageSource {
     /// Stable message id.
@@ -115,6 +123,8 @@ pub struct MessageSource {
 }
 
 /// Source provenance emitted alongside a compiled catalog.
+///
+/// Read [`CompiledCatalog::source_map`] to trace message IDs to their input files.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct SourceMap {
     /// Registered source table.
@@ -124,6 +134,8 @@ pub struct SourceMap {
 }
 
 /// Compiler statistics for literal text emitted into the catalog `LITS` chunk.
+///
+/// Inspect [`CompiledCatalog::literal_stats`] after [`CatalogBuilder::compile`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct LiteralStats {
     /// Literal deduplication mode used for this compilation.
@@ -151,6 +163,9 @@ pub struct LiteralStats {
 }
 
 /// Compiled catalog plus optional provenance sidecar data.
+///
+/// Get it from [`CompileReport::into_result`]. Write [`Self::bytes`] to a file
+/// or load them with [`crate::Catalog::from_vec`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CompiledCatalog {
     /// Encoded binary catalog payload.
@@ -162,6 +177,9 @@ pub struct CompiledCatalog {
 }
 
 /// Build-time error that can attach one logical input source to a compiler error.
+///
+/// Read [`CompileReport::diagnostics`] or handle a failed [`CatalogBuilder::add_input`].
+/// Use [`Self::render`] for a human-readable diagnostic.
 #[derive(Debug)]
 pub struct BuildError {
     /// Diagnostic severity.
@@ -173,6 +191,8 @@ pub struct BuildError {
 }
 
 /// Severity level for bulk compile diagnostics.
+///
+/// Check [`BuildError::severity`] when filtering [`CompileReport::diagnostics`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DiagnosticSeverity {
     /// Fatal diagnostic that prevents catalog emission.
@@ -186,6 +206,9 @@ pub enum DiagnosticSeverity {
 }
 
 /// Bulk compile result plus any collected diagnostics.
+///
+/// Returned by [`CatalogBuilder::compile`]. Call [`Self::render`] to display
+/// diagnostics or [`Self::into_result`] to extract the [`CompiledCatalog`].
 #[derive(Debug, Default)]
 pub struct CompileReport {
     /// Compiled catalog when no fatal diagnostics blocked emission.
@@ -195,6 +218,8 @@ pub struct CompileReport {
 }
 
 /// Additional source/message context used when rendering build errors.
+///
+/// Inspect [`BuildError::context`] to identify the message that failed to compile.
 #[derive(Debug, Clone)]
 pub struct BuildErrorContext {
     /// Source being processed when the error occurred, if known.
@@ -372,6 +397,11 @@ impl CompileReport {
 }
 
 /// Compiler-side builder for assembling one catalog from multiple text or structured inputs.
+///
+/// Use [`Self::add_input`] for individual messages, [`Self::add_resource_input`]
+/// for resource files or [`Self::add_message`] for structured [`Message`] values.
+/// Finish with [`Self::compile`] for a full [`CompileReport`] or
+/// [`Self::compile_bytes`] for just the catalog bytes.
 #[derive(Debug, Clone)]
 pub struct CatalogBuilder {
     options: CompileOptions,
