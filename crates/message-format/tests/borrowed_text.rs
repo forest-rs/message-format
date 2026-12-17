@@ -9,11 +9,11 @@ use std::borrow::Cow;
 
 use message_format::{
     Catalog, MessageArgs, OwnedValue, Value,
-    runtime::{self, Formatter, FunctionOptions, HostFn},
+    host::{self, Executor, FunctionOptions, HostFn},
 };
 
-fn assert_borrowed(value: &runtime::Value<'_>, expected: &str) {
-    let runtime::Value::Str(Cow::Borrowed(text)) = value else {
+fn assert_borrowed(value: &host::Value<'_>, expected: &str) {
+    let host::Value::Str(Cow::Borrowed(text)) = value else {
         panic!("expected a borrowed string");
     };
     assert!(
@@ -24,20 +24,20 @@ fn assert_borrowed(value: &runtime::Value<'_>, expected: &str) {
 
 #[test]
 fn host_receives_original_operand_and_dynamic_option() {
-    let catalog = runtime::Catalog::compile_str("{$name :custom title=$title}").unwrap();
+    let catalog = host::Program::compile_str("{$name :custom title=$title}").unwrap();
     let name = String::from("Ada");
     let title = String::from("Countess");
     let title_id = catalog.string_id("title").unwrap();
     let host = HostFn(
-        |_, values: &[runtime::Value<'_>], options: FunctionOptions<'_>| {
+        |_, values: &[host::Value<'_>], options: FunctionOptions<'_>| {
             assert_borrowed(&values[0], &name);
             assert_borrowed(options.get(title_id).unwrap(), &title);
             Ok(values[0].clone().into_owned())
         },
     );
-    let mut formatter = Formatter::new(&catalog, host).unwrap();
+    let mut formatter = Executor::new(&catalog, host).unwrap();
     let message = formatter.resolve("main").unwrap();
-    let mut args = runtime::MessageArgs::new(&catalog);
+    let mut args = host::MessageArgs::new(&catalog);
     args.push("name", name.as_str()).unwrap();
     args.push("title", title.as_str()).unwrap();
     let mut out = String::new();

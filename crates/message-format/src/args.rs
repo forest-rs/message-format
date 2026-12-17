@@ -41,7 +41,7 @@ pub const NO_ARGS: [(&str, Value<'static>); 0] = [];
 /// args.push("order", String::from("A7"));
 /// ```
 ///
-/// Unlike [`runtime::MessageArgs`], this type is not bound to one concrete
+/// Unlike [`crate::host::MessageArgs`], this type is not bound to one concrete
 /// runtime catalog. Names are resolved against the active catalog of the
 /// formatter, including when a translation comes from a fallback locale.
 ///
@@ -54,7 +54,7 @@ pub const NO_ARGS: [(&str, Value<'static>); 0] = [];
 ///
 /// [`fixed_decimal::Decimal`] arguments may be inserted by value or by
 /// reference. Their scale and sign are preserved, including trailing zeros,
-/// for formatting, [`runtime::ResolvedNumber::text`], and plural operands.
+/// for formatting, [`crate::host::ResolvedNumber::text`], and plural operands.
 /// Numeric exact selection instead compares against the value's canonical
 /// plain-decimal serialization, so `1.00` selects the key `1`, not `1.00`:
 ///
@@ -139,7 +139,7 @@ impl<'v> MessageArgs<'v> {
         self.values.as_slice()
     }
 
-    pub(crate) fn resolve<'a>(&'a self, catalog: &'a runtime::Catalog) -> impl runtime::Args + 'a {
+    pub(crate) fn resolve<'a>(&'a self, catalog: &'a runtime::Program) -> impl runtime::Args + 'a {
         BoundArgs::new(catalog, &self.values)
     }
 }
@@ -149,13 +149,13 @@ const INLINE_ARGS: usize = 4;
 // A few names are faster to compare directly than to search for in the
 // pool. For larger lists, cache IDs to keep repeated reads cheap.
 struct BoundArgs<'a, K> {
-    catalog: &'a runtime::Catalog,
+    catalog: &'a runtime::Program,
     values: &'a [(K, Value<'a>)],
     ids: Vec<Option<runtime::StrId>>,
 }
 
 impl<'a, K: AsRef<str>> BoundArgs<'a, K> {
-    fn new(catalog: &'a runtime::Catalog, values: &'a [(K, Value<'a>)]) -> Self {
+    fn new(catalog: &'a runtime::Program, values: &'a [(K, Value<'a>)]) -> Self {
         let ids = if values.len() <= INLINE_ARGS {
             Vec::new()
         } else {
@@ -215,7 +215,7 @@ mod sealed {
     pub trait Bind {
         fn with_bound<R>(
             self,
-            catalog: &runtime::Catalog,
+            catalog: &runtime::Program,
             render: impl FnOnce(&dyn runtime::Args) -> R,
         ) -> R;
     }
@@ -224,7 +224,7 @@ mod sealed {
 impl sealed::Bind for &MessageArgs<'_> {
     fn with_bound<R>(
         self,
-        catalog: &runtime::Catalog,
+        catalog: &runtime::Program,
         render: impl FnOnce(&dyn runtime::Args) -> R,
     ) -> R {
         render(&self.resolve(catalog))
@@ -238,7 +238,7 @@ where
 {
     fn with_bound<R>(
         self,
-        catalog: &runtime::Catalog,
+        catalog: &runtime::Program,
         render: impl FnOnce(&dyn runtime::Args) -> R,
     ) -> R {
         // The final occurrence of a name wins. Normalize once at the boundary
@@ -294,7 +294,7 @@ mod tests {
                 "2 1.00",
             ),
         ] {
-            let catalog = runtime::Catalog::compile(
+            let catalog = runtime::Program::compile(
                 source,
                 crate::compiler::CompileOptions {
                     default_bidi_isolation: false,
@@ -305,7 +305,7 @@ mod tests {
             let app = crate::Catalog::new(locale.clone(), catalog.clone());
             let mut facade = app.formatter(&locale).unwrap();
             let host = runtime::BuiltinHost::new(&locale).unwrap();
-            let mut formatter = runtime::Formatter::new(&catalog, host).unwrap();
+            let mut formatter = runtime::Executor::new(&catalog, host).unwrap();
             let message = formatter.resolve("main").unwrap();
             for name in ["café", "cafe\u{301}"] {
                 let mut args = MessageArgs::new();
@@ -332,7 +332,7 @@ mod tests {
     #[test]
     fn equivalent_names_replace_without_merging_catalog_strings() {
         use crate::runtime::Args;
-        let catalog = runtime::Catalog::compile_str("{$K} {$K}").unwrap();
+        let catalog = runtime::Program::compile_str("{$K} {$K}").unwrap();
         let first = catalog.string_id("K").unwrap();
         let second = catalog.string_id("K").unwrap();
         assert_ne!(first, second);
@@ -369,7 +369,7 @@ mod tests {
     fn binding_borrows_the_current_value() {
         use crate::runtime::Args;
 
-        let catalog = runtime::Catalog::compile_str("{$name} {$name}").unwrap();
+        let catalog = runtime::Program::compile_str("{$name} {$name}").unwrap();
         let mut args = MessageArgs::new();
         args.insert("name", "Ada");
         args.insert("name", "Grace");

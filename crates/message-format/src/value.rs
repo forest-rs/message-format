@@ -31,12 +31,12 @@ use crate::runtime;
 /// strings when their digits must appear unchanged.
 /// Use [`Self::into_owned`] to retain an argument after its input expires.
 ///
-/// The low-level [`runtime::Value`] used by hosts can also contain
+/// The low-level [`crate::host::Value`] used by hosts can also contain
 /// references into a specific catalog.
 ///
 /// ```compile_fail
-/// use message_format::{Value, runtime};
-/// let argument = Value::from(runtime::Value::StrRef(0));
+/// use message_format::{Value, host};
+/// let argument = Value::from(host::Value::StrRef(0));
 /// ```
 #[derive(Clone, Debug, PartialEq)]
 pub struct Value<'a>(runtime::Value<'a>);

@@ -41,8 +41,9 @@ pub use icu_locale_core::{Locale, locale};
 #[cfg(feature = "sync")]
 use icu_provider as _;
 
+pub mod host;
 pub mod parts;
-pub mod runtime;
+mod runtime;
 
 #[cfg(feature = "compile")]
 #[cfg_attr(docsrs, doc(cfg(feature = "compile")))]
@@ -132,7 +133,7 @@ mod tests {
         std::fs::write(&path, source).expect("write temp source");
         let catalog_file = Catalog::new(
             locale("en"),
-            runtime::Catalog::compile_file(&path).expect("compile_file"),
+            runtime::Program::compile_file(&path).expect("compile_file"),
         );
         std::fs::remove_file(&path).expect("remove temp source");
 
@@ -154,7 +155,7 @@ mod tests {
     fn compile_file_missing_path_returns_io_error() {
         let path = unique_temp_path("mf2_missing_compile_file_test_should_not_exist");
         let _ = std::fs::remove_file(&path);
-        let err = runtime::Catalog::compile_file(&path).unwrap_err();
+        let err = runtime::Program::compile_file(&path).unwrap_err();
         match err {
             compiler::CompileError::IoError { path: got, source } => {
                 assert_eq!(got, path);
@@ -167,7 +168,7 @@ mod tests {
     #[cfg(feature = "compile")]
     #[test]
     fn compile_resources_merges_named_message_bodies() {
-        let (catalog, source_map) = runtime::Catalog::compile_resources(
+        let (catalog, source_map) = runtime::Program::compile_resources(
             [compiler::ResourceInput::new(
                 "app.toml",
                 compiler::SourceKind::Other(String::from("resource-toml")),
@@ -189,7 +190,7 @@ mod tests {
         let mut manifest = compiler::FunctionManifest::new();
         manifest.insert(compiler::FunctionSchema::new("custom:format").allow_format());
 
-        let err = runtime::Catalog::compile_with_manifest(
+        let err = runtime::Program::compile_with_manifest(
             "{ $value :custom:missing }",
             compiler::CompileOptions::default(),
             &manifest,
@@ -304,8 +305,8 @@ mod tests {
     }
 
     #[cfg(feature = "compile")]
-    fn compile_messages(messages: &[(&str, &str)]) -> runtime::Catalog {
-        let (catalog, _) = runtime::Catalog::compile_inputs(
+    fn compile_messages(messages: &[(&str, &str)]) -> runtime::Program {
+        let (catalog, _) = runtime::Program::compile_inputs(
             messages.iter().map(|(id, source)| compiler::CompileInput {
                 name: id,
                 message_id: id,

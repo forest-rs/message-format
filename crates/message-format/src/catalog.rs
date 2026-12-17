@@ -30,27 +30,27 @@ use crate::{CatalogError, Locale, runtime};
 #[derive(Debug, Clone)]
 pub struct Catalog {
     locale: Locale,
-    pub(crate) raw: runtime::Catalog,
+    pub(crate) raw: runtime::Program,
 }
 
 impl Catalog {
-    pub(crate) fn new(locale: Locale, raw: runtime::Catalog) -> Self {
+    pub(crate) fn new(locale: Locale, raw: runtime::Program) -> Self {
         Self { locale, raw }
     }
 
     /// Verify embedded translations without copying their bytes.
     pub fn from_static(locale: Locale, bytes: &'static [u8]) -> Result<Self, CatalogError> {
-        Ok(Self::new(locale, runtime::Catalog::from_static(bytes)?))
+        Ok(Self::new(locale, runtime::Program::from_static(bytes)?))
     }
 
     /// Verify translations and take ownership of the buffer.
     pub fn from_vec(locale: Locale, bytes: Vec<u8>) -> Result<Self, CatalogError> {
-        Ok(Self::new(locale, runtime::Catalog::from_vec(bytes)?))
+        Ok(Self::new(locale, runtime::Program::from_vec(bytes)?))
     }
 
     /// Verify translations and copy the bytes into the catalog.
     pub fn from_bytes(locale: Locale, bytes: &[u8]) -> Result<Self, CatalogError> {
-        Ok(Self::new(locale, runtime::Catalog::from_bytes(bytes)?))
+        Ok(Self::new(locale, runtime::Program::from_bytes(bytes)?))
     }
 
     /// The language of the messages, independent of the reader's preferences.

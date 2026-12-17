@@ -1,7 +1,10 @@
 // Copyright 2026 the Message Format Authors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-use message_format::runtime::{Args, FormatError, Formatter, Host, MessageHandle};
+use message_format::{
+    FormatError,
+    host::{Args, Executor, Host, MessageHandle},
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct FormatOutput {
@@ -10,7 +13,7 @@ pub(crate) struct FormatOutput {
 }
 
 pub(crate) fn format<H: Host>(
-    formatter: &mut Formatter<'_, H>,
+    formatter: &mut Executor<'_, H>,
     message: MessageHandle,
     args: &dyn Args,
 ) -> Result<String, FormatError> {
@@ -20,7 +23,7 @@ pub(crate) fn format<H: Host>(
 }
 
 pub(crate) fn format_by_id<H: Host>(
-    formatter: &mut Formatter<'_, H>,
+    formatter: &mut Executor<'_, H>,
     message_id: &str,
     args: &dyn Args,
 ) -> Result<String, FormatError> {
@@ -29,7 +32,7 @@ pub(crate) fn format_by_id<H: Host>(
 }
 
 pub(crate) fn format_with_diagnostics_by_id<H: Host>(
-    formatter: &mut Formatter<'_, H>,
+    formatter: &mut Executor<'_, H>,
     message_id: &str,
     args: &dyn Args,
 ) -> Result<FormatOutput, FormatError> {
@@ -42,10 +45,10 @@ pub(crate) fn format_with_diagnostics_by_id<H: Host>(
 
 #[cfg(test)]
 pub(crate) fn format_to_by_id<H: Host>(
-    formatter: &mut Formatter<'_, H>,
+    formatter: &mut Executor<'_, H>,
     message_id: &str,
     args: &dyn Args,
-    sink: &mut dyn message_format::runtime::FormatSink,
+    sink: &mut dyn message_format::parts::FormatSink,
 ) -> Result<Vec<FormatError>, FormatError> {
     let message = formatter.resolve(message_id)?;
     let mut errors = vec![];

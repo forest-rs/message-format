@@ -70,7 +70,7 @@ impl TestFn {
     }
 }
 
-fn numeric_operand(value: &Value<'_>, catalog: &Catalog) -> Result<f64, FormatError> {
+fn numeric_operand(value: &Value<'_>, catalog: &Program) -> Result<f64, FormatError> {
     let value = numeric_source(value);
     match value {
         Value::Int(v) if v.unsigned_abs() <= MAX_EXACT_I64_IN_F64 as u64 => Ok(*v as f64),

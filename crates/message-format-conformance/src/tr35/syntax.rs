@@ -3,7 +3,7 @@
 
 use super::helpers::*;
 use message_format::compiler::CompileError;
-use message_format::runtime::Value;
+use message_format::host::Value;
 
 // ---------------------------------------------------------------------------
 // TR35 §2.1 — Escape sequences (S-52, S-53, S-54, S-55)

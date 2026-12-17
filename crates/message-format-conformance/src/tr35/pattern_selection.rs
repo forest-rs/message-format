@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 use super::helpers::*;
-use message_format::runtime::{FormatError, MessageFunctionError, Value};
+use message_format::{FormatError, MessageFunctionError, host::Value};
 
 // ---------------------------------------------------------------------------
 // TR35 §12 — Pattern selection basics (SEL-2, SEL-11)

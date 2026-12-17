@@ -7,7 +7,7 @@ use alloc::{boxed::Box, string::ToString, vec::Vec};
 use core::fmt;
 
 use crate::runtime::{
-    catalog::Catalog,
+    catalog::Program,
     error::{FormatError, Trap},
     value::{Args, MessageArgs},
     vm::{DiagnosticsSink, FormatSink, Host, VmState},
@@ -15,7 +15,7 @@ use crate::runtime::{
 
 /// Execute catalog messages with caller-provided arguments and host functions.
 ///
-/// Use [`Self::new`] to bind a [`Catalog`] to a [`Host`]. Pass the result
+/// Use [`Self::new`] to bind a [`Program`] to a [`Host`]. Pass the result
 /// of [`Self::resolve`] to [`Self::format_to`] with [`MessageArgs`].
 ///
 /// This example assumes a loaded catalog whose `"main"` message invokes a host
@@ -23,11 +23,11 @@ use crate::runtime::{
 /// plain text. Implement [`FormatSink`] to receive markup or structured values.
 ///
 /// ```rust,no_run
-/// use message_format::runtime::{Catalog, FormatError, Formatter, HostFn, Value};
+/// use message_format::{FormatError, host::{Program, Executor, HostFn, Value}};
 ///
-/// # fn render(catalog: &Catalog) -> Result<String, FormatError> {
+/// # fn render(catalog: &Program) -> Result<String, FormatError> {
 /// let host = HostFn(|_fn_id, _args, _opts| Ok(Value::from("called")));
-/// let mut formatter = Formatter::new(catalog, host)?;
+/// let mut formatter = Executor::new(catalog, host)?;
 /// let message = formatter.resolve("main")?;
 /// let mut out = String::new();
 /// formatter.format_to(message, &[], &mut out, None)?;
@@ -35,13 +35,13 @@ use crate::runtime::{
 /// # }
 /// ```
 #[derive(Debug)]
-pub struct Formatter<'a, H: Host> {
+pub struct Executor<'a, H: Host> {
     inner: Engine<'a, H>,
 }
 
-impl<'a, H: Host> Formatter<'a, H> {
+impl<'a, H: Host> Executor<'a, H> {
     /// Index one catalog with the supplied host.
-    pub fn new(catalog: &'a Catalog, host: H) -> Result<Self, FormatError> {
+    pub fn new(catalog: &'a Program, host: H) -> Result<Self, FormatError> {
         Self::from_catalogs([catalog], host)
     }
 
@@ -55,10 +55,10 @@ impl<'a, H: Host> Formatter<'a, H> {
     /// selection to the host.
     #[cfg_attr(
         feature = "icu",
-        doc = "A shared [`crate::runtime::BuiltinHost`] uses its own plural rules for every catalog. For language fallback with per-translation plurals, use [`crate::CatalogSet::formatter`]."
+        doc = "A shared [`crate::host::BuiltinHost`] uses its own plural rules for every catalog. For language fallback with per-translation plurals, use [`crate::CatalogSet::formatter`]."
     )]
     pub fn from_catalogs(
-        catalogs: impl IntoIterator<Item = &'a Catalog>,
+        catalogs: impl IntoIterator<Item = &'a Program>,
         host: H,
     ) -> Result<Self, FormatError> {
         let inner = Engine::new_with_index(catalogs, host, |host, catalog| {
@@ -91,10 +91,10 @@ impl<'a, H: Host> Formatter<'a, H> {
     ///
     /// Returns [`FormatError::Trap`] if the catalog slot index is out of
     /// range. Note that handles do not carry formatter identity, so a handle
-    /// from another `Formatter` whose slot index happens to be in range
+    /// from another `Executor` whose slot index happens to be in range
     /// will be accepted — the caller must ensure handles are used with the
     /// formatter that produced them.
-    pub fn catalog_for(&self, handle: MessageHandle) -> Result<&'a Catalog, FormatError> {
+    pub fn catalog_for(&self, handle: MessageHandle) -> Result<&'a Program, FormatError> {
         Ok(self.inner.indexed_catalog_for(handle)?.catalog)
     }
 
@@ -128,12 +128,12 @@ impl<'a, H: Host> Formatter<'a, H> {
     }
 }
 
-/// A catalog slot and entry point in a [`Formatter`].
+/// A catalog slot and entry point in a [`Executor`].
 ///
 /// Reuse only with its original executor. Several IDs can share an entry
 /// point, so retain the authored ID separately for diagnostics.
-/// Obtain it from [`Formatter::resolve`]. Use [`Formatter::args_for`]
-/// to bind names in the selected catalog, then call [`Formatter::format_to`].
+/// Obtain it from [`Executor::resolve`]. Use [`Executor::args_for`]
+/// to bind names in the selected catalog, then call [`Executor::format_to`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MessageHandle {
     catalog_idx: u32,
@@ -143,7 +143,7 @@ pub struct MessageHandle {
 // Keep the translation tag with the same index used for message execution.
 // A raw catalog has no authored locale, even when its host has one.
 pub(crate) struct IndexedCatalog<'a, I, T> {
-    pub(crate) catalog: &'a Catalog,
+    pub(crate) catalog: &'a Program,
     pub(crate) index: I,
     #[cfg_attr(
         not(feature = "icu"),
@@ -288,7 +288,7 @@ mod tests {
     use crate::runtime::vm::NoopHost;
 
     /// Build a minimal catalog with one message named by `strings[0]`.
-    fn one_message_catalog(strings: &[&str], literals: &str, code: &[u8]) -> Catalog {
+    fn one_message_catalog(strings: &[&str], literals: &str, code: &[u8]) -> Program {
         let bytes = build_catalog(
             strings,
             literals,
@@ -298,10 +298,10 @@ mod tests {
             }],
             code,
         );
-        Catalog::from_bytes(&bytes).expect("valid catalog")
+        Program::from_bytes(&bytes).expect("valid catalog")
     }
 
-    fn local_catalog(message_name: &str, code: &[u8]) -> Catalog {
+    fn local_catalog(message_name: &str, code: &[u8]) -> Program {
         one_message_catalog(&[message_name, "value"], "", code)
     }
 
@@ -313,7 +313,7 @@ mod tests {
         let catalog = local_catalog("main", &TestOps::new().halt().build());
         let many = core::iter::repeat_n(&catalog, u32::MAX as usize + 1);
         assert_eq!(
-            Formatter::from_catalogs(many, NoopHost).unwrap_err(),
+            Executor::from_catalogs(many, NoopHost).unwrap_err(),
             FormatError::Trap(Trap::InvalidCatalogIndex)
         );
     }
@@ -325,7 +325,7 @@ mod tests {
         let cat1 = one_message_catalog(&["greet"], "", &code);
         let cat2 = one_message_catalog(&["greet"], "", &code);
 
-        let mf = Formatter::from_catalogs([&cat1, &cat2], NoopHost).unwrap();
+        let mf = Executor::from_catalogs([&cat1, &cat2], NoopHost).unwrap();
         let handle = mf.resolve("greet").unwrap();
         assert_eq!(handle.catalog_idx, 0);
     }
@@ -337,7 +337,7 @@ mod tests {
         let cat1 = one_message_catalog(&["greet"], "", &code);
         let cat2 = one_message_catalog(&["farewell"], "", &code);
 
-        let mf = Formatter::from_catalogs([&cat1, &cat2], NoopHost).unwrap();
+        let mf = Executor::from_catalogs([&cat1, &cat2], NoopHost).unwrap();
         let handle = mf.resolve("farewell").unwrap();
         assert_eq!(handle.catalog_idx, 1);
     }
@@ -348,7 +348,7 @@ mod tests {
         let cat1 = one_message_catalog(&["a"], "", &code);
         let cat2 = one_message_catalog(&["b"], "", &code);
 
-        let mf = Formatter::from_catalogs([&cat1, &cat2], NoopHost).unwrap();
+        let mf = Executor::from_catalogs([&cat1, &cat2], NoopHost).unwrap();
         let err = mf.resolve("missing").unwrap_err();
         assert_eq!(err, FormatError::UnknownMessageId("missing".into()));
     }
@@ -362,7 +362,7 @@ mod tests {
         let code = TestOps::new().out_lit(0).halt().build();
         let cat = one_message_catalog(&["a"], "", &code);
 
-        let mf = Formatter::from_catalogs([&cat], NoopHost).unwrap();
+        let mf = Executor::from_catalogs([&cat], NoopHost).unwrap();
 
         let bad_handle = MessageHandle {
             catalog_idx: 99,
@@ -402,7 +402,7 @@ mod tests {
         let code_arg = TestOps::new().out_arg(1).halt().build();
         let cat2 = one_message_catalog(&["farewell", "who"], "", &code_arg);
 
-        let mut mf = Formatter::from_catalogs([&cat1, &cat2], NoopHost).unwrap();
+        let mut mf = Executor::from_catalogs([&cat1, &cat2], NoopHost).unwrap();
 
         let handle = mf.resolve("farewell").unwrap();
         let mut args = mf.args_for(handle).unwrap();
@@ -428,7 +428,7 @@ mod tests {
             .halt()
             .build();
         let catalog = local_catalog("main", &code);
-        let mut formatter = Formatter::new(&catalog, NoopHost).unwrap();
+        let mut formatter = Executor::new(&catalog, NoopHost).unwrap();
         let message = formatter.resolve("main").unwrap();
         let mut first = String::new();
         formatter
@@ -482,8 +482,8 @@ mod tests {
             ],
             &code,
         );
-        let catalog = Catalog::from_bytes(&bytes).unwrap();
-        let mut formatter = Formatter::new(&catalog, NoopHost).unwrap();
+        let catalog = Program::from_bytes(&bytes).unwrap();
+        let mut formatter = Executor::new(&catalog, NoopHost).unwrap();
         let first = formatter.resolve("first").unwrap();
         let second = formatter.resolve("second").unwrap();
         let mut sink = String::new();
@@ -544,7 +544,7 @@ mod tests {
             .build();
         let first = one_message_catalog(&["first", "value"], "", &store_first);
         let second = one_message_catalog(&["second", "other"], "", &store_second);
-        let mut formatter = Formatter::from_catalogs([&first, &second], NoopHost).unwrap();
+        let mut formatter = Executor::from_catalogs([&first, &second], NoopHost).unwrap();
         let first_handle = formatter.resolve("first").unwrap();
         let second_handle = formatter.resolve("second").unwrap();
         let mut sink = String::new();

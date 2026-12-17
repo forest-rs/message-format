@@ -8,7 +8,7 @@
 use core::str::FromStr;
 
 use fixed_decimal::Decimal;
-use message_format::runtime::{BuiltinHost, Formatter, MessageArgs as RuntimeMessageArgs};
+use message_format::host::{BuiltinHost, Executor, MessageArgs as RuntimeMessageArgs};
 use message_format::{Catalog, Locale, MessageArgs};
 
 fn decimal(text: &str) -> Decimal {
@@ -30,13 +30,13 @@ fn facade_format(
 
 fn runtime_format(
     source: &str,
-    value: impl Into<message_format::runtime::OwnedValue>,
+    value: impl Into<message_format::host::OwnedValue>,
     locale: &str,
 ) -> String {
-    let catalog = message_format::runtime::Catalog::compile_str(source).expect("compile");
+    let catalog = message_format::host::Program::compile_str(source).expect("compile");
     let locale = locale.parse::<Locale>().expect("locale");
     let host = BuiltinHost::new(&locale).expect("host");
-    let mut formatter = Formatter::new(&catalog, host).expect("runtime formatter");
+    let mut formatter = Executor::new(&catalog, host).expect("runtime formatter");
     let message = formatter.resolve("main").expect("message");
     let mut args = RuntimeMessageArgs::new(&catalog);
     args.insert("amount", value.into()).expect("known argument");

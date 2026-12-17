@@ -142,7 +142,7 @@ pub enum CatalogError {
 
 /// The cause of a [`FormatError::Function`] diagnostic.
 ///
-/// A [`crate::runtime::Host`] can report one through its error callback
+/// A [`crate::host::Host`] can report one through its error callback
 /// or return [`HostCallError::Function`] if the function cannot produce a value.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -189,7 +189,7 @@ pub enum ImplementationFailure {
     TestFormat,
 }
 
-/// Errors returned by [`Host`](crate::runtime::Host) callback implementations.
+/// Errors returned by [`Host`](crate::host::Host) callback implementations.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HostCallError {
     /// A host function id is unknown.

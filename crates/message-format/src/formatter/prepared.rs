@@ -19,7 +19,7 @@ use crate::{
 ///
 /// Render with the original formatter. The prepared message always refers
 /// to the original catalog and entry point. Rendering fails with
-/// [`crate::runtime::Trap::InvalidCatalogIndex`] if its slot holds a different
+/// [`crate::host::Trap::InvalidCatalogIndex`] if its slot holds a different
 /// catalog or translation tag.
 #[derive(Clone, Copy, Debug)]
 pub struct PreparedMessage<'a, const N: usize> {
@@ -106,7 +106,7 @@ impl<const N: usize> PreparedMessage<'_, N> {
 }
 
 struct PreparedArgs<'a, const N: usize> {
-    catalog: &'a runtime::Catalog,
+    catalog: &'a runtime::Program,
     ids: &'a [Option<StrId>; N],
     values: &'a [Value<'a>; N],
 }
@@ -134,7 +134,7 @@ mod tests {
 
     #[test]
     fn preparation_binds_the_fallback_catalog_and_can_be_reused() {
-        let regional = runtime::Catalog::compile_inputs(
+        let regional = runtime::Program::compile_inputs(
             [crate::compiler::CompileInput {
                 name: "ui",
                 message_id: "other",

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 use super::helpers::*;
-use message_format::runtime::Value;
+use message_format::host::Value;
 
 // ---------------------------------------------------------------------------
 // TR35 §15 — :date function

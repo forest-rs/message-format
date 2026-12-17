@@ -6,7 +6,7 @@
 use alloc::{borrow::Cow, collections::binary_heap::BinaryHeap, vec::Vec};
 use core::{cmp::Ordering, ops::Range, str};
 
-pub use crate::runtime::schema::{FuncEntry, MessageEntry};
+pub(crate) use crate::runtime::schema::{FuncEntry, MessageEntry};
 use crate::runtime::{
     error::CatalogError,
     schema::{self as vm, Opcode},
@@ -83,13 +83,13 @@ impl StringPool {
     }
 }
 
-/// A verified program for a custom [`crate::runtime::Host`].
+/// A verified program for a custom [`crate::host::Host`].
 ///
 /// Load embedded bytes with [`Self::from_static`] or owned bytes with
 /// [`Self::from_vec`]. The host controls locale selection. For translations
 /// with an authored language, load the same bytes as a [`crate::Catalog`].
 #[derive(Debug, Clone)]
-pub struct Catalog {
+pub struct Program {
     bytes: Cow<'static, [u8]>,
     tables: CatalogTables,
 }
@@ -103,7 +103,7 @@ struct CatalogTables {
     code_bytes: Range<usize>,
 }
 
-impl Catalog {
+impl Program {
     /// Decode and verify a catalog from a slice, copying its bytes into the catalog.
     ///
     /// Use [`Self::from_vec`] for an owned buffer or [`Self::from_static`] for
@@ -139,10 +139,10 @@ impl Catalog {
     /// allocates its lookup tables.
     ///
     /// ```no_run
-    /// use message_format::runtime::Catalog;
+    /// use message_format::host::Program;
     ///
     /// let bytes = std::fs::read("messages.mfcat")?;
-    /// let catalog = Catalog::from_vec(bytes)?;
+    /// let catalog = Program::from_vec(bytes)?;
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     pub fn from_vec(bytes: Vec<u8>) -> Result<Self, CatalogError> {
@@ -286,7 +286,7 @@ impl CatalogTables {
     }
 }
 
-impl Catalog {
+impl Program {
     /// Get the entry point in [`Self::code`] for a message ID.
     ///
     /// Multiple message IDs can share the same program counter.
@@ -377,7 +377,7 @@ impl Catalog {
     }
 }
 
-impl Catalog {
+impl Program {
     fn literal_slice(&self, off: u32, len: u32) -> Result<&str, CatalogError> {
         let lits = self
             .tables
@@ -1310,7 +1310,7 @@ mod tests {
             }],
             &code,
         );
-        let catalog = Catalog::from_bytes(&bytes).expect("valid catalog");
+        let catalog = Program::from_bytes(&bytes).expect("valid catalog");
         assert_eq!(catalog.message_pc("hello"), Some(0));
         assert_eq!(catalog.string(0).expect("string 0"), "hello");
         assert_eq!(catalog.literal(0, 5).expect("lit"), "Hello");
@@ -1350,7 +1350,7 @@ mod tests {
     fn empty_strings_share_boundaries_without_creating_extra_ids() {
         for pool in [&[][..], &[""], &["", "é", "", "", "b", ""]] {
             let bytes = build_catalog(pool, "", &[], &[Opcode::Halt as u8]);
-            let catalog = Catalog::from_vec(bytes).unwrap();
+            let catalog = Program::from_vec(bytes).unwrap();
             assert_eq!(catalog.string_count(), pool.len());
             assert_eq!(catalog.string_id(""), (!pool.is_empty()).then_some(0));
             for (id, &text) in pool.iter().enumerate() {
@@ -1371,7 +1371,7 @@ mod tests {
         let mut strings: Vec<_> = names.iter().map(|name| name.as_str()).collect();
         let check = |pool: &[&str]| {
             let bytes = build_catalog(pool, "", &[], &[Opcode::Halt as u8]);
-            let catalog = Catalog::from_vec(bytes).unwrap();
+            let catalog = Program::from_vec(bytes).unwrap();
             for &key in pool {
                 let expected = pool.iter().position(|&s| s == key).unwrap();
                 assert_eq!(
@@ -1397,7 +1397,7 @@ mod tests {
             entry_pc: 0,
         });
         let load = |pool: &[&str]| {
-            Catalog::from_vec(build_catalog(pool, "", &messages, &[Opcode::Halt as u8]))
+            Program::from_vec(build_catalog(pool, "", &messages, &[Opcode::Halt as u8]))
         };
         let catalog = load(&["z", "a"]).unwrap();
         assert_eq!(catalog.message_pc("a"), Some(0));
@@ -1412,12 +1412,12 @@ mod tests {
     #[test]
     fn static_catalog_borrows_verified_bytes_even_when_cloned() {
         let bytes = include_bytes!("testdata/catalog-v1.mfcat");
-        let catalog = Catalog::from_static(bytes).unwrap();
+        let catalog = Program::from_static(bytes).unwrap();
         assert_eq!(catalog.bytes.as_ptr(), bytes.as_ptr());
         assert_eq!(catalog.clone().code().as_ptr(), catalog.code().as_ptr());
-        assert_eq!(catalog.code(), Catalog::from_bytes(bytes).unwrap().code());
+        assert_eq!(catalog.code(), Program::from_bytes(bytes).unwrap().code());
         assert_eq!(
-            Catalog::from_static(&bytes[..32]).unwrap_err(),
+            Program::from_static(&bytes[..32]).unwrap_err(),
             CatalogError::ChunkOutOfBounds
         );
     }
@@ -1427,7 +1427,7 @@ mod tests {
         let mut bytes = include_bytes!("testdata/catalog-v1.mfcat").to_vec();
         bytes.reserve(128);
         let original = bytes.as_ptr();
-        let catalog = Catalog::from_vec(bytes).expect("valid catalog");
+        let catalog = Program::from_vec(bytes).expect("valid catalog");
         assert_eq!(catalog.bytes.as_ptr(), original);
         assert!(catalog.message_pc("greeting").is_some());
     }
@@ -1455,15 +1455,15 @@ mod tests {
         };
         let mut bytes = build_catalog(&["main"], "", &[message], &[Opcode::Halt as u8]);
         bytes[10..12].copy_from_slice(&1_u16.to_le_bytes());
-        Catalog::from_bytes(&bytes).expect("known instructions");
+        Program::from_bytes(&bytes).expect("known instructions");
         let mut unsupported = build_catalog(&["main"], "", &[message], &[0xff]);
         unsupported[10..12].copy_from_slice(&1_u16.to_le_bytes());
         let expected = CatalogError::UnknownOpcode {
             pc: 0,
             opcode: 0xff,
         };
-        assert_eq!(Catalog::from_bytes(&unsupported).unwrap_err(), expected);
-        assert_eq!(Catalog::from_vec(unsupported).unwrap_err(), expected);
+        assert_eq!(Program::from_bytes(&unsupported).unwrap_err(), expected);
+        assert_eq!(Program::from_vec(unsupported).unwrap_err(), expected);
     }
 
     #[test]
@@ -1479,7 +1479,7 @@ mod tests {
             &code,
         );
         bytes[8..10].copy_from_slice(&2_u16.to_le_bytes());
-        let err = Catalog::from_bytes(&bytes).expect_err("must fail");
+        let err = Program::from_bytes(&bytes).expect_err("must fail");
         assert_eq!(err, CatalogError::UnsupportedVersion { major: 2, minor: 0 });
     }
 
@@ -1496,7 +1496,7 @@ mod tests {
             &code,
         );
         bytes[chunk_entry_offset(0)..chunk_entry_offset(0) + 4].copy_from_slice(b"JUNK");
-        let err = Catalog::from_bytes(&bytes).expect_err("must fail");
+        let err = Program::from_bytes(&bytes).expect_err("must fail");
         assert_eq!(err, CatalogError::MissingChunk("STRL"));
     }
 
@@ -1670,7 +1670,7 @@ mod tests {
             }],
             &code,
         );
-        let err = Catalog::from_bytes(&bytes).expect_err("must fail");
+        let err = Program::from_bytes(&bytes).expect_err("must fail");
         assert!(matches!(err, CatalogError::BadJump { .. }));
     }
 
@@ -1689,7 +1689,7 @@ mod tests {
         let strings_off = read_u32(&bytes, chunk_entry_offset(0) + 4).expect("strings offset");
         bytes[chunk_entry_offset(1) + 4..chunk_entry_offset(1) + 8]
             .copy_from_slice(&strings_off.to_le_bytes());
-        let err = Catalog::from_bytes(&bytes).expect_err("must fail");
+        let err = Program::from_bytes(&bytes).expect_err("must fail");
         assert!(matches!(err, CatalogError::ChunkOutOfBounds));
     }
 
@@ -1706,7 +1706,7 @@ mod tests {
             &code,
         );
         bytes[chunk_entry_offset(1)..chunk_entry_offset(1) + 4].copy_from_slice(b"STRL");
-        let err = Catalog::from_bytes(&bytes).expect_err("must fail");
+        let err = Program::from_bytes(&bytes).expect_err("must fail");
         assert!(matches!(err, CatalogError::ChunkOutOfBounds));
     }
 
@@ -1724,7 +1724,7 @@ mod tests {
         );
         let code_len_pos = read_u32(&bytes, chunk_entry_offset(3) + 4).expect("code off") as usize;
         bytes[code_len_pos..code_len_pos + 4].copy_from_slice(&10_u32.to_le_bytes());
-        let err = Catalog::from_bytes(&bytes).expect_err("must fail");
+        let err = Program::from_bytes(&bytes).expect_err("must fail");
         assert!(matches!(err, CatalogError::ChunkOutOfBounds));
     }
 
@@ -1739,7 +1739,7 @@ mod tests {
             }],
             &[Opcode::LoadLocal as u8, 0, 0],
         );
-        let err = Catalog::from_bytes(&bytes).expect_err("must reject truncated operand");
+        let err = Program::from_bytes(&bytes).expect_err("must reject truncated operand");
         assert!(matches!(err, CatalogError::TruncatedInstruction { pc: 0 }));
     }
 
@@ -1755,7 +1755,7 @@ mod tests {
                 }],
                 &[opcode as u8, 0, 0],
             );
-            let err = Catalog::from_bytes(&bytes).expect_err("must reject truncated operand");
+            let err = Program::from_bytes(&bytes).expect_err("must reject truncated operand");
             assert!(matches!(err, CatalogError::TruncatedInstruction { pc: 0 }));
         }
     }
@@ -1773,7 +1773,7 @@ mod tests {
             &code,
         );
         assert_eq!(
-            Catalog::from_bytes(&bytes).expect_err("load must follow store"),
+            Program::from_bytes(&bytes).expect_err("load must follow store"),
             CatalogError::InvalidLocalSlot { pc: 0, slot: 0 }
         );
     }
@@ -1792,7 +1792,7 @@ mod tests {
                 &code,
             );
             assert_eq!(
-                Catalog::from_bytes(&bytes).expect_err("selector must follow store"),
+                Program::from_bytes(&bytes).expect_err("selector must follow store"),
                 CatalogError::InvalidLocalSlot { pc: 0, slot: 0 }
             );
         }
@@ -1823,7 +1823,7 @@ mod tests {
             &code,
         );
         assert_eq!(
-            Catalog::from_bytes(&bytes).expect_err("store must not skip slot 0"),
+            Program::from_bytes(&bytes).expect_err("store must not skip slot 0"),
             CatalogError::InvalidLocalSlot { pc: 5, slot: 1 }
         );
     }
@@ -1846,7 +1846,7 @@ mod tests {
             }],
             &code,
         );
-        Catalog::from_bytes(&bytes).expect("replacement is valid");
+        Program::from_bytes(&bytes).expect("replacement is valid");
     }
 
     #[test]
@@ -1870,7 +1870,7 @@ mod tests {
             }],
             &code,
         );
-        let err = Catalog::from_bytes(&bytes).expect_err("one branch leaves slot uninitialized");
+        let err = Program::from_bytes(&bytes).expect_err("one branch leaves slot uninitialized");
         assert!(matches!(err, CatalogError::InvalidLocalSlot { .. }));
     }
 
@@ -1899,7 +1899,7 @@ mod tests {
             }],
             &code,
         );
-        Catalog::from_bytes(&bytes).expect("both branches initialize slot");
+        Program::from_bytes(&bytes).expect("both branches initialize slot");
     }
 
     #[test]
@@ -1921,7 +1921,7 @@ mod tests {
             }],
             &code,
         );
-        let err = Catalog::from_bytes(&bytes).expect_err("backedge cannot initialize prior load");
+        let err = Program::from_bytes(&bytes).expect_err("backedge cannot initialize prior load");
         assert!(matches!(err, CatalogError::InvalidLocalSlot { .. }));
     }
 
@@ -1947,7 +1947,7 @@ mod tests {
             &code,
         );
         assert_eq!(
-            Catalog::from_bytes(&bytes).expect_err("entries must initialize locals independently"),
+            Program::from_bytes(&bytes).expect_err("entries must initialize locals independently"),
             CatalogError::InvalidLocalSlot {
                 pc: second_pc,
                 slot: 0,
@@ -1979,7 +1979,7 @@ mod tests {
                 }],
                 &full[..len],
             );
-            let err = Catalog::from_bytes(&bytes).expect_err("must reject truncation");
+            let err = Program::from_bytes(&bytes).expect_err("must reject truncation");
             assert!(matches!(err, CatalogError::TruncatedInstruction { pc: 0 }));
         }
     }
@@ -2007,7 +2007,7 @@ mod tests {
             }],
             &code,
         );
-        let err = Catalog::from_bytes(&bytes).expect_err("must reject argument ref");
+        let err = Program::from_bytes(&bytes).expect_err("must reject argument ref");
         assert_eq!(err, CatalogError::InvalidStringRef { pc: 0, id: 99 });
     }
 
@@ -2034,7 +2034,7 @@ mod tests {
             }],
             &code,
         );
-        let err = Catalog::from_bytes(&bytes).expect_err("must reject fallback ref");
+        let err = Program::from_bytes(&bytes).expect_err("must reject fallback ref");
         assert_eq!(err, CatalogError::InvalidStringRef { pc: 0, id: 99 });
     }
 
@@ -2050,7 +2050,7 @@ mod tests {
             &bytes[start..start + 17],
             &[5, 0, 0, 0, 0, 254, 255, 255, 0, 0, 0, 255, 0, 0, 1, 0, 3]
         );
-        let catalog = Catalog::from_vec(bytes).unwrap();
+        let catalog = Program::from_vec(bytes).unwrap();
         for (id, expected) in (0..).zip(strings) {
             assert_eq!(catalog.string(id).unwrap(), expected);
         }
@@ -2096,7 +2096,7 @@ mod tests {
             read_u32(&bytes, chunk_entry_offset(0) + 4).expect("strings off") as usize;
         let data_off = strings_off + 4 + 1;
         bytes[data_off] = 0xFF;
-        let err = Catalog::from_bytes(&bytes).expect_err("must fail");
+        let err = Program::from_bytes(&bytes).expect_err("must fail");
         assert!(matches!(err, CatalogError::InvalidUtf8));
     }
 
@@ -2114,7 +2114,7 @@ mod tests {
         );
         let lits_off = read_u32(&bytes, chunk_entry_offset(1) + 4).expect("lits off") as usize;
         bytes[lits_off] = 0xFF;
-        let err = Catalog::from_bytes(&bytes).expect_err("must fail");
+        let err = Program::from_bytes(&bytes).expect_err("must fail");
         assert!(matches!(err, CatalogError::InvalidUtf8));
     }
 
@@ -2130,7 +2130,7 @@ mod tests {
             }],
             &code,
         );
-        let err = Catalog::from_bytes(&bytes).expect_err("must fail");
+        let err = Program::from_bytes(&bytes).expect_err("must fail");
         assert_eq!(
             err,
             CatalogError::InvalidMessageNameRef { index: 0, id: 99 }
@@ -2155,7 +2155,7 @@ mod tests {
             ],
             &code,
         );
-        let err = Catalog::from_bytes(&bytes).expect_err("must fail");
+        let err = Program::from_bytes(&bytes).expect_err("must fail");
         assert_eq!(err, CatalogError::InvalidMessageOrder { index: 1 });
     }
 
@@ -2171,7 +2171,7 @@ mod tests {
             }],
             &code,
         );
-        let err = Catalog::from_bytes(&bytes).expect_err("must fail");
+        let err = Program::from_bytes(&bytes).expect_err("must fail");
         assert_eq!(err, CatalogError::UnterminatedEntry { entry_pc: 0 });
     }
 
@@ -2187,7 +2187,7 @@ mod tests {
             }],
             &code,
         );
-        let err = Catalog::from_bytes(&bytes).expect_err("must fail");
+        let err = Program::from_bytes(&bytes).expect_err("must fail");
         assert!(matches!(err, CatalogError::BadPc { pc: 0 }));
     }
 
@@ -2203,7 +2203,7 @@ mod tests {
             }],
             &code,
         );
-        let catalog = Catalog::from_bytes(&bytes).expect("valid catalog");
+        let catalog = Program::from_bytes(&bytes).expect("valid catalog");
         assert_eq!(catalog.code(), code.as_slice());
     }
 
@@ -2215,7 +2215,7 @@ mod tests {
                 entry_pc: 0,
             }];
             let bytes = build_catalog(&["main"], "", &messages, code);
-            Catalog::from_bytes(&bytes).expect_err("invalid isolated output")
+            Program::from_bytes(&bytes).expect_err("invalid isolated output")
         };
 
         let mut arg = TestOps::new().out_arg(99).halt().build();
@@ -2248,7 +2248,7 @@ mod tests {
             }],
             &code,
         );
-        let err = Catalog::from_bytes(&bytes).expect_err("must fail");
+        let err = Program::from_bytes(&bytes).expect_err("must fail");
         assert_eq!(err, CatalogError::InvalidStringRef { pc: 0, id: 99 });
     }
 
@@ -2393,7 +2393,7 @@ mod tests {
             }],
             &code,
         );
-        let err = Catalog::from_bytes(&bytes).expect_err("must fail");
+        let err = Program::from_bytes(&bytes).expect_err("must fail");
         assert_eq!(
             err,
             CatalogError::InvalidLiteralRef {
@@ -2422,7 +2422,7 @@ mod tests {
                     }],
                     &code,
                 );
-                let err = Catalog::from_bytes(&bytes).expect_err("must reject invalid boundary");
+                let err = Program::from_bytes(&bytes).expect_err("must reject invalid boundary");
                 assert!(matches!(err, CatalogError::InvalidLiteralRef { pc: 0, .. }));
             }
 
@@ -2441,7 +2441,7 @@ mod tests {
                     }],
                     &code,
                 );
-                let catalog = Catalog::from_bytes(&bytes).expect("valid boundary");
+                let catalog = Program::from_bytes(&bytes).expect("valid boundary");
                 assert_eq!(catalog.literal(offset, len).expect("literal"), expected);
             }
         }
@@ -2460,7 +2460,7 @@ mod tests {
             &code,
         );
         bytes[chunk_entry_offset(1)..chunk_entry_offset(1) + 4].copy_from_slice(b"JUNK");
-        let err = Catalog::from_bytes(&bytes).expect_err("must reject missing LITS");
+        let err = Program::from_bytes(&bytes).expect_err("must reject missing LITS");
         assert!(matches!(
             err,
             CatalogError::InvalidLiteralRef {
@@ -2474,7 +2474,7 @@ mod tests {
     #[test]
     fn literal_accessor_checks_lits_bounds_and_utf8_boundaries() {
         let code = [Opcode::Halt as u8];
-        let catalog = Catalog::from_bytes(&build_catalog(
+        let catalog = Program::from_bytes(&build_catalog(
             &["main"],
             "aé中",
             &[MessageEntry {
@@ -2524,7 +2524,7 @@ mod tests {
             }],
             &code,
         );
-        let catalog = Catalog::from_bytes(&bytes).expect("valid catalog");
+        let catalog = Program::from_bytes(&bytes).expect("valid catalog");
         assert_eq!(catalog.code(), code.as_slice());
     }
 
@@ -2540,7 +2540,7 @@ mod tests {
             }],
             &code,
         );
-        let err = Catalog::from_bytes(&bytes).expect_err("must fail");
+        let err = Program::from_bytes(&bytes).expect_err("must fail");
         assert_eq!(
             err,
             CatalogError::InvalidSelectSequence {
@@ -2566,7 +2566,7 @@ mod tests {
             }],
             &code,
         );
-        let err = Catalog::from_bytes(&bytes).expect_err("must fail");
+        let err = Program::from_bytes(&bytes).expect_err("must fail");
         assert_eq!(
             err,
             CatalogError::InvalidSelectSequence {
@@ -2588,7 +2588,7 @@ mod tests {
             }],
             &code,
         );
-        let err = Catalog::from_bytes(&bytes).expect_err("must fail");
+        let err = Program::from_bytes(&bytes).expect_err("must fail");
         assert_eq!(err, CatalogError::InvalidExprFallbackSequence { pc: 5 });
     }
 
@@ -2611,7 +2611,7 @@ mod tests {
                 }],
                 &code,
             );
-            let err = Catalog::from_bytes(&bytes).expect_err("must fail");
+            let err = Program::from_bytes(&bytes).expect_err("must fail");
             let pc = if code[0] == Opcode::CallFunc as u8 {
                 0
             } else {
@@ -2642,7 +2642,7 @@ mod tests {
                 static_options: vec![],
             }],
         );
-        let err = Catalog::from_bytes(&bytes).expect_err("must fail");
+        let err = Program::from_bytes(&bytes).expect_err("must fail");
         assert!(matches!(err, CatalogError::BadPc { pc: 5 }));
     }
 
@@ -2670,7 +2670,7 @@ mod tests {
             &code,
             &funcs,
         );
-        let catalog = Catalog::from_bytes(&bytes).expect("valid catalog");
+        let catalog = Program::from_bytes(&bytes).expect("valid catalog");
         assert_eq!(catalog.func_count(), 2);
 
         let f0 = catalog.func(0).expect("func 0");
@@ -2700,7 +2700,7 @@ mod tests {
                 static_options: vec![],
             }],
         );
-        let err = Catalog::from_bytes(&bytes).expect_err("must fail");
+        let err = Program::from_bytes(&bytes).expect_err("must fail");
         assert_eq!(
             err,
             CatalogError::InvalidFunctionNameRef { index: 0, id: 99 }
@@ -2723,7 +2723,7 @@ mod tests {
                 static_options: vec![(99, 100)],
             }],
         );
-        let err = Catalog::from_bytes(&bytes).expect_err("must fail");
+        let err = Program::from_bytes(&bytes).expect_err("must fail");
         assert_eq!(
             err,
             CatalogError::InvalidFunctionOptionKeyRef { index: 0, id: 99 }
@@ -2746,7 +2746,7 @@ mod tests {
                 static_options: vec![(2, 100)],
             }],
         );
-        let err = Catalog::from_bytes(&bytes).expect_err("must fail");
+        let err = Program::from_bytes(&bytes).expect_err("must fail");
         assert_eq!(
             err,
             CatalogError::InvalidFunctionOptionValueRef { index: 0, id: 100 }
@@ -2765,7 +2765,7 @@ mod tests {
             }],
             &code,
         );
-        let catalog = Catalog::from_bytes(&bytes).expect("valid catalog");
+        let catalog = Program::from_bytes(&bytes).expect("valid catalog");
         assert_eq!(catalog.func_count(), 0);
         assert!(catalog.func(0).is_none());
     }
@@ -2787,13 +2787,13 @@ mod tests {
         bytes[extra + 4..extra + 8].copy_from_slice(&end.to_le_bytes());
         bytes[extra + 8..extra + 12].copy_from_slice(&1_u32.to_le_bytes());
         bytes.push(0);
-        let catalog = Catalog::from_bytes(&bytes).unwrap();
+        let catalog = Program::from_bytes(&bytes).unwrap();
         assert!(catalog.message_pc("greeting").is_some());
 
         let first = read_u32(&bytes, chunk_entry_offset(0) + 4).unwrap();
         bytes[extra + 4..extra + 8].copy_from_slice(&first.to_le_bytes());
         assert_eq!(
-            Catalog::from_bytes(&bytes).unwrap_err(),
+            Program::from_bytes(&bytes).unwrap_err(),
             CatalogError::ChunkOutOfBounds
         );
     }
@@ -2814,7 +2814,7 @@ mod tests {
         for _ in 0..512 {
             let mut candidate = base.clone();
             mutate_bytes(&mut candidate, &mut seed);
-            let _ = Catalog::from_bytes(&candidate);
+            let _ = Program::from_bytes(&candidate);
         }
 
         for len in 0..128 {
@@ -2822,7 +2822,7 @@ mod tests {
             for byte in &mut garbage {
                 *byte = next_u8(&mut seed);
             }
-            let _ = Catalog::from_bytes(&garbage);
+            let _ = Program::from_bytes(&garbage);
         }
     }
 
@@ -2861,7 +2861,7 @@ mod tests {
             ],
             &code,
         );
-        let catalog = Catalog::from_bytes(&bytes).expect("all three messages must verify");
+        let catalog = Program::from_bytes(&bytes).expect("all three messages must verify");
         assert_eq!(catalog.message_pc("main"), Some(0));
         assert_eq!(catalog.message_pc("msg_b"), Some(1));
         assert_eq!(catalog.message_pc("msg_c"), Some(6));
@@ -2955,7 +2955,7 @@ mod tests {
             &code,
         );
 
-        let catalog = Catalog::from_bytes(&bytes).expect("valid catalog");
+        let catalog = Program::from_bytes(&bytes).expect("valid catalog");
         assert_eq!(catalog.code(), code.as_slice());
     }
 
@@ -2983,7 +2983,7 @@ mod tests {
             &code,
         );
 
-        let catalog = Catalog::from_bytes(&bytes).expect("valid catalog");
+        let catalog = Program::from_bytes(&bytes).expect("valid catalog");
         assert_eq!(catalog.code(), code.as_slice());
     }
 
@@ -3000,7 +3000,7 @@ mod tests {
             &code,
         );
 
-        let err = Catalog::from_bytes(&bytes).expect_err("must fail");
+        let err = Program::from_bytes(&bytes).expect_err("must fail");
         assert!(matches!(
             err,
             CatalogError::AmbiguouslyTerminatedEntry { entry_pc: 0 }

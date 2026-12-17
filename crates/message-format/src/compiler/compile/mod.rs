@@ -72,7 +72,7 @@ pub struct CompileOptions {
     ///
     /// Set this to `false` when the destination handles direction itself.
     /// Explicit `u:dir=ltr`, `rtl` or `auto` still applies. Sinks receive
-    /// controls through [`FormatSink::bidi_isolation`](crate::runtime::FormatSink::bidi_isolation).
+    /// controls through [`FormatSink::bidi_isolation`](crate::parts::FormatSink::bidi_isolation).
     pub default_bidi_isolation: bool,
     /// Whether repeated literal text fragments are deduplicated in `LITS`.
     ///

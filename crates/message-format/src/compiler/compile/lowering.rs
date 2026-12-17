@@ -920,7 +920,7 @@ fn patch_rel32(code: &mut [u8], rel_pos: usize, target_pc: u32) -> Result<(), Co
 mod tests {
     use super::*;
     use crate::compiler::compile_str;
-    use crate::runtime::{BuiltinHost, Catalog, Formatter, Value};
+    use crate::runtime::{BuiltinHost, Executor as Formatter, Program as Catalog, Value};
 
     fn opcode_count(catalog: &Catalog) -> usize {
         let mut pc = 0;

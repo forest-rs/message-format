@@ -18,10 +18,12 @@ use fixed_decimal::{Decimal, Sign};
 use icu_normalizer::ComposingNormalizer;
 
 use crate::common::text::parse_number_literal_parts;
-pub use crate::runtime::schema::{Decoded, FlowKind, Opcode, decode};
+use crate::runtime::schema::Opcode;
+#[cfg(test)]
+use crate::runtime::schema::decode;
 use crate::runtime::value::{NumberSelection, NumberValue, ResolvedNumber};
 use crate::runtime::{
-    catalog::{Catalog, read_i32},
+    catalog::{Program, read_i32},
     error::{FormatError, HostCallError, MessageFunctionError, Trap},
     schema::{CaseTable, decode_opcode_and_next_pc},
     value::{Args, OwnedValue, ResolvedString, StrId, Value, ValueDirection},
@@ -53,7 +55,7 @@ impl PartIdBuffer {
     fn resolve<'a>(
         &'a mut self,
         id: PartId,
-        catalog: &'a Catalog,
+        catalog: &'a Program,
         values: &'a [StoredValue],
         args: &'a dyn Args,
     ) -> Option<&'a str> {
@@ -132,7 +134,7 @@ fn stored_value<'a>(
 
 /// Options passed to [`Host::call`] for a single function invocation.
 ///
-/// Use [`Catalog::string_id`] to find the key for [`Self::get`].
+/// Use [`Program::string_id`] to find the key for [`Self::get`].
 /// Fallback-valued options are retained privately
 /// for provenance but are omitted from [`Self::iter`] and [`Self::get`].
 #[derive(Clone, Copy)]
@@ -331,10 +333,10 @@ pub trait Host {
 
     /// Pre-compute catalog-specific data for this host.
     ///
-    /// Called once by [`Formatter::new`](crate::runtime::Formatter::new) and stored for the lifetime of the
+    /// Called once by [`crate::host::Executor::new`] and stored for the lifetime of the
     /// formatter.  Implementations that do not need catalog data should use
     /// `type CatalogIndex = ();` and return `Ok(())`.
-    fn index(&mut self, catalog: &Catalog) -> Result<Self::CatalogIndex, FormatError>;
+    fn index(&mut self, catalog: &Program) -> Result<Self::CatalogIndex, FormatError>;
 
     /// Report whether `fn_id` names a function provided by this host.
     ///
@@ -343,7 +345,7 @@ pub trait Host {
     /// unknown function even when operand failure prevents the call itself.
     fn function_is_known(
         &self,
-        _catalog: &Catalog,
+        _catalog: &Program,
         _index: &Self::CatalogIndex,
         _fn_id: u16,
     ) -> Option<bool> {
@@ -357,7 +359,7 @@ pub trait Host {
     /// operand validity by entering [`Host::call`].
     fn unresolved_operand_error(
         &self,
-        _catalog: &Catalog,
+        _catalog: &Program,
         _index: &Self::CatalogIndex,
         _fn_id: u16,
     ) -> Option<MessageFunctionError> {
@@ -370,7 +372,7 @@ pub trait Host {
     /// host may still return a value when formatting can continue.
     fn call(
         &mut self,
-        catalog: &Catalog,
+        catalog: &Program,
         index: &Self::CatalogIndex,
         fn_id: u16,
         args: &[Value<'_>],
@@ -387,7 +389,7 @@ pub trait Host {
     /// [`Host::call`].
     fn call_to(
         &mut self,
-        catalog: &Catalog,
+        catalog: &Program,
         index: &Self::CatalogIndex,
         fn_id: u16,
         args: &[Value<'_>],
@@ -409,7 +411,7 @@ pub trait Host {
     /// value suitable for formatting but not for selection.
     fn call_select(
         &mut self,
-        catalog: &Catalog,
+        catalog: &Program,
         index: &Self::CatalogIndex,
         fn_id: u16,
         args: &[Value<'_>],
@@ -427,7 +429,7 @@ pub trait Host {
     /// setup when the value retains everything needed for selection.
     fn project_select(
         &mut self,
-        catalog: &Catalog,
+        catalog: &Program,
         index: &Self::CatalogIndex,
         fn_id: u16,
         value: &Value<'_>,
@@ -448,7 +450,7 @@ pub trait Host {
     /// Return `Some(String)` to override how this value is rendered by `{ $var }`.
     fn format_default(
         &mut self,
-        _catalog: &Catalog,
+        _catalog: &Program,
         _index: &Self::CatalogIndex,
         _value: &Value<'_>,
     ) -> Option<String> {
@@ -463,7 +465,7 @@ pub trait Host {
     /// can override this entry point to avoid allocating an owned string.
     fn format_default_to(
         &mut self,
-        catalog: &Catalog,
+        catalog: &Program,
         index: &Self::CatalogIndex,
         value: &Value<'_>,
         sink: &mut dyn FormatSink,
@@ -488,13 +490,13 @@ impl<H: Host + ?Sized> Host for Box<H> {
         H::locale_direction(self)
     }
 
-    fn index(&mut self, catalog: &Catalog) -> Result<Self::CatalogIndex, FormatError> {
+    fn index(&mut self, catalog: &Program) -> Result<Self::CatalogIndex, FormatError> {
         H::index(self, catalog)
     }
 
     fn function_is_known(
         &self,
-        catalog: &Catalog,
+        catalog: &Program,
         index: &Self::CatalogIndex,
         fn_id: u16,
     ) -> Option<bool> {
@@ -503,7 +505,7 @@ impl<H: Host + ?Sized> Host for Box<H> {
 
     fn unresolved_operand_error(
         &self,
-        catalog: &Catalog,
+        catalog: &Program,
         index: &Self::CatalogIndex,
         fn_id: u16,
     ) -> Option<MessageFunctionError> {
@@ -512,7 +514,7 @@ impl<H: Host + ?Sized> Host for Box<H> {
 
     fn call(
         &mut self,
-        catalog: &Catalog,
+        catalog: &Program,
         index: &Self::CatalogIndex,
         fn_id: u16,
         args: &[Value<'_>],
@@ -524,7 +526,7 @@ impl<H: Host + ?Sized> Host for Box<H> {
 
     fn call_to(
         &mut self,
-        catalog: &Catalog,
+        catalog: &Program,
         index: &Self::CatalogIndex,
         fn_id: u16,
         args: &[Value<'_>],
@@ -537,7 +539,7 @@ impl<H: Host + ?Sized> Host for Box<H> {
 
     fn call_select(
         &mut self,
-        catalog: &Catalog,
+        catalog: &Program,
         index: &Self::CatalogIndex,
         fn_id: u16,
         args: &[Value<'_>],
@@ -549,7 +551,7 @@ impl<H: Host + ?Sized> Host for Box<H> {
 
     fn project_select(
         &mut self,
-        catalog: &Catalog,
+        catalog: &Program,
         index: &Self::CatalogIndex,
         fn_id: u16,
         value: &Value<'_>,
@@ -560,7 +562,7 @@ impl<H: Host + ?Sized> Host for Box<H> {
 
     fn format_default(
         &mut self,
-        catalog: &Catalog,
+        catalog: &Program,
         index: &Self::CatalogIndex,
         value: &Value<'_>,
     ) -> Option<String> {
@@ -569,7 +571,7 @@ impl<H: Host + ?Sized> Host for Box<H> {
 
     fn format_default_to(
         &mut self,
-        catalog: &Catalog,
+        catalog: &Program,
         index: &Self::CatalogIndex,
         value: &Value<'_>,
         sink: &mut dyn FormatSink,
@@ -578,7 +580,7 @@ impl<H: Host + ?Sized> Host for Box<H> {
     }
 }
 
-/// Pass to [`crate::runtime::Formatter::new`] to render text, arguments and
+/// Pass to [`crate::host::Executor::new`] to render text, arguments and
 /// markup without registering functions. Function calls report
 /// [`FormatError::UnknownFunction`].
 #[derive(Debug, Default)]
@@ -587,13 +589,13 @@ pub struct NoopHost;
 impl Host for NoopHost {
     type CatalogIndex = ();
 
-    fn index(&mut self, _catalog: &Catalog) -> Result<(), FormatError> {
+    fn index(&mut self, _catalog: &Program) -> Result<(), FormatError> {
         Ok(())
     }
 
     fn function_is_known(
         &self,
-        _catalog: &Catalog,
+        _catalog: &Program,
         _index: &Self::CatalogIndex,
         _fn_id: u16,
     ) -> Option<bool> {
@@ -602,7 +604,7 @@ impl Host for NoopHost {
 
     fn call(
         &mut self,
-        _catalog: &Catalog,
+        _catalog: &Program,
         _index: &(),
         fn_id: u16,
         _args: &[Value<'_>],
@@ -615,7 +617,7 @@ impl Host for NoopHost {
 
 /// Wrapper that turns a closure into a [`Host`] with no catalog index.
 ///
-/// Pass to [`crate::runtime::Formatter::new`] for a host that only needs [`Host::call`].
+/// Pass to [`crate::host::Executor::new`] for a host that only needs [`Host::call`].
 #[expect(missing_debug_implementations, reason = "Can't Debug an FnMut")]
 pub struct HostFn<F>(pub F)
 where
@@ -627,13 +629,13 @@ where
 {
     type CatalogIndex = ();
 
-    fn index(&mut self, _catalog: &Catalog) -> Result<(), FormatError> {
+    fn index(&mut self, _catalog: &Program) -> Result<(), FormatError> {
         Ok(())
     }
 
     fn call(
         &mut self,
-        _catalog: &Catalog,
+        _catalog: &Program,
         _index: &(),
         fn_id: u16,
         args: &[Value<'_>],
@@ -672,7 +674,7 @@ pub trait ExpressionWriter {
     feature = "icu",
     doc = "Pass a sink to [`crate::Formatter::stream_to`] with named arguments or [`crate::PreparedMessage::stream_to`] with positional values."
 )]
-/// With a custom host, use [`crate::runtime::Formatter::format_to`].
+/// With a custom host, use [`crate::host::Executor::format_to`].
 ///
 /// Return `true` from [`Self::wants_structured_output`] and override
 /// [`Self::formatted_value`] to inspect localized fields. See [`FormatField`]
@@ -1260,7 +1262,7 @@ impl SelectorValue<'_> {
         values: &'a [StoredValue],
         args: &'a dyn Args,
         locals: &[usize],
-        catalog: &'a Catalog,
+        catalog: &'a Program,
     ) -> Result<CaseSelector<'a>, FormatError> {
         let value = match self {
             Self::Borrowed(value) => Some(*value),
@@ -1296,7 +1298,7 @@ impl SelectorValue<'_> {
 
 impl CaseSelector<'_> {
     #[inline]
-    fn matches(&self, catalog: &Catalog, id: StrId) -> Result<bool, FormatError> {
+    fn matches(&self, catalog: &Program, id: StrId) -> Result<bool, FormatError> {
         if self.str_id == Some(id) {
             return Ok(true);
         }
@@ -1313,7 +1315,7 @@ impl CaseSelector<'_> {
     fn match_table(
         &self,
         table: CaseTable<'_>,
-        catalog: &Catalog,
+        catalog: &Program,
         values: &[StoredValue],
         args: &dyn Args,
         locals: &[usize],
@@ -1357,7 +1359,7 @@ fn consume_fuel(fuel: &mut Option<u64>) -> Result<(), FormatError> {
 impl ExprState {
     fn report_operands(
         &mut self,
-        catalog: &Catalog,
+        catalog: &Program,
         diagnostics: &mut Option<&mut dyn DiagnosticsSink>,
     ) {
         let Some(first) = self.missing_operand.take() else {
@@ -1369,7 +1371,7 @@ impl ExprState {
         }
     }
 
-    fn take_fallback(&mut self, catalog: &Catalog) -> Result<OwnedValue, FormatError> {
+    fn take_fallback(&mut self, catalog: &Program) -> Result<OwnedValue, FormatError> {
         match self.fallback_id.take() {
             Some(id) => Ok(Value::Fallback(checked_fallback_id(catalog, id)?)),
             None => Ok(Value::Null),
@@ -1381,7 +1383,7 @@ impl ExprState {
         value_id: usize,
         values: &mut Vec<StoredValue>,
         args: &dyn Args,
-        catalog: &Catalog,
+        catalog: &Program,
         diagnostics: &mut Option<&mut dyn DiagnosticsSink>,
     ) -> Result<usize, FormatError> {
         let value = stored_value(values, args, value_id)?;
@@ -1413,7 +1415,7 @@ pub(super) struct VmState {
 impl VmState {
     pub(super) fn run<H: Host, S: FormatSink + ?Sized>(
         &mut self,
-        catalog: &Catalog,
+        catalog: &Program,
         host: &mut H,
         index: &H::CatalogIndex,
         entry_pc: u32,
@@ -1443,7 +1445,7 @@ impl VmState {
 
 fn run_bytecode<H: Host, S: FormatSink + ?Sized>(
     state: &mut VmState,
-    catalog: &Catalog,
+    catalog: &Program,
     host: &mut H,
     index: &H::CatalogIndex,
     entry_pc: u32,
@@ -1753,7 +1755,7 @@ fn handle_output_instruction<H: Host, S>(
     values: &[StoredValue],
     stack: &mut Vec<usize>,
     rendered_id: &mut PartIdBuffer,
-    catalog: &Catalog,
+    catalog: &Program,
     args: &dyn Args,
     diagnostics: &mut Option<&mut dyn DiagnosticsSink>,
     opcode: Opcode,
@@ -1821,7 +1823,7 @@ fn handle_select_instruction<'a>(
     values: &[StoredValue],
     stack: &mut Vec<usize>,
     locals: &[usize],
-    catalog: &'a Catalog,
+    catalog: &'a Program,
     diagnostics: &mut Option<&mut dyn DiagnosticsSink>,
     opcode: Opcode,
     base: usize,
@@ -1865,7 +1867,7 @@ fn handle_select_instruction<'a>(
 
 fn load_selector_value<'a>(
     args: &'a dyn Args,
-    catalog: &'a Catalog,
+    catalog: &'a Program,
     key_id: StrId,
     diagnostics: &mut Option<&mut dyn DiagnosticsSink>,
 ) -> SelectorValue<'a> {
@@ -1880,7 +1882,7 @@ fn load_selector_value<'a>(
 
 fn load_string_selector_value<'a>(
     args: &'a dyn Args,
-    catalog: &'a Catalog,
+    catalog: &'a Program,
     key_id: StrId,
     diagnostics: &mut Option<&mut dyn DiagnosticsSink>,
 ) -> SelectorValue<'a> {
@@ -1901,7 +1903,7 @@ fn load_string_selector_value<'a>(
 
 fn resolve_optionless_string(
     value: &Value<'_>,
-    catalog: &Catalog,
+    catalog: &Program,
     diagnostics: &mut Option<&mut dyn DiagnosticsSink>,
     expr_state: &mut ExprState,
 ) -> Result<OwnedValue, FormatError> {
@@ -1961,7 +1963,7 @@ fn decode_call_option_pairs(
     values: &[StoredValue],
     args: &dyn Args,
     stack: &mut Vec<usize>,
-    catalog: &Catalog,
+    catalog: &Program,
     optc: usize,
     options: &mut Vec<(u32, usize)>,
 ) -> Result<(), FormatError> {
@@ -1983,7 +1985,7 @@ fn decode_call_option_pairs(
     Ok(())
 }
 
-fn resolve_call_option_key(key: &Value<'_>, catalog: &Catalog) -> Result<u32, FormatError> {
+fn resolve_call_option_key(key: &Value<'_>, catalog: &Program) -> Result<u32, FormatError> {
     match key {
         Value::Int(id) if *id >= 0 => {
             u32::try_from(*id).map_err(|_| FormatError::Trap(Trap::CallOptionKeyOutOfRange))
@@ -2001,7 +2003,7 @@ fn handle_call_opcode<H: Host>(
     index: &H::CatalogIndex,
     values: &mut Vec<StoredValue>,
     stack: &mut Vec<usize>,
-    catalog: &Catalog,
+    catalog: &Program,
     opcode: Opcode,
     base: usize,
     code: &[u8],
@@ -2069,7 +2071,7 @@ fn handle_project_select<H: Host>(
     index: &H::CatalogIndex,
     values: &mut Vec<StoredValue>,
     stack: &mut Vec<usize>,
-    catalog: &Catalog,
+    catalog: &Program,
     args: &dyn Args,
     base: usize,
     code: &[u8],
@@ -2108,7 +2110,7 @@ fn handle_markup_instruction<S>(
     sink: &mut S,
     values: &[StoredValue],
     stack: &mut Vec<usize>,
-    catalog: &Catalog,
+    catalog: &Program,
     opcode: Opcode,
     base: usize,
     args: &dyn Args,
@@ -2191,7 +2193,7 @@ fn handle_call_instruction<H: Host>(
     fn_id: u16,
     call_args: &[Value<'_>],
     call_options: FunctionOptions<'_>,
-    catalog: &Catalog,
+    catalog: &Program,
     diagnostics: &mut Option<&mut dyn DiagnosticsSink>,
     expr_state: &mut ExprState,
     direct_sink: Option<&mut dyn FormatSink>,
@@ -2245,7 +2247,7 @@ fn handle_call_instruction<H: Host>(
 fn resolved_call_id(
     fn_id: u16,
     options: &[(StrId, usize)],
-    catalog: &Catalog,
+    catalog: &Program,
     values: &[StoredValue],
     args: &dyn Args,
 ) -> Option<PartId> {
@@ -2276,7 +2278,7 @@ fn handle_resolved_call<H: Host>(
     fn_id: u16,
     call_args: &[Value<'_>],
     call_options: FunctionOptions<'_>,
-    catalog: &Catalog,
+    catalog: &Program,
     diagnostics: &mut Option<&mut dyn DiagnosticsSink>,
     expr_state: &mut ExprState,
     direct_sink: Option<&mut dyn FormatSink>,
@@ -2365,7 +2367,7 @@ fn handle_resolved_call<H: Host>(
 
 // Resolve the instruction's ID in the catalog that supplied the message.
 // Host callbacks only need to signal that the function is unavailable.
-fn unknown_function(catalog: &Catalog, fn_id: u16) -> FormatError {
+fn unknown_function(catalog: &Program, fn_id: u16) -> FormatError {
     let Some(entry) = catalog.func(fn_id) else {
         return FormatError::Trap(Trap::InvalidFunctionIndex);
     };
@@ -2378,7 +2380,7 @@ fn unknown_function(catalog: &Catalog, fn_id: u16) -> FormatError {
     }
 }
 
-fn checked_fallback_id(catalog: &Catalog, id: StrId) -> Result<StrId, FormatError> {
+fn checked_fallback_id(catalog: &Program, id: StrId) -> Result<StrId, FormatError> {
     catalog
         .string(id)
         .map_err(|_| FormatError::Trap(Trap::InvalidFallbackStringId))?;
@@ -2393,13 +2395,13 @@ fn apply_rel_jump(pc: u32, next_pc: u32, rel32: i32) -> Result<u32, FormatError>
     u32::try_from(target).map_err(|_| FormatError::BadPc { pc })
 }
 
-fn emit_pool_literal<S: FormatSink + ?Sized>(sink: &mut S, catalog: &Catalog, id: u32) {
+fn emit_pool_literal<S: FormatSink + ?Sized>(sink: &mut S, catalog: &Program, id: u32) {
     if let Some(text) = catalog.pool_string_opt(id) {
         sink.literal(text);
     }
 }
 
-fn emit_literal_slice<S: FormatSink + ?Sized>(sink: &mut S, catalog: &Catalog, off: u32, len: u32) {
+fn emit_literal_slice<S: FormatSink + ?Sized>(sink: &mut S, catalog: &Program, off: u32, len: u32) {
     if let Some(text) = catalog.literal_opt(off, len) {
         sink.literal(text);
     }
@@ -2421,7 +2423,7 @@ enum ValueView<'a> {
 }
 
 impl<'a> ValueView<'a> {
-    fn from_value(value: &'a Value<'a>, catalog: &'a Catalog) -> Option<Self> {
+    fn from_value(value: &'a Value<'a>, catalog: &'a Program) -> Option<Self> {
         match value {
             Value::Null => Some(Self::Null),
             Value::Bool(v) => Some(Self::Bool(*v)),
@@ -2719,7 +2721,7 @@ fn display_matches_case(value: &impl fmt::Display, case: &str) -> bool {
 
 fn emit_value_ref<S: FormatSink + ?Sized>(
     sink: &mut S,
-    catalog: &Catalog,
+    catalog: &Program,
     value: &Value<'_>,
     host: &impl Host,
 ) {
@@ -2810,7 +2812,7 @@ fn emit_output_value<H: Host, S: FormatSink + ?Sized>(
     sink: &mut S,
     host: &mut H,
     index: &H::CatalogIndex,
-    catalog: &Catalog,
+    catalog: &Program,
     value: &Value<'_>,
     id: Option<&str>,
     isolate: bool,
@@ -2836,7 +2838,7 @@ fn emit_output_value<H: Host, S: FormatSink + ?Sized>(
     });
 }
 
-fn emit_missing_arg<S: FormatSink + ?Sized>(sink: &mut S, catalog: &Catalog, key_id: StrId) {
+fn emit_missing_arg<S: FormatSink + ?Sized>(sink: &mut S, catalog: &Program, key_id: StrId) {
     let key = argument_name(catalog, key_id);
     let mut fallback = String::with_capacity(key.len() + 3);
     fallback.push_str("{$");
@@ -2845,7 +2847,7 @@ fn emit_missing_arg<S: FormatSink + ?Sized>(sink: &mut S, catalog: &Catalog, key
     sink.fallback(&fallback[1..fallback.len() - 1], &fallback);
 }
 
-fn format_value_display<'a>(value: &'a Value<'a>, catalog: &'a Catalog) -> Cow<'a, str> {
+fn format_value_display<'a>(value: &'a Value<'a>, catalog: &'a Program) -> Cow<'a, str> {
     ValueView::from_value(value, catalog).map_or(Cow::Borrowed(""), ValueView::format_display)
 }
 
@@ -2943,17 +2945,17 @@ fn truncated_numeric_match(value: &str, case: &str) -> bool {
     integer == case && !value.contains(['e', 'E'])
 }
 
-fn is_falsey(value: &Value<'_>, catalog: &Catalog) -> bool {
+fn is_falsey(value: &Value<'_>, catalog: &Program) -> bool {
     ValueView::from_value(value, catalog).is_none_or(ValueView::is_falsey)
 }
 
-fn argument_name(catalog: &Catalog, id: StrId) -> &str {
+fn argument_name(catalog: &Program, id: StrId) -> &str {
     catalog.string(id).unwrap_or("<invalid-id>")
 }
 
 fn record_missing_arg(
     diagnostics: &mut Option<&mut dyn DiagnosticsSink>,
-    catalog: &Catalog,
+    catalog: &Program,
     key_id: StrId,
 ) {
     if let Some(sink) = diagnostics {
@@ -3143,7 +3145,7 @@ mod tests {
         let mut host = NoopHost;
         let _host: &mut dyn Host<CatalogIndex = ()> = &mut host;
     }
-    use crate::runtime::Formatter;
+    use crate::runtime::Executor;
     use crate::runtime::catalog::{
         FuncEntry, MessageEntry, build_catalog, build_catalog_with_funcs,
     };
@@ -3168,13 +3170,13 @@ mod tests {
         impl Host for ProjectionHost {
             type CatalogIndex = ();
 
-            fn index(&mut self, _catalog: &Catalog) -> Result<Self::CatalogIndex, FormatError> {
+            fn index(&mut self, _catalog: &Program) -> Result<Self::CatalogIndex, FormatError> {
                 Ok(())
             }
 
             fn call(
                 &mut self,
-                _catalog: &Catalog,
+                _catalog: &Program,
                 _index: &Self::CatalogIndex,
                 _fn_id: u16,
                 _args: &[Value<'_>],
@@ -3186,7 +3188,7 @@ mod tests {
 
             fn project_select(
                 &mut self,
-                _catalog: &Catalog,
+                _catalog: &Program,
                 _index: &Self::CatalogIndex,
                 _fn_id: u16,
                 value: &Value<'_>,
@@ -3213,7 +3215,7 @@ mod tests {
             .halt()
             .build();
         let catalog = catalog_for_test(&["main", "value", "one"], "hitother", &code);
-        let mut formatter = Formatter::new(&catalog, ProjectionHost).expect("host");
+        let mut formatter = Executor::new(&catalog, ProjectionHost).expect("host");
         let mut sink = String::new();
         let errors = formatter
             .format_to_for_test_by_id(
@@ -3234,13 +3236,13 @@ mod tests {
         impl Host for DefaultProjectionHost {
             type CatalogIndex = ();
 
-            fn index(&mut self, _catalog: &Catalog) -> Result<Self::CatalogIndex, FormatError> {
+            fn index(&mut self, _catalog: &Program) -> Result<Self::CatalogIndex, FormatError> {
                 Ok(())
             }
 
             fn call(
                 &mut self,
-                _catalog: &Catalog,
+                _catalog: &Program,
                 _index: &Self::CatalogIndex,
                 _fn_id: u16,
                 _args: &[Value<'_>],
@@ -3252,7 +3254,7 @@ mod tests {
 
             fn call_select(
                 &mut self,
-                _catalog: &Catalog,
+                _catalog: &Program,
                 _index: &Self::CatalogIndex,
                 fn_id: u16,
                 args: &[Value<'_>],
@@ -3282,7 +3284,7 @@ mod tests {
             .halt()
             .build();
         let catalog = catalog_for_test(&["main", "value", "one"], "hitother", &code);
-        let mut formatter = Formatter::new(&catalog, DefaultProjectionHost).expect("host");
+        let mut formatter = Executor::new(&catalog, DefaultProjectionHost).expect("host");
         let mut sink = String::new();
         let errors = formatter
             .format_to_for_test_by_id(
@@ -3295,7 +3297,7 @@ mod tests {
         assert!(errors.is_empty());
     }
 
-    fn catalog_for_test(strings: &[&str], literals: &str, code: &[u8]) -> Catalog {
+    fn catalog_for_test(strings: &[&str], literals: &str, code: &[u8]) -> Program {
         let bytes = if let Some(func_count) = max_function_id(code).map(|id| usize::from(id) + 1) {
             let funcs = (0..func_count)
                 .map(|_| FuncEntry {
@@ -3328,7 +3330,7 @@ mod tests {
                 code,
             )
         };
-        Catalog::from_bytes(&bytes).expect("valid catalog")
+        Program::from_bytes(&bytes).expect("valid catalog")
     }
 
     fn max_function_id(code: &[u8]) -> Option<u16> {
@@ -3348,11 +3350,11 @@ mod tests {
         max_fn_id
     }
 
-    fn formatter_noop(catalog: &Catalog) -> Formatter<'_, NoopHost> {
-        Formatter::new(catalog, NoopHost).expect("noop host")
+    fn formatter_noop(catalog: &Program) -> Executor<'_, NoopHost> {
+        Executor::new(catalog, NoopHost).expect("noop host")
     }
 
-    fn arg_id(catalog: &Catalog, name: &str) -> u32 {
+    fn arg_id(catalog: &Program, name: &str) -> u32 {
         catalog.string_id(name).expect("arg id")
     }
 
@@ -3390,7 +3392,7 @@ mod tests {
         ) -> Result<Vec<FormatError>, FormatError>;
     }
 
-    impl<H: Host> FormatterTestExt<H> for Formatter<'_, H> {
+    impl<H: Host> FormatterTestExt<H> for Executor<'_, H> {
         fn format_by_id_for_test(
             &mut self,
             message_id: &str,
@@ -3484,7 +3486,7 @@ mod tests {
             &code,
         );
         assert_eq!(
-            Catalog::from_bytes(&catalog_bytes).expect_err("uninitialized local must reject"),
+            Program::from_bytes(&catalog_bytes).expect_err("uninitialized local must reject"),
             CatalogError::InvalidLocalSlot {
                 pc: second_entry,
                 slot: 0,
@@ -3506,7 +3508,7 @@ mod tests {
                 &code,
             );
             assert_eq!(
-                Catalog::from_bytes(&bytes).expect_err("invalid local must reject"),
+                Program::from_bytes(&bytes).expect_err("invalid local must reject"),
                 CatalogError::InvalidLocalSlot { pc: 0, slot }
             );
         }
@@ -3526,7 +3528,7 @@ mod tests {
             &code,
         );
         assert_eq!(
-            Catalog::from_bytes(&bytes).expect_err("huge store must reject"),
+            Program::from_bytes(&bytes).expect_err("huge store must reject"),
             CatalogError::InvalidLocalSlot {
                 pc: 5,
                 slot: u32::MAX,
@@ -3665,12 +3667,12 @@ mod tests {
     #[test]
     fn failed_operand_suppresses_only_its_own_option_diagnostics() {
         use crate::runtime::BuiltinHost;
-        let catalog = Catalog::compile_str(
+        let catalog = Program::compile_str(
             "{$x :number minimumFractionDigits=$skip} {$n :number minimumFractionDigits=$digits}",
         )
         .unwrap();
         let host = BuiltinHost::new(&"en".parse().unwrap()).unwrap();
-        let mut formatter = Formatter::new(&catalog, host).unwrap();
+        let mut formatter = Executor::new(&catalog, host).unwrap();
         let args = [(catalog.string_id("n").unwrap(), Value::Int(42))];
         let mut sink = String::new();
         let errors = formatter
@@ -3705,7 +3707,7 @@ mod tests {
             .halt()
             .build();
         let catalog = catalog_for_test(&["main", "missing", "{$missing}", "{$a}"], "", &code);
-        let mut formatter = Formatter::new(
+        let mut formatter = Executor::new(
             &catalog,
             HostFn(|_, _, _| panic!("fallback operand must not call the host")),
         )
@@ -3744,7 +3746,7 @@ mod tests {
             "",
             &code,
         );
-        let mut formatter = Formatter::new(
+        let mut formatter = Executor::new(
             &catalog,
             HostFn(|_, _, _| panic!("propagated fallback must not call the host")),
         )
@@ -3756,7 +3758,7 @@ mod tests {
         assert_eq!(sink, "{$outer}");
         assert_eq!(errors, vec![FormatError::MissingArg("missing".to_string())]);
 
-        let mut formatter = Formatter::new(
+        let mut formatter = Executor::new(
             &catalog,
             HostFn(|_, _, _| panic!("propagated fallback must not call the host")),
         )
@@ -3890,12 +3892,12 @@ mod tests {
 
         impl Host for FailingSelectHost {
             type CatalogIndex = ();
-            fn index(&mut self, _catalog: &Catalog) -> Result<(), FormatError> {
+            fn index(&mut self, _catalog: &Program) -> Result<(), FormatError> {
                 Ok(())
             }
             fn call(
                 &mut self,
-                _catalog: &Catalog,
+                _catalog: &Program,
                 _index: &(),
                 _fn_id: u16,
                 _args: &[Value<'_>],
@@ -3907,7 +3909,7 @@ mod tests {
 
             fn call_select(
                 &mut self,
-                _catalog: &Catalog,
+                _catalog: &Program,
                 _index: &(),
                 _fn_id: u16,
                 _args: &[Value<'_>],
@@ -3934,7 +3936,7 @@ mod tests {
             .halt()
             .build();
         let catalog = catalog_for_test(&["main", "sel", "hit"], "HD", &code);
-        let mut formatter = Formatter::new(&catalog, FailingSelectHost).expect("host");
+        let mut formatter = Executor::new(&catalog, FailingSelectHost).expect("host");
         let args = vec![(arg_id(&catalog, "sel"), Value::Int(1))];
         let mut sink = String::new();
         let errors = formatter
@@ -4003,7 +4005,7 @@ mod tests {
             .halt()
             .build();
         let catalog = catalog_for_test(&["main", "k", "v"], "", &code);
-        let mut formatter = Formatter::new(
+        let mut formatter = Executor::new(
             &catalog,
             HostFn(|_fn_id, _args, opts| Ok(Value::from(opts.len().to_string()))),
         )
@@ -4295,12 +4297,12 @@ mod tests {
 
         impl Host for SelectOnlyHost {
             type CatalogIndex = ();
-            fn index(&mut self, _catalog: &Catalog) -> Result<(), FormatError> {
+            fn index(&mut self, _catalog: &Program) -> Result<(), FormatError> {
                 Ok(())
             }
             fn call(
                 &mut self,
-                _catalog: &Catalog,
+                _catalog: &Program,
                 _index: &(),
                 _fn_id: u16,
                 _args: &[Value<'_>],
@@ -4312,7 +4314,7 @@ mod tests {
 
             fn call_select(
                 &mut self,
-                _catalog: &Catalog,
+                _catalog: &Program,
                 _index: &(),
                 _fn_id: u16,
                 _args: &[Value<'_>],
@@ -4331,7 +4333,7 @@ mod tests {
             .halt()
             .build();
         let catalog = catalog_for_test(&["main", "x", "yes"], "", &code);
-        let mut formatter = Formatter::new(&catalog, SelectOnlyHost).expect("host");
+        let mut formatter = Executor::new(&catalog, SelectOnlyHost).expect("host");
         let args = vec![(arg_id(&catalog, "x"), Value::Int(1))];
         let out = formatter
             .format_by_id_for_test("main", &args)
@@ -4348,7 +4350,7 @@ mod tests {
             .halt()
             .build();
         let catalog = catalog_for_test(&["main", "x"], "", &code);
-        let mut formatter = Formatter::new(
+        let mut formatter = Executor::new(
             &catalog,
             HostFn(|_fn_id, _args, _opts| Ok(Value::from("delegated"))),
         )
@@ -4367,12 +4369,12 @@ mod tests {
 
         impl Host for DefaultFormatHost {
             type CatalogIndex = ();
-            fn index(&mut self, _catalog: &Catalog) -> Result<(), FormatError> {
+            fn index(&mut self, _catalog: &Program) -> Result<(), FormatError> {
                 Ok(())
             }
             fn call(
                 &mut self,
-                _catalog: &Catalog,
+                _catalog: &Program,
                 _index: &(),
                 _fn_id: u16,
                 _args: &[Value<'_>],
@@ -4384,7 +4386,7 @@ mod tests {
 
             fn format_default(
                 &mut self,
-                _catalog: &Catalog,
+                _catalog: &Program,
                 _index: &(),
                 value: &Value<'_>,
             ) -> Option<String> {
@@ -4397,7 +4399,7 @@ mod tests {
 
         let code = TestOps::new().out_arg(1).halt().build();
         let catalog = catalog_for_test(&["main", "n"], "", &code);
-        let mut formatter = Formatter::new(&catalog, DefaultFormatHost).expect("host");
+        let mut formatter = Executor::new(&catalog, DefaultFormatHost).expect("host");
         let args = vec![(arg_id(&catalog, "n"), Value::Int(7))];
         let out = formatter
             .format_by_id_for_test("main", &args)
@@ -4409,7 +4411,7 @@ mod tests {
     fn host_function_error_is_returned_without_expr_fallback() {
         let code = TestOps::new().call_func(0, 0, 0).out_val().halt().build();
         let catalog = catalog_for_test(&["main"], "", &code);
-        let mut formatter = Formatter::new(
+        let mut formatter = Executor::new(
             &catalog,
             HostFn(|_fn_id, _args, _opts| {
                 Err(HostCallError::Function(
@@ -4447,7 +4449,7 @@ mod tests {
             .halt()
             .build();
         let catalog = catalog_for_test(&["main", "x", "alpha", "beta"], "HITMISS", &code);
-        let mut formatter = Formatter::new(
+        let mut formatter = Executor::new(
             &catalog,
             HostFn(|_fn_id, _args, _opts| Ok(Value::StrRef(2))),
         )
@@ -4479,7 +4481,7 @@ mod tests {
             .halt()
             .build();
         let catalog = catalog_for_test(&["main", "x", "alpha", "beta"], "HITMISS", &code);
-        let mut formatter = Formatter::new(
+        let mut formatter = Executor::new(
             &catalog,
             HostFn(|_fn_id, _args, _opts| Ok(Value::StrRef(3))),
         )

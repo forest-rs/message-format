@@ -39,7 +39,7 @@ fn strict_text(
 ///
 /// The formatter remains available for other lookups. Reuse this binding with
 /// the original formatter. If its slot refers to a different catalog or
-/// translation tag, formatting returns [`runtime::Trap::InvalidCatalogIndex`]
+/// translation tag, formatting returns [`crate::host::Trap::InvalidCatalogIndex`]
 /// before emitting output.
 #[derive(Debug, Clone, Copy)]
 pub struct ResolvedMessage<'a> {
@@ -123,7 +123,7 @@ impl<'a> Formatter<'a> {
     ///
     /// # Errors
     ///
-    /// Returns [`runtime::Trap::MissingLocaleCatalog`] inside
+    /// Returns [`crate::host::Trap::MissingLocaleCatalog`] inside
     /// [`FormatError::Trap`] if no catalog is available. Host
     /// creation and catalog indexing errors are propagated.
     ///

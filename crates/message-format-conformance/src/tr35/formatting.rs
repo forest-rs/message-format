@@ -5,7 +5,7 @@ use super::helpers::*;
 use crate::runtime_helpers;
 use message_format::Locale;
 use message_format::compiler::CompileOptions;
-use message_format::runtime::Value;
+use message_format::host::Value;
 
 // ---------------------------------------------------------------------------
 // TR35 §16 — Expression resolution
@@ -56,14 +56,14 @@ fn nested_markup() {
 /// Integration: compile markup source, `format_to` with collecting sink, assert events.
 #[test]
 fn format_to_markup_events_through_compiler() {
-    use message_format::runtime::{BuiltinHost, Catalog, Formatter};
+    use message_format::host::{BuiltinHost, Executor, Program};
 
     let source = "{#b}Hello {$name}{/b}";
     let bytes = message_format::compiler::compile_str(source).expect("compile");
-    let catalog = Catalog::from_bytes(&bytes).expect("catalog");
+    let catalog = Program::from_bytes(&bytes).expect("catalog");
     let locale = "en".parse::<Locale>().expect("locale");
     let host = BuiltinHost::new(&locale).expect("host");
-    let mut formatter = Formatter::new(&catalog, host).expect("formatter");
+    let mut formatter = Executor::new(&catalog, host).expect("formatter");
     let args = vec![(
         catalog.string_id("name").expect("arg id"),
         Value::Str("World".into()),
@@ -89,14 +89,14 @@ fn format_to_markup_events_through_compiler() {
 /// Integration: self-closing markup through compiler produces open+close events.
 #[test]
 fn format_to_self_closing_markup_through_compiler() {
-    use message_format::runtime::{BuiltinHost, Catalog, Formatter};
+    use message_format::host::{BuiltinHost, Executor, Program};
 
     let source = "a{#br /}b";
     let bytes = message_format::compiler::compile_str(source).expect("compile");
-    let catalog = Catalog::from_bytes(&bytes).expect("catalog");
+    let catalog = Program::from_bytes(&bytes).expect("catalog");
     let locale = "en".parse::<Locale>().expect("locale");
     let host = BuiltinHost::new(&locale).expect("host");
-    let mut formatter = Formatter::new(&catalog, host).expect("formatter");
+    let mut formatter = Executor::new(&catalog, host).expect("formatter");
     let mut sink = Events::default();
     let errors = runtime_helpers::format_to_by_id(
         &mut formatter,

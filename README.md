@@ -73,7 +73,7 @@ The four published crates require Rust 1.88 or later.
 
 ## Workspace
 
-- `message-format`: `no_std` core crate containing a runtime (`message_format::runtime`) for loading verified catalogs and formatting messages, plus an optional compiler (`message_format::compiler`, behind the `compile` feature) for compiling source text to binary catalog bytes.
+- `message-format`: `no_std` core for loading catalogs and formatting messages. Use `parts` for structured output, `host` for custom functions and the optional `compiler` for building catalogs.
 - `message-format-resource-json`: JSON resource adapters over the compiler resource model.
 - `message-format-resource-toml`: TOML resource adapter over the compiler resource model.
 - `message-format-conformance`: conformance harness for fixtures and golden tests.

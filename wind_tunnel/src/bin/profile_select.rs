@@ -16,31 +16,30 @@ use std::{env, hint::black_box};
 
 use icu_locale_core::Locale;
 use message_format::compiler::compile_str;
-use message_format::runtime::{
-    BuiltinHost, Catalog, Formatter, MessageArgs, Value,
-    catalog::{FuncEntry, MessageEntry, build_catalog, build_catalog_with_funcs},
-    vm,
+use message_format::host::{
+    BuiltinHost, Executor, MessageArgs, Program, Value,
+    bytecode::{FuncEntry, MessageEntry, Opcode, build_catalog, build_catalog_with_funcs},
 };
 
 fn locale(tag: &str) -> Locale {
     tag.parse::<Locale>().expect("locale")
 }
 
-fn compile_catalog(source: &str) -> Catalog {
+fn compile_catalog(source: &str) -> Program {
     let bytes = compile_str(source).expect("valid profiling source");
-    Catalog::from_bytes(&bytes).expect("valid profiling catalog")
+    Program::from_bytes(&bytes).expect("valid profiling catalog")
 }
 
-fn build_plain_select_catalog() -> Catalog {
+fn build_plain_select_catalog() -> Program {
     let strings = ["main", "kind", "formal"];
     let code = vec![
-        vm::Opcode::LoadArg as u8,
+        Opcode::LoadArg as u8,
         1,
         0,
         0,
         0, // selector: $kind
-        vm::Opcode::SelectBegin as u8,
-        vm::Opcode::CaseStr as u8,
+        Opcode::SelectBegin as u8,
+        Opcode::CaseStr as u8,
         2,
         0,
         0,
@@ -49,12 +48,12 @@ fn build_plain_select_catalog() -> Catalog {
         0,
         0,
         0, // jump to formal output
-        vm::Opcode::CaseDefault as u8,
+        Opcode::CaseDefault as u8,
         9,
         0,
         0,
         0, // jump to default output
-        vm::Opcode::OutSlice as u8,
+        Opcode::OutSlice as u8,
         0,
         0,
         0,
@@ -63,12 +62,12 @@ fn build_plain_select_catalog() -> Catalog {
         0,
         0,
         0, // "Hi"
-        vm::Opcode::Jmp as u8,
+        Opcode::Jmp as u8,
         9,
         0,
         0,
         0, // jump after formal branch
-        vm::Opcode::OutSlice as u8,
+        Opcode::OutSlice as u8,
         2,
         0,
         0,
@@ -77,8 +76,8 @@ fn build_plain_select_catalog() -> Catalog {
         0,
         0,
         0, // "Good evening"
-        vm::Opcode::SelectEnd as u8,
-        vm::Opcode::Halt as u8,
+        Opcode::SelectEnd as u8,
+        Opcode::Halt as u8,
     ];
     let bytes = build_catalog(
         &strings,
@@ -89,10 +88,10 @@ fn build_plain_select_catalog() -> Catalog {
         }],
         &code,
     );
-    Catalog::from_bytes(&bytes).expect("valid benchmark catalog")
+    Program::from_bytes(&bytes).expect("valid benchmark catalog")
 }
 
-fn build_plural_select_catalog() -> Catalog {
+fn build_plural_select_catalog() -> Program {
     let strings = [
         "count", "few", "main", "many", "number", "one", "other", "plural", "select", "two", "zero",
     ];
@@ -102,18 +101,18 @@ fn build_plural_select_catalog() -> Catalog {
         static_options: vec![(8, 7)],
     }];
     let code = vec![
-        vm::Opcode::LoadArg as u8,
+        Opcode::LoadArg as u8,
         0,
         0,
         0,
         0,
-        vm::Opcode::CallSelect as u8,
+        Opcode::CallSelect as u8,
         0,
         0,
         1,
         0,
-        vm::Opcode::SelectBegin as u8,
-        vm::Opcode::CaseStr as u8,
+        Opcode::SelectBegin as u8,
+        Opcode::CaseStr as u8,
         5,
         0,
         0,
@@ -122,12 +121,12 @@ fn build_plural_select_catalog() -> Catalog {
         0,
         0,
         0,
-        vm::Opcode::CaseDefault as u8,
+        Opcode::CaseDefault as u8,
         14,
         0,
         0,
         0,
-        vm::Opcode::OutSlice as u8,
+        Opcode::OutSlice as u8,
         0,
         0,
         0,
@@ -136,12 +135,12 @@ fn build_plural_select_catalog() -> Catalog {
         0,
         0,
         0,
-        vm::Opcode::Jmp as u8,
+        Opcode::Jmp as u8,
         9,
         0,
         0,
         0,
-        vm::Opcode::OutSlice as u8,
+        Opcode::OutSlice as u8,
         8,
         0,
         0,
@@ -150,8 +149,8 @@ fn build_plural_select_catalog() -> Catalog {
         0,
         0,
         0,
-        vm::Opcode::SelectEnd as u8,
-        vm::Opcode::Halt as u8,
+        Opcode::SelectEnd as u8,
+        Opcode::Halt as u8,
     ];
     let bytes = build_catalog_with_funcs(
         &strings,
@@ -163,18 +162,18 @@ fn build_plural_select_catalog() -> Catalog {
         &code,
         &funcs,
     );
-    Catalog::from_bytes(&bytes).expect("valid benchmark catalog")
+    Program::from_bytes(&bytes).expect("valid benchmark catalog")
 }
 
-fn build_number_percent_catalog() -> Catalog {
+fn build_number_percent_catalog() -> Program {
     compile_catalog("main = { $amount :number style=percent minimumFractionDigits=1 }")
 }
 
-fn build_datetime_catalog() -> Catalog {
+fn build_datetime_catalog() -> Program {
     compile_catalog("main = { $date :datetime }")
 }
 
-fn message_args<'a>(catalog: &'a Catalog, entries: &[(&str, Value<'a>)]) -> MessageArgs<'a> {
+fn message_args<'a>(catalog: &'a Program, entries: &[(&str, Value<'a>)]) -> MessageArgs<'a> {
     let mut args = MessageArgs::with_capacity(catalog, entries.len());
     for (name, value) in entries {
         args.insert(name, value.clone()).expect("arg name");
@@ -193,7 +192,7 @@ fn main() {
         "plain" => {
             let catalog = build_plain_select_catalog();
             let mut formatter =
-                Formatter::new(&catalog, message_format::runtime::NoopHost).expect("formatter");
+                Executor::new(&catalog, message_format::host::NoopHost).expect("formatter");
             let message = formatter.resolve("main").expect("resolved message");
             let args = message_args(&catalog, &[("kind", Value::from("formal"))]);
             let mut checksum = 0_usize;
@@ -212,7 +211,7 @@ fn main() {
             let catalog = build_plural_select_catalog();
             let locale = locale("en-US");
             let host = BuiltinHost::new(&locale).expect("host");
-            let mut formatter = Formatter::new(&catalog, host).expect("formatter");
+            let mut formatter = Executor::new(&catalog, host).expect("formatter");
             let message = formatter.resolve("main").expect("resolved message");
             let args = message_args(&catalog, &[("count", Value::Int(1))]);
             let mut checksum = 0_usize;
@@ -231,7 +230,7 @@ fn main() {
             let catalog = build_number_percent_catalog();
             let locale = locale("en-US");
             let host = BuiltinHost::new(&locale).expect("host");
-            let mut formatter = Formatter::new(&catalog, host).expect("formatter");
+            let mut formatter = Executor::new(&catalog, host).expect("formatter");
             let message = formatter.resolve("main").expect("resolved message");
             let args = message_args(&catalog, &[("amount", Value::Float(42.125))]);
             let mut checksum = 0_usize;
@@ -250,7 +249,7 @@ fn main() {
             let catalog = build_datetime_catalog();
             let locale = locale("en-US");
             let host = BuiltinHost::new(&locale).expect("host");
-            let mut formatter = Formatter::new(&catalog, host).expect("formatter");
+            let mut formatter = Executor::new(&catalog, host).expect("formatter");
             let message = formatter.resolve("main").expect("resolved message");
             let args = message_args(&catalog, &[("date", Value::from("2024-05-01T14:30:00"))]);
             let mut checksum = 0_usize;

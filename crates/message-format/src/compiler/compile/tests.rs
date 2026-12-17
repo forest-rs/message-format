@@ -4,8 +4,8 @@
 use crate::runtime::BuiltinHost;
 use crate::runtime::schema;
 use crate::runtime::{
-    Catalog, Formatter, FunctionOptions, Host, HostCallError, HostFn, MessageFunctionError,
-    NoopHost, OwnedValue, Value,
+    Executor as Formatter, FunctionOptions, Host, HostCallError, HostFn, MessageFunctionError,
+    NoopHost, OwnedValue, Program as Catalog, Value,
 };
 use alloc::rc::Rc;
 use core::cell::Cell;

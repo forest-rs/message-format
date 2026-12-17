@@ -12,7 +12,7 @@ use criterion::{BatchSize, BenchmarkId, Criterion, Throughput, criterion_group, 
 use message_format::compiler::{
     CompileOptions, MessageResource, ResourceInput, SourceKind, compile_resources,
 };
-use message_format::runtime::Catalog;
+use message_format::host::Program;
 
 mod catalog_fixture;
 mod selector_fixture;
@@ -84,13 +84,13 @@ fn bench_catalog_load(c: &mut Criterion) {
                 u64::try_from(message_count).expect("message count fits in u64"),
             ));
             group.bench_function(BenchmarkId::from_parameter(message_count), |b| {
-                b.iter(|| Catalog::from_bytes(black_box(&bytes)).expect("load succeeds"));
+                b.iter(|| Program::from_bytes(black_box(&bytes)).expect("load succeeds"));
             });
             group.bench_function(BenchmarkId::new("owned", message_count), |b| {
                 // Prepare an owned buffer outside the timed load, as for a file read.
                 b.iter_batched(
                     || bytes.clone(),
-                    |input| drop(Catalog::from_vec(input).expect("load succeeds")),
+                    |input| drop(Program::from_vec(input).expect("load succeeds")),
                     BatchSize::LargeInput,
                 );
             });
@@ -110,7 +110,7 @@ fn bench_mixed_catalog_load(c: &mut Criterion) {
             BenchmarkId::from_parameter(message_count),
             &bytes,
             |b, bytes| {
-                b.iter(|| Catalog::from_bytes(black_box(bytes)).expect("load succeeds"));
+                b.iter(|| Program::from_bytes(black_box(bytes)).expect("load succeeds"));
             },
         );
     }
@@ -121,7 +121,7 @@ fn bench_string_id(c: &mut Criterion) {
     let mut group = c.benchmark_group("string_id");
     for count in [10, 1_000, 10_000] {
         let fixture = CatalogFixture::new(count, "Hello { $name }!");
-        let catalog = Catalog::from_vec(fixture.checked_bytes()).expect("load succeeds");
+        let catalog = Program::from_vec(fixture.checked_bytes()).expect("load succeeds");
         assert_eq!(catalog.string_id("msg_0"), Some(0), "first entry fixture");
         for (case, key) in [
             ("first", "msg_0"),
@@ -149,7 +149,7 @@ fn bench_match_load(c: &mut Criterion) {
         // Model an embedded catalog without timing a buffer copy.
         let bytes: &'static [u8] = bytes.leak();
         group.bench_function(BenchmarkId::from_parameter(rows), |b| {
-            b.iter(|| Catalog::from_static(black_box(bytes)).expect("load succeeds"));
+            b.iter(|| Program::from_static(black_box(bytes)).expect("load succeeds"));
         });
     }
     group.finish();

@@ -31,7 +31,10 @@ Invariants:
 - Emitted catalogs satisfy runtime verifier requirements.
 - Compile-time semantic checks happen before bytecode emission.
 
-### `message_format::runtime`
+### Internal runtime
+
+The public `message_format::host` module exposes custom execution and
+`message_format::parts` exposes structured output. The VM stays private.
 
 Owns:
 - The executable catalog schema shared with the compiler.

@@ -88,4 +88,4 @@ Share catalogs across threads and create a formatter per worker. Enable
 | Repeated calls with the same argument names | [`Formatter::prepare`] |
 | Typed methods generated from a catalog | `compiler::RustMessages` and [`messages!`] |
 | Markup, number fields or diagnostics alongside text | [`Formatter::stream_to`] and the [`parts`] module |
-| Custom functions or a custom host | [`runtime`] |
+| Custom functions or a custom host | [`host`] |

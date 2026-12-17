@@ -30,7 +30,7 @@ use criterion::{Bencher, BenchmarkId, Criterion, Throughput, criterion_group, cr
 use fixed_decimal::Decimal;
 use icu_locale_core::Locale;
 use message_format::compiler::{CompileOptions, ResourceInput, SourceKind};
-use message_format::runtime::{BuiltinHost, Catalog, Formatter, MessageHandle, StrId, Value};
+use message_format::host::{BuiltinHost, Executor, MessageHandle, Program, StrId, Value};
 
 // Match the downstream catalog's 15-message shape for message/name lookups.
 const MESSAGES: [(&str, &str); 15] = [
@@ -72,12 +72,12 @@ const MESSAGES: [(&str, &str); 15] = [
     ),
 ];
 
-fn catalog() -> Catalog {
+fn catalog() -> Program {
     let input = MESSAGES.into_iter().fold(
         ResourceInput::new("pricing", SourceKind::Generated),
         |input, (id, source)| input.message(id, source),
     );
-    Catalog::compile_resources([input], CompileOptions::default())
+    Program::compile_resources([input], CompileOptions::default())
         .expect("pricing catalog")
         .0
 }
@@ -147,7 +147,7 @@ struct Binding {
 }
 
 impl Binding {
-    fn new(formatter: &Formatter<'_, BuiltinHost>) -> Self {
+    fn new(formatter: &Executor<'_, BuiltinHost>) -> Self {
         let message = formatter.resolve("pricing.money").expect("money message");
         // IDs must belong to the catalog selected by this formatter's handle.
         let catalog = formatter.catalog_for(message).expect("selected catalog");
@@ -159,7 +159,7 @@ impl Binding {
     }
 }
 
-fn named(formatter: &mut Formatter<'_, BuiltinHost>, posted: PostedMoney) -> Option<String> {
+fn named(formatter: &mut Executor<'_, BuiltinHost>, posted: PostedMoney) -> Option<String> {
     let decimal = posted.decimal();
     let message = formatter.resolve("pricing.money").ok()?;
     let mut args = formatter.args_for(message).ok()?;
@@ -174,7 +174,7 @@ fn named(formatter: &mut Formatter<'_, BuiltinHost>, posted: PostedMoney) -> Opt
 }
 
 fn cached(
-    formatter: &mut Formatter<'_, BuiltinHost>,
+    formatter: &mut Executor<'_, BuiltinHost>,
     binding: Binding,
     posted: PostedMoney,
     move_decimal: bool,
@@ -221,7 +221,7 @@ fn money(c: &mut Criterion) {
                 let locale = tag.parse::<Locale>().expect("locale");
                 let host = BuiltinHost::new(&locale).expect("host");
                 let mut formatter =
-                    Formatter::from_catalogs([&translated, &root], host).expect("formatter");
+                    Executor::from_catalogs([&translated, &root], host).expect("formatter");
                 let binding = Binding::new(&formatter);
                 // Verify behavior and warm the same retained host used in timing.
                 for input in inputs {

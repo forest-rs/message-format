@@ -12,12 +12,12 @@ use criterion::{BenchmarkId, Criterion, Throughput, criterion_group, criterion_m
 use fixed_decimal::Decimal;
 use icu_locale_core::Locale;
 use message_format::compiler::compile_str;
-use message_format::runtime::{
-    Args, BuiltinHost, Catalog, FormatError, FormatSink, Formatter, Host, HostFn, MessageArgs,
-    MessageHandle, NoopHost, Value,
-    catalog::{FuncEntry, MessageEntry, build_catalog, build_catalog_with_funcs},
-    vm,
+use message_format::host::{
+    Args, BuiltinHost, Executor, Host, HostFn, MessageArgs, MessageHandle, NoopHost, Program,
+    Value,
+    bytecode::{FuncEntry, MessageEntry, Opcode, build_catalog, build_catalog_with_funcs},
 };
+use message_format::{FormatError, parts::FormatSink};
 
 mod selector_fixture;
 
@@ -40,7 +40,7 @@ trait RuntimeFormatExt<H: Host> {
     ) -> Result<(), FormatError>;
 }
 
-impl<H: Host> RuntimeFormatExt<H> for Formatter<'_, H> {
+impl<H: Host> RuntimeFormatExt<H> for Executor<'_, H> {
     fn format_for_bench(
         &mut self,
         message: MessageHandle,
@@ -76,16 +76,16 @@ fn locale(tag: &str) -> Locale {
     tag.parse::<Locale>().expect("locale")
 }
 
-fn compile_catalog(source: &str) -> Catalog {
+fn compile_catalog(source: &str) -> Program {
     let bytes = compile_str(source).expect("valid benchmark source");
-    Catalog::from_bytes(&bytes).expect("valid benchmark catalog")
+    Program::from_bytes(&bytes).expect("valid benchmark catalog")
 }
 
-fn arg_id(catalog: &Catalog, name: &str) -> u32 {
+fn arg_id(catalog: &Program, name: &str) -> u32 {
     catalog.string_id(name).expect("arg id")
 }
 
-fn message_args<'a>(catalog: &'a Catalog, entries: &[(&str, Value<'a>)]) -> MessageArgs<'a> {
+fn message_args<'a>(catalog: &'a Program, entries: &[(&str, Value<'a>)]) -> MessageArgs<'a> {
     let mut args = MessageArgs::with_capacity(catalog, entries.len());
     for (name, value) in entries {
         args.insert(name, value.clone()).expect("arg name");
@@ -93,10 +93,10 @@ fn message_args<'a>(catalog: &'a Catalog, entries: &[(&str, Value<'a>)]) -> Mess
     args
 }
 
-fn build_plain_catalog() -> Catalog {
+fn build_plain_catalog() -> Program {
     let strings = ["main", "name"];
     let code = vec![
-        vm::Opcode::OutSlice as u8,
+        Opcode::OutSlice as u8,
         0,
         0,
         0,
@@ -105,12 +105,12 @@ fn build_plain_catalog() -> Catalog {
         0,
         0,
         0, // "Hello, "
-        vm::Opcode::OutArg as u8,
+        Opcode::OutArg as u8,
         1,
         0,
         0,
         0, // $name
-        vm::Opcode::OutSlice as u8,
+        Opcode::OutSlice as u8,
         7,
         0,
         0,
@@ -119,7 +119,7 @@ fn build_plain_catalog() -> Catalog {
         0,
         0,
         0, // "!"
-        vm::Opcode::Halt as u8,
+        Opcode::Halt as u8,
     ];
     let bytes = build_catalog(
         &strings,
@@ -130,18 +130,18 @@ fn build_plain_catalog() -> Catalog {
         }],
         &code,
     );
-    Catalog::from_bytes(&bytes).expect("valid benchmark catalog")
+    Program::from_bytes(&bytes).expect("valid benchmark catalog")
 }
 
-fn build_select_catalog() -> Catalog {
+fn build_select_catalog() -> Program {
     let strings = ["main", "kind", "formal"];
     let code = vec![
-        vm::Opcode::SelectArg as u8,
+        Opcode::SelectArg as u8,
         1,
         0,
         0,
         0, // selector: $kind
-        vm::Opcode::CaseStr as u8,
+        Opcode::CaseStr as u8,
         2,
         0,
         0,
@@ -150,12 +150,12 @@ fn build_select_catalog() -> Catalog {
         0,
         0,
         0, // jump to formal output
-        vm::Opcode::CaseDefault as u8,
+        Opcode::CaseDefault as u8,
         0,
         0,
         0,
         0, // jump to default output
-        vm::Opcode::OutSlice as u8,
+        Opcode::OutSlice as u8,
         0,
         0,
         0,
@@ -164,12 +164,12 @@ fn build_select_catalog() -> Catalog {
         0,
         0,
         0, // "Hi"
-        vm::Opcode::Jmp as u8,
+        Opcode::Jmp as u8,
         9,
         0,
         0,
         0, // jump after formal branch
-        vm::Opcode::OutSlice as u8,
+        Opcode::OutSlice as u8,
         2,
         0,
         0,
@@ -178,8 +178,8 @@ fn build_select_catalog() -> Catalog {
         0,
         0,
         0, // "Good evening"
-        vm::Opcode::SelectEnd as u8,
-        vm::Opcode::Halt as u8,
+        Opcode::SelectEnd as u8,
+        Opcode::Halt as u8,
     ];
     let bytes = build_catalog(
         &strings,
@@ -190,10 +190,10 @@ fn build_select_catalog() -> Catalog {
         }],
         &code,
     );
-    Catalog::from_bytes(&bytes).expect("valid benchmark catalog")
+    Program::from_bytes(&bytes).expect("valid benchmark catalog")
 }
 
-fn build_call_catalog_no_opts() -> Catalog {
+fn build_call_catalog_no_opts() -> Program {
     let strings = ["main", "name"];
     let funcs = [
         FuncEntry {
@@ -206,18 +206,18 @@ fn build_call_catalog_no_opts() -> Catalog {
         },
     ];
     let code = vec![
-        vm::Opcode::LoadArg as u8,
+        Opcode::LoadArg as u8,
         1,
         0,
         0,
         0, // arg $name
-        vm::Opcode::CallFunc as u8,
+        Opcode::CallFunc as u8,
         1,
         0,
         1,
         0, // fn=1 args=1 opts=0
-        vm::Opcode::OutVal as u8,
-        vm::Opcode::Halt as u8,
+        Opcode::OutVal as u8,
+        Opcode::Halt as u8,
     ];
     let bytes = build_catalog_with_funcs(
         &strings,
@@ -229,10 +229,10 @@ fn build_call_catalog_no_opts() -> Catalog {
         &code,
         &funcs,
     );
-    Catalog::from_bytes(&bytes).expect("valid benchmark catalog")
+    Program::from_bytes(&bytes).expect("valid benchmark catalog")
 }
 
-fn build_call_catalog_with_opts() -> Catalog {
+fn build_call_catalog_with_opts() -> Program {
     let strings = ["main", "name", "style", "short", "currency", "USD"];
     let funcs = [
         FuncEntry {
@@ -245,38 +245,38 @@ fn build_call_catalog_with_opts() -> Catalog {
         },
     ];
     let code = vec![
-        vm::Opcode::LoadArg as u8,
+        Opcode::LoadArg as u8,
         1,
         0,
         0,
         0, // arg $name
-        vm::Opcode::PushConst as u8,
+        Opcode::PushConst as u8,
         2,
         0,
         0,
         0, // key "style"
-        vm::Opcode::PushConst as u8,
+        Opcode::PushConst as u8,
         3,
         0,
         0,
         0, // val "short"
-        vm::Opcode::PushConst as u8,
+        Opcode::PushConst as u8,
         4,
         0,
         0,
         0, // key "currency"
-        vm::Opcode::PushConst as u8,
+        Opcode::PushConst as u8,
         5,
         0,
         0,
         0, // val "USD"
-        vm::Opcode::CallFunc as u8,
+        Opcode::CallFunc as u8,
         1,
         0,
         1,
         2, // fn=1 args=1 opts=2
-        vm::Opcode::OutVal as u8,
-        vm::Opcode::Halt as u8,
+        Opcode::OutVal as u8,
+        Opcode::Halt as u8,
     ];
     let bytes = build_catalog_with_funcs(
         &strings,
@@ -288,21 +288,21 @@ fn build_call_catalog_with_opts() -> Catalog {
         &code,
         &funcs,
     );
-    Catalog::from_bytes(&bytes).expect("valid benchmark catalog")
+    Program::from_bytes(&bytes).expect("valid benchmark catalog")
 }
 
-fn build_many_segments_catalog() -> Catalog {
+fn build_many_segments_catalog() -> Program {
     let strings = ["main", "x"];
     let mut code = Vec::new();
     // Build a larger output with alternating literal slices and runtime value.
     for i in 0_u32..24_u32 {
         let lit_off = i * 2;
-        code.push(vm::Opcode::OutSlice as u8);
+        code.push(Opcode::OutSlice as u8);
         code.extend_from_slice(&lit_off.to_le_bytes());
         code.extend_from_slice(&2_u32.to_le_bytes());
-        code.extend_from_slice(&[vm::Opcode::OutArg as u8, 1, 0, 0, 0]);
+        code.extend_from_slice(&[Opcode::OutArg as u8, 1, 0, 0, 0]);
     }
-    code.push(vm::Opcode::Halt as u8);
+    code.push(Opcode::Halt as u8);
 
     let mut lits = String::new();
     for _ in 0..24 {
@@ -317,22 +317,22 @@ fn build_many_segments_catalog() -> Catalog {
         }],
         &code,
     );
-    Catalog::from_bytes(&bytes).expect("valid benchmark catalog")
+    Program::from_bytes(&bytes).expect("valid benchmark catalog")
 }
 
-fn build_repeated_local_catalog() -> Catalog {
+fn build_repeated_local_catalog() -> Program {
     let strings = ["main", "value"];
     let mut code = Vec::new();
     for slot in 0_u32..16 {
-        code.push(vm::Opcode::PushConst as u8);
+        code.push(Opcode::PushConst as u8);
         code.extend_from_slice(&1_u32.to_le_bytes());
-        code.push(vm::Opcode::StoreLocal as u8);
+        code.push(Opcode::StoreLocal as u8);
         code.extend_from_slice(&slot.to_le_bytes());
-        code.push(vm::Opcode::LoadLocal as u8);
+        code.push(Opcode::LoadLocal as u8);
         code.extend_from_slice(&slot.to_le_bytes());
-        code.push(vm::Opcode::OutVal as u8);
+        code.push(Opcode::OutVal as u8);
     }
-    code.push(vm::Opcode::Halt as u8);
+    code.push(Opcode::Halt as u8);
     let bytes = build_catalog(
         &strings,
         "",
@@ -342,21 +342,21 @@ fn build_repeated_local_catalog() -> Catalog {
         }],
         &code,
     );
-    Catalog::from_bytes(&bytes).expect("valid repeated-local benchmark catalog")
+    Program::from_bytes(&bytes).expect("valid repeated-local benchmark catalog")
 }
 
-fn build_markup_catalog() -> Catalog {
+fn build_markup_catalog() -> Program {
     // MARKUP_OPEN "b"(1) optc=0, OUT_SLICE "Hello "(0,6), LOAD_ARG "name"(2), OUT_VAL,
     // MARKUP_CLOSE "b"(1) optc=0, HALT
     let strings = ["main", "b", "name"];
     let code = vec![
-        vm::Opcode::MarkupOpen as u8,
+        Opcode::MarkupOpen as u8,
         1,
         0,
         0,
         0,
         0,
-        vm::Opcode::OutSlice as u8,
+        Opcode::OutSlice as u8,
         0,
         0,
         0,
@@ -365,19 +365,19 @@ fn build_markup_catalog() -> Catalog {
         0,
         0,
         0,
-        vm::Opcode::LoadArg as u8,
+        Opcode::LoadArg as u8,
         2,
         0,
         0,
         0,
-        vm::Opcode::OutVal as u8,
-        vm::Opcode::MarkupClose as u8,
+        Opcode::OutVal as u8,
+        Opcode::MarkupClose as u8,
         1,
         0,
         0,
         0,
         0,
-        vm::Opcode::Halt as u8,
+        Opcode::Halt as u8,
     ];
     let bytes = build_catalog(
         &strings,
@@ -388,31 +388,31 @@ fn build_markup_catalog() -> Catalog {
         }],
         &code,
     );
-    Catalog::from_bytes(&bytes).expect("valid benchmark catalog")
+    Program::from_bytes(&bytes).expect("valid benchmark catalog")
 }
 
-fn build_markup_option_literal_catalog() -> Catalog {
+fn build_markup_option_literal_catalog() -> Program {
     // PUSH_CONST "href"(2), PUSH_CONST "https://example.com"(3),
     // MARKUP_OPEN "a"(1) optc=1, OUT_SLICE "link"(0,4), MARKUP_CLOSE "a"(1) optc=0, HALT
     let strings = ["main", "a", "href", "https://example.com"];
     let code = vec![
-        vm::Opcode::PushConst as u8,
+        Opcode::PushConst as u8,
         2,
         0,
         0,
         0,
-        vm::Opcode::PushConst as u8,
+        Opcode::PushConst as u8,
         3,
         0,
         0,
         0,
-        vm::Opcode::MarkupOpen as u8,
+        Opcode::MarkupOpen as u8,
         1,
         0,
         0,
         0,
         1,
-        vm::Opcode::OutSlice as u8,
+        Opcode::OutSlice as u8,
         0,
         0,
         0,
@@ -421,13 +421,13 @@ fn build_markup_option_literal_catalog() -> Catalog {
         0,
         0,
         0,
-        vm::Opcode::MarkupClose as u8,
+        Opcode::MarkupClose as u8,
         1,
         0,
         0,
         0,
         0,
-        vm::Opcode::Halt as u8,
+        Opcode::Halt as u8,
     ];
     let bytes = build_catalog(
         &strings,
@@ -438,31 +438,31 @@ fn build_markup_option_literal_catalog() -> Catalog {
         }],
         &code,
     );
-    Catalog::from_bytes(&bytes).expect("valid benchmark catalog")
+    Program::from_bytes(&bytes).expect("valid benchmark catalog")
 }
 
-fn build_markup_option_variable_catalog() -> Catalog {
+fn build_markup_option_variable_catalog() -> Program {
     // PUSH_CONST "href"(2), LOAD_ARG "url"(3),
     // MARKUP_OPEN "a"(1) optc=1, OUT_SLICE "click"(0,5), MARKUP_CLOSE "a"(1) optc=0, HALT
     let strings = ["main", "a", "href", "url"];
     let code = vec![
-        vm::Opcode::PushConst as u8,
+        Opcode::PushConst as u8,
         2,
         0,
         0,
         0,
-        vm::Opcode::LoadArg as u8,
+        Opcode::LoadArg as u8,
         3,
         0,
         0,
         0,
-        vm::Opcode::MarkupOpen as u8,
+        Opcode::MarkupOpen as u8,
         1,
         0,
         0,
         0,
         1,
-        vm::Opcode::OutSlice as u8,
+        Opcode::OutSlice as u8,
         0,
         0,
         0,
@@ -471,13 +471,13 @@ fn build_markup_option_variable_catalog() -> Catalog {
         0,
         0,
         0,
-        vm::Opcode::MarkupClose as u8,
+        Opcode::MarkupClose as u8,
         1,
         0,
         0,
         0,
         0,
-        vm::Opcode::Halt as u8,
+        Opcode::Halt as u8,
     ];
     let bytes = build_catalog(
         &strings,
@@ -488,28 +488,28 @@ fn build_markup_option_variable_catalog() -> Catalog {
         }],
         &code,
     );
-    Catalog::from_bytes(&bytes).expect("valid benchmark catalog")
+    Program::from_bytes(&bytes).expect("valid benchmark catalog")
 }
 
-fn build_builtin_call_catalog_no_opts() -> Catalog {
+fn build_builtin_call_catalog_no_opts() -> Program {
     let strings = ["main", "amount", "number"];
     let funcs = [FuncEntry {
         name_str_id: 2,
         static_options: vec![],
     }];
     let code = vec![
-        vm::Opcode::LoadArg as u8,
+        Opcode::LoadArg as u8,
         1,
         0,
         0,
         0, // arg $amount
-        vm::Opcode::CallFunc as u8,
+        Opcode::CallFunc as u8,
         0,
         0,
         1,
         0, // fn=0 ("number"), args=1, opts=0
-        vm::Opcode::OutVal as u8,
-        vm::Opcode::Halt as u8,
+        Opcode::OutVal as u8,
+        Opcode::Halt as u8,
     ];
     let bytes = build_catalog_with_funcs(
         &strings,
@@ -521,38 +521,38 @@ fn build_builtin_call_catalog_no_opts() -> Catalog {
         &code,
         &funcs,
     );
-    Catalog::from_bytes(&bytes).expect("valid benchmark catalog")
+    Program::from_bytes(&bytes).expect("valid benchmark catalog")
 }
 
-fn build_builtin_call_catalog_with_opts() -> Catalog {
+fn build_builtin_call_catalog_with_opts() -> Program {
     let strings = ["main", "amount", "number", "minimumFractionDigits", "2"];
     let funcs = [FuncEntry {
         name_str_id: 2,
         static_options: vec![],
     }];
     let code = vec![
-        vm::Opcode::LoadArg as u8,
+        Opcode::LoadArg as u8,
         1,
         0,
         0,
         0, // arg $amount
-        vm::Opcode::PushConst as u8,
+        Opcode::PushConst as u8,
         3,
         0,
         0,
         0, // key "minimumFractionDigits"
-        vm::Opcode::PushConst as u8,
+        Opcode::PushConst as u8,
         4,
         0,
         0,
         0, // val "2"
-        vm::Opcode::CallFunc as u8,
+        Opcode::CallFunc as u8,
         0,
         0,
         1,
         1, // fn=0 ("number"), args=1, opts=1
-        vm::Opcode::OutVal as u8,
-        vm::Opcode::Halt as u8,
+        Opcode::OutVal as u8,
+        Opcode::Halt as u8,
     ];
     let bytes = build_catalog_with_funcs(
         &strings,
@@ -564,10 +564,10 @@ fn build_builtin_call_catalog_with_opts() -> Catalog {
         &code,
         &funcs,
     );
-    Catalog::from_bytes(&bytes).expect("valid benchmark catalog")
+    Program::from_bytes(&bytes).expect("valid benchmark catalog")
 }
 
-fn build_builtin_percent_catalog_with_static_opts() -> Catalog {
+fn build_builtin_percent_catalog_with_static_opts() -> Program {
     let strings = [
         "main",
         "amount",
@@ -582,18 +582,18 @@ fn build_builtin_percent_catalog_with_static_opts() -> Catalog {
         static_options: vec![(3, 4), (5, 6)],
     }];
     let code = vec![
-        vm::Opcode::LoadArg as u8,
+        Opcode::LoadArg as u8,
         1,
         0,
         0,
         0,
-        vm::Opcode::CallFunc as u8,
+        Opcode::CallFunc as u8,
         0,
         0,
         1,
         0,
-        vm::Opcode::OutVal as u8,
-        vm::Opcode::Halt as u8,
+        Opcode::OutVal as u8,
+        Opcode::Halt as u8,
     ];
     let bytes = build_catalog_with_funcs(
         &strings,
@@ -605,34 +605,34 @@ fn build_builtin_percent_catalog_with_static_opts() -> Catalog {
         &code,
         &funcs,
     );
-    Catalog::from_bytes(&bytes).expect("valid benchmark catalog")
+    Program::from_bytes(&bytes).expect("valid benchmark catalog")
 }
 
-fn build_icu_percent_catalog() -> Catalog {
+fn build_icu_percent_catalog() -> Program {
     compile_catalog("main = { $amount :number style=percent minimumFractionDigits=1 }")
 }
 
-fn build_direct_number_catalog(function: &str) -> Catalog {
+fn build_direct_number_catalog(function: &str) -> Program {
     compile_catalog(&format!("main = {{ $amount :{function} }}"))
 }
 
-fn build_icu_currency_catalog() -> Catalog {
+fn build_icu_currency_catalog() -> Program {
     compile_catalog("main = { $amount :currency currency=USD }")
 }
 
-fn build_money_catalog() -> Catalog {
+fn build_money_catalog() -> Program {
     compile_catalog("main = { $amount :currency currency=$currency currencyDisplay=code }")
 }
 
-fn build_icu_date_catalog() -> Catalog {
+fn build_icu_date_catalog() -> Program {
     compile_catalog("main = { $date :date style=short }")
 }
 
-fn build_icu_time_catalog() -> Catalog {
+fn build_icu_time_catalog() -> Program {
     compile_catalog("main = { $date :time style=short }")
 }
 
-fn build_icu_datetime_catalog() -> Catalog {
+fn build_icu_datetime_catalog() -> Program {
     compile_catalog("main = { $date :datetime }")
 }
 
@@ -675,14 +675,14 @@ impl FormatSink for CountingSink {
         core::fmt::write(self, args).expect("counting formatted bytes is infallible");
     }
 
-    fn expression_write(&mut self, value: &dyn message_format::runtime::ExpressionWriter) {
+    fn expression_write(&mut self, value: &dyn message_format::parts::ExpressionWriter) {
         self.events += 1;
         value
             .write_to(self)
             .expect("counting formatted bytes is infallible");
     }
 
-    fn markup_open(&mut self, name: &str, options: &[message_format::runtime::FormatOption<'_>]) {
+    fn markup_open(&mut self, name: &str, options: &[message_format::parts::FormatOption<'_>]) {
         self.events += 1;
         self.bytes += name.len();
         for option in options {
@@ -690,7 +690,7 @@ impl FormatSink for CountingSink {
         }
     }
 
-    fn markup_close(&mut self, name: &str, options: &[message_format::runtime::FormatOption<'_>]) {
+    fn markup_close(&mut self, name: &str, options: &[message_format::parts::FormatOption<'_>]) {
         self.events += 1;
         self.bytes += name.len();
         for option in options {
@@ -698,7 +698,7 @@ impl FormatSink for CountingSink {
         }
     }
 
-    fn formatted_value(&mut self, value: &message_format::runtime::FormattedValue<'_>) {
+    fn formatted_value(&mut self, value: &message_format::parts::FormattedValue<'_>) {
         self.events += 1;
         self.bytes += value.value.len() + value.id.map_or(0, str::len);
     }
@@ -726,10 +726,10 @@ impl FormatSink for NumberSink {
     }
     fn literal(&mut self, _: &str) {}
     fn expression(&mut self, _: &str) {}
-    fn markup_open(&mut self, _: &str, _: &[message_format::runtime::FormatOption<'_>]) {}
-    fn markup_close(&mut self, _: &str, _: &[message_format::runtime::FormatOption<'_>]) {}
+    fn markup_open(&mut self, _: &str, _: &[message_format::parts::FormatOption<'_>]) {}
+    fn markup_close(&mut self, _: &str, _: &[message_format::parts::FormatOption<'_>]) {}
 
-    fn formatted_number(&mut self, n: &message_format::runtime::FormattedNumber<'_>) {
+    fn formatted_number(&mut self, n: &message_format::parts::FormattedNumber<'_>) {
         black_box((n.id, n.locale, n.direction));
         self.1.events += 1;
         match self.0 {
@@ -771,7 +771,7 @@ fn bench_formatting(c: &mut Criterion) {
     let short_args = message_args(&plain_catalog, &[("name", Value::from("Ada"))]);
     group.throughput(Throughput::Elements(1));
     group.bench_function("plain_short_arg", |b| {
-        let mut formatter = Formatter::new(&plain_catalog, NoopHost).expect("formatter");
+        let mut formatter = Executor::new(&plain_catalog, NoopHost).expect("formatter");
         b.iter(|| {
             let out = formatter
                 .format_by_id_for_bench("main", black_box(&short_args))
@@ -787,7 +787,7 @@ fn bench_formatting(c: &mut Criterion) {
             BenchmarkId::new("plain_varying_arg_len", len),
             &args,
             |b, a| {
-                let mut formatter = Formatter::new(&plain_catalog, NoopHost).expect("formatter");
+                let mut formatter = Executor::new(&plain_catalog, NoopHost).expect("formatter");
                 b.iter(|| {
                     let out = formatter
                         .format_by_id_for_bench("main", black_box(a))
@@ -800,7 +800,7 @@ fn bench_formatting(c: &mut Criterion) {
 
     let formal_args = message_args(&select_catalog, &[("kind", Value::from("formal"))]);
     group.bench_function("select_formal", |b| {
-        let mut formatter = Formatter::new(&select_catalog, NoopHost).expect("formatter");
+        let mut formatter = Executor::new(&select_catalog, NoopHost).expect("formatter");
         b.iter(|| {
             let out = formatter
                 .format_by_id_for_bench("main", black_box(&formal_args))
@@ -811,7 +811,7 @@ fn bench_formatting(c: &mut Criterion) {
 
     let default_args = message_args(&select_catalog, &[("kind", Value::from("other"))]);
     group.bench_function("select_default", |b| {
-        let mut formatter = Formatter::new(&select_catalog, NoopHost).expect("formatter");
+        let mut formatter = Executor::new(&select_catalog, NoopHost).expect("formatter");
         b.iter(|| {
             let out = formatter
                 .format_by_id_for_bench("main", black_box(&default_args))
@@ -821,7 +821,7 @@ fn bench_formatting(c: &mut Criterion) {
     });
 
     group.bench_function("repeated_local_storage", |b| {
-        let mut formatter = Formatter::new(&repeated_local_catalog, NoopHost).expect("formatter");
+        let mut formatter = Executor::new(&repeated_local_catalog, NoopHost).expect("formatter");
         let empty_args: Vec<(u32, Value<'_>)> = Vec::new();
         b.iter(|| {
             let out = formatter
@@ -838,7 +838,7 @@ fn bench_formatting(c: &mut Criterion) {
     let call_args_no_opts = message_args(&call_catalog_no_opts, &[("name", Value::Int(42))]);
     let call_args_with_opts = message_args(&call_catalog_with_opts, &[("name", Value::Int(42))]);
     call_group.bench_function("call_no_opts_passthrough", |b| {
-        let mut formatter = Formatter::new(
+        let mut formatter = Executor::new(
             &call_catalog_no_opts,
             HostFn(|_fn_id, args, _opts| {
                 Ok(args.first().cloned().unwrap_or(Value::Null).into_owned())
@@ -853,7 +853,7 @@ fn bench_formatting(c: &mut Criterion) {
         });
     });
     call_group.bench_function("call_with_opts_passthrough", |b| {
-        let mut formatter = Formatter::new(
+        let mut formatter = Executor::new(
             &call_catalog_with_opts,
             HostFn(|_fn_id, args, _opts| {
                 Ok(args.first().cloned().unwrap_or(Value::Null).into_owned())
@@ -868,7 +868,7 @@ fn bench_formatting(c: &mut Criterion) {
         });
     });
     call_group.bench_function("call_with_opts_formatting_host", |b| {
-        let mut formatter = Formatter::new(
+        let mut formatter = Executor::new(
             &call_catalog_with_opts,
             HostFn(|_fn_id, args, opts| {
                 let mut out = String::new();
@@ -897,7 +897,7 @@ fn bench_formatting(c: &mut Criterion) {
     let mut lookup_group = c.benchmark_group("runtime_lookup_paths");
     lookup_group.throughput(Throughput::Elements(1));
     lookup_group.bench_function("format_by_id", |b| {
-        let mut formatter = Formatter::new(&plain_catalog, NoopHost).expect("formatter");
+        let mut formatter = Executor::new(&plain_catalog, NoopHost).expect("formatter");
         b.iter(|| {
             let out = formatter
                 .format_by_id_for_bench("main", black_box(&short_args))
@@ -906,7 +906,7 @@ fn bench_formatting(c: &mut Criterion) {
         });
     });
     lookup_group.bench_function("format_resolved_handle", |b| {
-        let mut formatter = Formatter::new(&plain_catalog, NoopHost).expect("formatter");
+        let mut formatter = Executor::new(&plain_catalog, NoopHost).expect("formatter");
         let message = formatter.resolve("main").expect("resolved message");
         b.iter(|| {
             let out = formatter
@@ -928,7 +928,7 @@ fn bench_formatting(c: &mut Criterion) {
     let en_us = locale("en-US");
     builtin_group.bench_function("builtin_number_no_opts", |b| {
         let host = BuiltinHost::new(&en_us).expect("host");
-        let mut formatter = Formatter::new(&builtin_catalog_no_opts, host).expect("formatter");
+        let mut formatter = Executor::new(&builtin_catalog_no_opts, host).expect("formatter");
         b.iter(|| {
             let out = formatter
                 .format_by_id_for_bench("main", black_box(&builtin_args_no_opts))
@@ -938,7 +938,7 @@ fn bench_formatting(c: &mut Criterion) {
     });
     builtin_group.bench_function("builtin_number_with_opts", |b| {
         let host = BuiltinHost::new(&en_us).expect("host");
-        let mut formatter = Formatter::new(&builtin_catalog_with_opts, host).expect("formatter");
+        let mut formatter = Executor::new(&builtin_catalog_with_opts, host).expect("formatter");
         b.iter(|| {
             let out = formatter
                 .format_by_id_for_bench("main", black_box(&builtin_args_with_opts))
@@ -953,7 +953,7 @@ fn bench_formatting(c: &mut Criterion) {
     builtin_group.bench_function("builtin_number_percent_static_opts", |b| {
         let host = BuiltinHost::new(&en_us).expect("host");
         let mut formatter =
-            Formatter::new(&builtin_percent_catalog_with_static_opts, host).expect("formatter");
+            Executor::new(&builtin_percent_catalog_with_static_opts, host).expect("formatter");
         assert_eq!(
             formatter
                 .format_by_id_for_bench("main", &builtin_percent_args)
@@ -980,7 +980,7 @@ fn bench_formatting(c: &mut Criterion) {
     ] {
         let args = message_args(catalog, &[("amount", Value::Int(42))]);
         let host = BuiltinHost::new(&en_us).expect("host");
-        let mut formatter = Formatter::from_catalogs([catalog], host).expect("formatter");
+        let mut formatter = Executor::from_catalogs([catalog], host).expect("formatter");
         let message = formatter.resolve("main").expect("message");
         let mut sink = CountingSink::default();
         icu_group.bench_function(format!("direct_{name}_en-US"), |b| {
@@ -1024,7 +1024,7 @@ fn bench_formatting(c: &mut Criterion) {
     {
         let host = BuiltinHost::new(&en_us).expect("host");
         let mut formatter =
-            Formatter::from_catalogs([&icu_datetime_catalog], host).expect("formatter");
+            Executor::from_catalogs([&icu_datetime_catalog], host).expect("formatter");
         let message = formatter.resolve("main").expect("message");
         let mut sink = CountingSink::default();
         icu_group.bench_function("direct_datetime_fractional_en-US", |b| {
@@ -1048,7 +1048,7 @@ fn bench_formatting(c: &mut Criterion) {
         ("datetime", &icu_datetime_catalog, &icu_datetime_args),
     ] {
         let host = BuiltinHost::new(&en_us).expect("host");
-        let mut formatter = Formatter::from_catalogs([catalog], host).expect("formatter");
+        let mut formatter = Executor::from_catalogs([catalog], host).expect("formatter");
         let message = formatter.resolve("main").expect("message");
         let mut sink = CountingSink::default();
         icu_group.bench_function(format!("direct_{name}_en-US"), |b| {
@@ -1068,7 +1068,7 @@ fn bench_formatting(c: &mut Criterion) {
             locale,
             |b, locale| {
                 let host = BuiltinHost::new(locale).expect("host");
-                let mut formatter = Formatter::new(&icu_percent_catalog, host).expect("formatter");
+                let mut formatter = Executor::new(&icu_percent_catalog, host).expect("formatter");
                 b.iter(|| {
                     let out = formatter
                         .format_by_id_for_bench("main", black_box(&icu_percent_args))
@@ -1082,7 +1082,7 @@ fn bench_formatting(c: &mut Criterion) {
             locale,
             |b, locale| {
                 let host = BuiltinHost::new(locale).expect("host");
-                let mut formatter = Formatter::new(&icu_date_catalog, host).expect("formatter");
+                let mut formatter = Executor::new(&icu_date_catalog, host).expect("formatter");
                 b.iter(|| {
                     let out = formatter
                         .format_by_id_for_bench("main", black_box(&icu_date_args))
@@ -1094,7 +1094,7 @@ fn bench_formatting(c: &mut Criterion) {
     }
     icu_group.bench_function("currency_usd_en-US", |b| {
         let host = BuiltinHost::new(&en_us).expect("host");
-        let mut formatter = Formatter::new(&icu_currency_catalog, host).expect("formatter");
+        let mut formatter = Executor::new(&icu_currency_catalog, host).expect("formatter");
         b.iter(|| {
             let out = formatter
                 .format_by_id_for_bench("main", black_box(&icu_currency_args))
@@ -1104,7 +1104,7 @@ fn bench_formatting(c: &mut Criterion) {
     });
     icu_group.bench_function("money_dynamic_currency_en-US", |b| {
         let host = BuiltinHost::new(&en_us).expect("host");
-        let mut formatter = Formatter::from_catalogs([&money_catalog], host).expect("formatter");
+        let mut formatter = Executor::from_catalogs([&money_catalog], host).expect("formatter");
         let message = formatter.resolve("main").expect("message");
         let mut sink = CountingSink::default();
         b.iter(|| {
@@ -1117,7 +1117,7 @@ fn bench_formatting(c: &mut Criterion) {
     });
     icu_group.bench_function("time_short_en-US", |b| {
         let host = BuiltinHost::new(&en_us).expect("host");
-        let mut formatter = Formatter::new(&icu_time_catalog, host).expect("formatter");
+        let mut formatter = Executor::new(&icu_time_catalog, host).expect("formatter");
         b.iter(|| {
             let out = formatter
                 .format_by_id_for_bench("main", black_box(&icu_time_args))
@@ -1127,7 +1127,7 @@ fn bench_formatting(c: &mut Criterion) {
     });
     icu_group.bench_function("datetime_default_en-US", |b| {
         let host = BuiltinHost::new(&en_us).expect("host");
-        let mut formatter = Formatter::new(&icu_datetime_catalog, host).expect("formatter");
+        let mut formatter = Executor::new(&icu_datetime_catalog, host).expect("formatter");
         b.iter(|| {
             let out = formatter
                 .format_by_id_for_bench("main", black_box(&icu_datetime_args))
@@ -1140,7 +1140,7 @@ fn bench_formatting(c: &mut Criterion) {
     let mut select_modes = c.benchmark_group("runtime_select_modes");
     select_modes.throughput(Throughput::Elements(1));
     select_modes.bench_function("plain_string_select_formal", |b| {
-        let mut formatter = Formatter::new(&select_catalog, NoopHost).expect("formatter");
+        let mut formatter = Executor::new(&select_catalog, NoopHost).expect("formatter");
         let message = formatter.resolve("main").expect("resolved message");
         b.iter(|| {
             let out = formatter
@@ -1153,7 +1153,7 @@ fn bench_formatting(c: &mut Criterion) {
     let plural_one = message_args(&plural_catalog, &[("count", Value::Int(1))]);
     select_modes.bench_function("builtin_plural_select_one", |b| {
         let host = BuiltinHost::new(&en_us).expect("host");
-        let mut formatter = Formatter::new(&plural_catalog, host).expect("formatter");
+        let mut formatter = Executor::new(&plural_catalog, host).expect("formatter");
         let message = formatter.resolve("main").expect("resolved message");
         b.iter(|| {
             let out = formatter
@@ -1174,7 +1174,7 @@ fn bench_formatting(c: &mut Criterion) {
             &args,
             |b, a| {
                 let mut formatter =
-                    Formatter::new(&many_segments_catalog, NoopHost).expect("formatter");
+                    Executor::new(&many_segments_catalog, NoopHost).expect("formatter");
                 b.iter(|| {
                     let out = formatter
                         .format_by_id_for_bench("main", black_box(a))
@@ -1190,7 +1190,7 @@ fn bench_formatting(c: &mut Criterion) {
     sink_group.throughput(Throughput::Elements(1));
     let markup_args = message_args(&markup_catalog, &[("name", Value::from("World"))]);
     sink_group.bench_function("format_to_markup_open_close", |b| {
-        let mut formatter = Formatter::new(&markup_catalog, NoopHost).expect("formatter");
+        let mut formatter = Executor::new(&markup_catalog, NoopHost).expect("formatter");
         let mut sink = CountingSink::default();
         b.iter(|| {
             sink.reset();
@@ -1203,7 +1203,7 @@ fn bench_formatting(c: &mut Criterion) {
 
     sink_group.bench_function("format_to_markup_option_literal", |b| {
         let mut formatter =
-            Formatter::new(&markup_option_literal_catalog, NoopHost).expect("formatter");
+            Executor::new(&markup_option_literal_catalog, NoopHost).expect("formatter");
         let mut sink = CountingSink::default();
         let empty_args: Vec<(u32, Value<'_>)> = Vec::new();
         b.iter(|| {
@@ -1221,7 +1221,7 @@ fn bench_formatting(c: &mut Criterion) {
     )];
     sink_group.bench_function("format_to_markup_option_variable", |b| {
         let mut formatter =
-            Formatter::new(&markup_option_variable_catalog, NoopHost).expect("formatter");
+            Executor::new(&markup_option_variable_catalog, NoopHost).expect("formatter");
         let mut sink = CountingSink::default();
         b.iter(|| {
             sink.reset();
@@ -1240,7 +1240,7 @@ fn bench_formatting(c: &mut Criterion) {
 ///     .match $count
 ///     one {{one item}}
 ///     * {{many items}}
-fn build_plural_select_catalog() -> Catalog {
+fn build_plural_select_catalog() -> Program {
     // String pool: 0="count", 1="few", 2="main", 3="many", 4="number", 5="one",
     //              6="other", 7="plural", 8="select", 9="two", 10="zero"
     let strings = [
@@ -1264,18 +1264,18 @@ fn build_plural_select_catalog() -> Catalog {
     //   pc 48: SELECT_END                          (1 byte)
     //   pc 49: HALT                                (1 byte)
     let code = vec![
-        vm::Opcode::LoadArg as u8,
+        Opcode::LoadArg as u8,
         0,
         0,
         0,
         0,
-        vm::Opcode::CallSelect as u8,
+        Opcode::CallSelect as u8,
         0,
         0,
         1,
         0,
-        vm::Opcode::SelectBegin as u8,
-        vm::Opcode::CaseStr as u8,
+        Opcode::SelectBegin as u8,
+        Opcode::CaseStr as u8,
         5,
         0,
         0,
@@ -1284,12 +1284,12 @@ fn build_plural_select_catalog() -> Catalog {
         0,
         0,
         0,
-        vm::Opcode::CaseDefault as u8,
+        Opcode::CaseDefault as u8,
         14,
         0,
         0,
         0,
-        vm::Opcode::OutSlice as u8,
+        Opcode::OutSlice as u8,
         0,
         0,
         0,
@@ -1298,12 +1298,12 @@ fn build_plural_select_catalog() -> Catalog {
         0,
         0,
         0,
-        vm::Opcode::Jmp as u8,
+        Opcode::Jmp as u8,
         9,
         0,
         0,
         0,
-        vm::Opcode::OutSlice as u8,
+        Opcode::OutSlice as u8,
         8,
         0,
         0,
@@ -1312,8 +1312,8 @@ fn build_plural_select_catalog() -> Catalog {
         0,
         0,
         0,
-        vm::Opcode::SelectEnd as u8,
-        vm::Opcode::Halt as u8,
+        Opcode::SelectEnd as u8,
+        Opcode::Halt as u8,
     ];
     let bytes = build_catalog_with_funcs(
         &strings,
@@ -1325,7 +1325,7 @@ fn build_plural_select_catalog() -> Catalog {
         &code,
         &funcs,
     );
-    Catalog::from_bytes(&bytes).expect("valid benchmark catalog")
+    Program::from_bytes(&bytes).expect("valid benchmark catalog")
 }
 
 /// Build a catalog for ordinal selection with more cases:
@@ -1336,7 +1336,7 @@ fn build_plural_select_catalog() -> Catalog {
 ///     two {{2nd}}
 ///     few {{3rd}}
 ///     * {{Nth}}
-fn build_ordinal_select_catalog() -> Catalog {
+fn build_ordinal_select_catalog() -> Program {
     // String pool: 0="few", 1="main", 2="many", 3="number", 4="one",
     //              5="ordinal", 6="other", 7="pos", 8="select", 9="two", 10="zero"
     let strings = [
@@ -1366,18 +1366,18 @@ fn build_ordinal_select_catalog() -> Catalog {
     //   pc 94: SELECT_END                           (1)
     //   pc 95: HALT                                 (1)
     let code = vec![
-        vm::Opcode::LoadArg as u8,
+        Opcode::LoadArg as u8,
         7,
         0,
         0,
         0,
-        vm::Opcode::CallSelect as u8,
+        Opcode::CallSelect as u8,
         0,
         0,
         1,
         0,
-        vm::Opcode::SelectBegin as u8,
-        vm::Opcode::CaseStr as u8,
+        Opcode::SelectBegin as u8,
+        Opcode::CaseStr as u8,
         4,
         0,
         0,
@@ -1386,7 +1386,7 @@ fn build_ordinal_select_catalog() -> Catalog {
         0,
         0,
         0, // "one" -> pc 43
-        vm::Opcode::CaseStr as u8,
+        Opcode::CaseStr as u8,
         9,
         0,
         0,
@@ -1395,7 +1395,7 @@ fn build_ordinal_select_catalog() -> Catalog {
         0,
         0,
         0, // "two" -> pc 57
-        vm::Opcode::CaseStr as u8,
+        Opcode::CaseStr as u8,
         0,
         0,
         0,
@@ -1404,13 +1404,13 @@ fn build_ordinal_select_catalog() -> Catalog {
         0,
         0,
         0, // "few" -> pc 71
-        vm::Opcode::CaseDefault as u8,
+        Opcode::CaseDefault as u8,
         42,
         0,
         0,
         0, // -> pc 85
         // "1st"
-        vm::Opcode::OutSlice as u8,
+        Opcode::OutSlice as u8,
         0,
         0,
         0,
@@ -1419,13 +1419,13 @@ fn build_ordinal_select_catalog() -> Catalog {
         0,
         0,
         0,
-        vm::Opcode::Jmp as u8,
+        Opcode::Jmp as u8,
         37,
         0,
         0,
         0,
         // "2nd"
-        vm::Opcode::OutSlice as u8,
+        Opcode::OutSlice as u8,
         3,
         0,
         0,
@@ -1434,13 +1434,13 @@ fn build_ordinal_select_catalog() -> Catalog {
         0,
         0,
         0,
-        vm::Opcode::Jmp as u8,
+        Opcode::Jmp as u8,
         23,
         0,
         0,
         0,
         // "3rd"
-        vm::Opcode::OutSlice as u8,
+        Opcode::OutSlice as u8,
         6,
         0,
         0,
@@ -1449,13 +1449,13 @@ fn build_ordinal_select_catalog() -> Catalog {
         0,
         0,
         0,
-        vm::Opcode::Jmp as u8,
+        Opcode::Jmp as u8,
         9,
         0,
         0,
         0,
         // "Nth"
-        vm::Opcode::OutSlice as u8,
+        Opcode::OutSlice as u8,
         9,
         0,
         0,
@@ -1464,8 +1464,8 @@ fn build_ordinal_select_catalog() -> Catalog {
         0,
         0,
         0,
-        vm::Opcode::SelectEnd as u8,
-        vm::Opcode::Halt as u8,
+        Opcode::SelectEnd as u8,
+        Opcode::Halt as u8,
     ];
     let bytes = build_catalog_with_funcs(
         &strings,
@@ -1477,7 +1477,7 @@ fn build_ordinal_select_catalog() -> Catalog {
         &code,
         &funcs,
     );
-    Catalog::from_bytes(&bytes).expect("valid benchmark catalog")
+    Program::from_bytes(&bytes).expect("valid benchmark catalog")
 }
 
 fn bench_plural_ordinal(c: &mut Criterion) {
@@ -1492,7 +1492,7 @@ fn bench_plural_ordinal(c: &mut Criterion) {
     let args_one = vec![(arg_id(&plural_catalog, "count"), Value::Int(1))];
     group.bench_function("plural_one", |b| {
         let host = BuiltinHost::new(&en_us).expect("host");
-        let mut formatter = Formatter::new(&plural_catalog, host).expect("formatter");
+        let mut formatter = Executor::new(&plural_catalog, host).expect("formatter");
         b.iter(|| {
             let out = formatter
                 .format_by_id_for_bench("main", black_box(&args_one))
@@ -1505,7 +1505,7 @@ fn bench_plural_ordinal(c: &mut Criterion) {
     let args_many = vec![(arg_id(&plural_catalog, "count"), Value::Int(5))];
     group.bench_function("plural_other", |b| {
         let host = BuiltinHost::new(&en_us).expect("host");
-        let mut formatter = Formatter::new(&plural_catalog, host).expect("formatter");
+        let mut formatter = Executor::new(&plural_catalog, host).expect("formatter");
         b.iter(|| {
             let out = formatter
                 .format_by_id_for_bench("main", black_box(&args_many))
@@ -1518,7 +1518,7 @@ fn bench_plural_ordinal(c: &mut Criterion) {
     let args_1st = vec![(arg_id(&ordinal_catalog, "pos"), Value::Int(1))];
     group.bench_function("ordinal_one", |b| {
         let host = BuiltinHost::new(&en_us).expect("host");
-        let mut formatter = Formatter::new(&ordinal_catalog, host).expect("formatter");
+        let mut formatter = Executor::new(&ordinal_catalog, host).expect("formatter");
         b.iter(|| {
             let out = formatter
                 .format_by_id_for_bench("main", black_box(&args_1st))
@@ -1531,7 +1531,7 @@ fn bench_plural_ordinal(c: &mut Criterion) {
     let args_3rd = vec![(arg_id(&ordinal_catalog, "pos"), Value::Int(3))];
     group.bench_function("ordinal_few", |b| {
         let host = BuiltinHost::new(&en_us).expect("host");
-        let mut formatter = Formatter::new(&ordinal_catalog, host).expect("formatter");
+        let mut formatter = Executor::new(&ordinal_catalog, host).expect("formatter");
         b.iter(|| {
             let out = formatter
                 .format_by_id_for_bench("main", black_box(&args_3rd))
@@ -1544,7 +1544,7 @@ fn bench_plural_ordinal(c: &mut Criterion) {
     let args_5th = vec![(arg_id(&ordinal_catalog, "pos"), Value::Int(5))];
     group.bench_function("ordinal_other", |b| {
         let host = BuiltinHost::new(&en_us).expect("host");
-        let mut formatter = Formatter::new(&ordinal_catalog, host).expect("formatter");
+        let mut formatter = Executor::new(&ordinal_catalog, host).expect("formatter");
         b.iter(|| {
             let out = formatter
                 .format_by_id_for_bench("main", black_box(&args_5th))
@@ -1565,7 +1565,7 @@ fn bench_runtime_compiled_declarations(c: &mut Criterion) {
         message_args(&string_select_catalog, &[("kind", Value::from("formal"))]);
     let string_select_host = BuiltinHost::new(&locale("en-US")).expect("host");
     let mut string_select_formatter =
-        Formatter::new(&string_select_catalog, string_select_host).expect("formatter");
+        Executor::new(&string_select_catalog, string_select_host).expect("formatter");
     let string_select_message = string_select_formatter
         .resolve("main")
         .expect("resolved message");
@@ -1583,7 +1583,7 @@ fn bench_runtime_compiled_declarations(c: &mut Criterion) {
     let numeric_keyword_args = message_args(&numeric_keyword_catalog, &[("n", Value::Int(1))]);
     let numeric_keyword_host = BuiltinHost::new(&locale("en-US")).expect("host");
     let mut numeric_keyword_formatter =
-        Formatter::new(&numeric_keyword_catalog, numeric_keyword_host).expect("formatter");
+        Executor::new(&numeric_keyword_catalog, numeric_keyword_host).expect("formatter");
     let numeric_keyword_message = numeric_keyword_formatter
         .resolve("main")
         .expect("resolved message");
@@ -1601,7 +1601,7 @@ fn bench_runtime_compiled_declarations(c: &mut Criterion) {
     let number_entries = [("n", Value::Int(21))];
     let number_args = message_args(&number_catalog, &number_entries);
     let number_host = BuiltinHost::new(&locale("en-US")).expect("host");
-    let mut number_formatter = Formatter::new(&number_catalog, number_host).expect("formatter");
+    let mut number_formatter = Executor::new(&number_catalog, number_host).expect("formatter");
     let number_message = number_formatter.resolve("main").expect("resolved message");
     assert_eq!(
         number_formatter
@@ -1633,7 +1633,7 @@ fn bench_runtime_compiled_declarations(c: &mut Criterion) {
             .into_iter()
             .collect::<Vec<_>>();
         let host = BuiltinHost::new(&locale("en-US")).expect("host");
-        let mut formatter = Formatter::new(&catalog, host).expect("formatter");
+        let mut formatter = Executor::new(&catalog, host).expect("formatter");
         let message = formatter.resolve("main").expect("message");
         let mut sink = CountingSink {
             structured: true,
@@ -1661,7 +1661,7 @@ fn bench_runtime_compiled_declarations(c: &mut Criterion) {
     let catalog = compile_catalog("{$n}");
     let args = [(arg_id(&catalog, "n"), Value::Int(-12345))];
     let host = BuiltinHost::new(&locale("en-US")).expect("host");
-    let mut formatter = Formatter::new(&catalog, host).expect("formatter");
+    let mut formatter = Executor::new(&catalog, host).expect("formatter");
     let message = formatter.resolve("main").expect("message");
     for (label, skip_number_fields) in [("whole", true), ("fields", false)] {
         let mut sink = CountingSink {
@@ -1727,7 +1727,7 @@ fn bench_runtime_compiled_declarations(c: &mut Criterion) {
             ".local $n = {EXPR u:id=item} {{a={$n} b={$n} c={$n}}}".replace("EXPR", expression);
         let catalog = compile_catalog(&source);
         let host = BuiltinHost::new(&locale("en-US")).expect("host");
-        let mut formatter = Formatter::new(&catalog, host).expect("formatter");
+        let mut formatter = Executor::new(&catalog, host).expect("formatter");
         let message = formatter.resolve("main").expect("message");
         let mut sink = CountingSink {
             structured: true,
@@ -1757,7 +1757,7 @@ fn bench_runtime_compiled_declarations(c: &mut Criterion) {
     let chain_entries = [("x", Value::Int(21))];
     let chain_args = message_args(&chain_catalog, &chain_entries);
     let chain_host = BuiltinHost::new(&locale("en-US")).expect("host");
-    let mut chain_formatter = Formatter::new(&chain_catalog, chain_host).expect("formatter");
+    let mut chain_formatter = Executor::new(&chain_catalog, chain_host).expect("formatter");
     let chain_message = chain_formatter.resolve("main").expect("resolved message");
     assert_eq!(
         chain_formatter
@@ -1782,7 +1782,7 @@ fn bench_runtime_compiled_declarations(c: &mut Criterion) {
     let selector_args = message_args(&selector_catalog, &selector_entries);
     let selector_host = BuiltinHost::new(&locale("ru")).expect("host");
     let mut selector_formatter =
-        Formatter::new(&selector_catalog, selector_host).expect("formatter");
+        Executor::new(&selector_catalog, selector_host).expect("formatter");
     let selector_message = selector_formatter
         .resolve("main")
         .expect("resolved message");
@@ -1870,8 +1870,8 @@ fn bench_changing_arguments(c: &mut Criterion) {
     assert_eq!(pairs(), expected, "borrowed pairs must render both values");
     group.bench_function("borrowed_pairs", |b| b.iter(&mut pairs));
 
-    let catalog = Catalog::compile_str("{$name} ({$code})").unwrap();
-    let mut runtime = Formatter::new(&catalog, BuiltinHost::new(&en).unwrap()).unwrap();
+    let catalog = Program::compile_str("{$name} ({$code})").unwrap();
+    let mut runtime = Executor::new(&catalog, BuiltinHost::new(&en).unwrap()).unwrap();
     let handle = runtime.resolve("main").unwrap();
     let [name_id, code_id] = ["name", "code"].map(|name| arg_id(&catalog, name));
     let mut manual = || {
@@ -1914,7 +1914,7 @@ fn bench_match_rows(c: &mut Criterion) {
     let mut group = c.benchmark_group("format/two_selectors");
     for &rows in selector_fixture::SIZES {
         let catalog = compile_catalog(&selector_fixture::build_two_selector_source(rows));
-        let mut formatter = Formatter::new(&catalog, NoopHost).expect("formatter");
+        let mut formatter = Executor::new(&catalog, NoopHost).expect("formatter");
         let message = formatter.resolve("main").expect("message");
         let last = rows - 2;
         for (case, x, y, expected) in [

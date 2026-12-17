@@ -12,7 +12,7 @@ use crate::{
 use message_format::{
     Locale,
     compiler::{CompileOptions, compile},
-    runtime::{Catalog, Formatter, HostFn, NoopHost, Value},
+    host::{Executor, HostFn, NoopHost, Program, Value},
 };
 use serde::Deserialize;
 
@@ -55,12 +55,12 @@ fn run_case(case: &Case) -> Result<(), String> {
         },
     )
     .map_err(|err| format!("compile failed: {err:?}"))?;
-    let catalog = Catalog::from_bytes(&bytes).map_err(|err| format!("catalog failed: {err:?}"))?;
+    let catalog = Program::from_bytes(&bytes).map_err(|err| format!("catalog failed: {err:?}"))?;
     let args = resolve_case_args(&catalog, &case.args)?;
 
     let output = match case.host_mode {
         HostMode::Call => {
-            let mut formatter = Formatter::new(
+            let mut formatter = Executor::new(
                 &catalog,
                 HostFn(|_fn_id, _args, _opts| Ok(Value::from("CALLED"))),
             )
@@ -69,7 +69,7 @@ fn run_case(case: &Case) -> Result<(), String> {
                 .map_err(|err| format!("format failed: {err:?}"))?
         }
         HostMode::Noop => {
-            let mut formatter = Formatter::new(&catalog, NoopHost)
+            let mut formatter = Executor::new(&catalog, NoopHost)
                 .map_err(|err| format!("formatter failed: {err:?}"))?;
             runtime_helpers::format_by_id(&mut formatter, case.message_id, &args)
                 .map_err(|err| format!("format failed: {err:?}"))?
@@ -78,9 +78,9 @@ fn run_case(case: &Case) -> Result<(), String> {
             let parsed = locale
                 .parse::<Locale>()
                 .map_err(|err| format!("invalid locale {locale}: {err:?}"))?;
-            let host = message_format::runtime::BuiltinHost::for_conformance(&parsed)
+            let host = message_format::host::BuiltinHost::for_conformance(&parsed)
                 .map_err(|err| format!("builtin host failed: {err:?}"))?;
-            let mut formatter = Formatter::new(&catalog, host)
+            let mut formatter = Executor::new(&catalog, host)
                 .map_err(|err| format!("formatter failed: {err:?}"))?;
             runtime_helpers::format_by_id(&mut formatter, case.message_id, &args)
                 .map_err(|err| format!("format failed: {err:?}"))?
@@ -97,7 +97,7 @@ fn run_case(case: &Case) -> Result<(), String> {
 }
 
 fn resolve_case_args(
-    catalog: &Catalog,
+    catalog: &Program,
     args: &[(&str, Value<'static>)],
 ) -> Result<Vec<(u32, Value<'static>)>, String> {
     Ok(args
@@ -470,7 +470,7 @@ fn run_wg_test_result(test: &WgTest) -> (bool, String) {
     };
     match compile(&test.src, compile_options) {
         Ok(bytes) => {
-            let catalog = match Catalog::from_bytes(&bytes) {
+            let catalog = match Program::from_bytes(&bytes) {
                 Ok(catalog) => catalog,
                 Err(error) => {
                     return (false, format!("init-error:catalog:{error:?}"));
@@ -483,13 +483,13 @@ fn run_wg_test_result(test: &WgTest) -> (bool, String) {
                     return (false, format!("init-error:locale:{locale}"));
                 }
             };
-            let host = match message_format::runtime::BuiltinHost::for_conformance(&parsed) {
+            let host = match message_format::host::BuiltinHost::for_conformance(&parsed) {
                 Ok(host) => host,
                 Err(error) => {
                     return (false, format!("init-error:builtin-host:{error:?}"));
                 }
             };
-            let mut formatter = match Formatter::new(&catalog, host) {
+            let mut formatter = match Executor::new(&catalog, host) {
                 Ok(formatter) => formatter,
                 Err(error) => {
                     return (false, format!("init-error:formatter:{error:?}"));
@@ -621,7 +621,7 @@ fn json_contains(actual: &serde_json::Value, expected: &serde_json::Value) -> bo
 }
 
 fn wg_params_to_args<'a>(
-    catalog: &Catalog,
+    catalog: &Program,
     params: &'a [WgParam],
 ) -> Result<Vec<(u32, Value<'a>)>, String> {
     params
@@ -675,7 +675,7 @@ fn expected_errors_match(expected: Option<&[WgError]>, actual: &[&'static str]) 
 mod tests {
     use super::*;
     use message_format::compiler::compile_str;
-    use message_format::runtime::{FormatError, MessageFunctionError, UnsupportedOperation};
+    use message_format::{FormatError, MessageFunctionError, UnsupportedOperation};
 
     fn wg_tests_root() -> Option<std::path::PathBuf> {
         let root = default_wg_root().join("test/tests");
@@ -691,11 +691,8 @@ mod tests {
     fn corrupted_catalog_fails_load() {
         let mut bytes = compile_str("Hello").expect("compiled");
         bytes[0] = 0;
-        let err = Catalog::from_bytes(&bytes).expect_err("must fail");
-        assert!(matches!(
-            err,
-            message_format::runtime::CatalogError::BadMagic
-        ));
+        let err = Program::from_bytes(&bytes).expect_err("must fail");
+        assert!(matches!(err, message_format::CatalogError::BadMagic));
     }
 
     #[test]
@@ -881,7 +878,7 @@ mod tests {
     #[test]
     fn structured_wg_parameters_are_rejected() {
         let source = compile_str("{$object}").expect("compiled");
-        let catalog = Catalog::from_bytes(&source).expect("catalog");
+        let catalog = Program::from_bytes(&source).expect("catalog");
         let params = [WgParam {
             name: "object".to_string(),
             value: serde_json::json!({"key": "value"}),
@@ -893,7 +890,7 @@ mod tests {
     #[test]
     fn unused_structured_wg_parameters_are_rejected() {
         let source = compile_str("hello").expect("compiled");
-        let catalog = Catalog::from_bytes(&source).expect("catalog");
+        let catalog = Program::from_bytes(&source).expect("catalog");
         let params = [WgParam {
             name: "object".to_string(),
             value: serde_json::json!({"key": "value"}),
@@ -905,7 +902,7 @@ mod tests {
     #[test]
     fn null_wg_parameters_use_runtime_null() {
         let source = compile_str("{$null}").expect("compiled");
-        let catalog = Catalog::from_bytes(&source).expect("catalog");
+        let catalog = Program::from_bytes(&source).expect("catalog");
         let params = [WgParam {
             name: "null".to_string(),
             value: serde_json::Value::Null,

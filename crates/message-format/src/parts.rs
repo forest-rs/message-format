@@ -28,6 +28,6 @@
 pub use crate::runtime::FormattedNumber;
 #[doc(inline)]
 pub use crate::runtime::{
-    DiagnosticsSink, FormatDirection, FormatField, FormatFieldKind, FormatOption, FormatSink,
-    FormattedValue, FormattedValueKind, MarkupKind,
+    DiagnosticsSink, ExpressionWriter, FormatDirection, FormatField, FormatFieldKind, FormatOption,
+    FormatSink, FormattedValue, FormattedValueKind, MarkupKind,
 };

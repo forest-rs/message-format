@@ -49,8 +49,10 @@ These calls can still compile and produce different results.
 - Import `Formatter`, `Value`, `OwnedValue`, errors and
   `locale_fallback_candidates` from the crate root. `MessageFormatter` is now
   `Formatter`. Use `catalog.formatter(&locale)` for a single catalog.
-- For custom hosts, use `runtime::Formatter::from_catalogs` in place of
-  `MultiFormatter::new`. Both constructors use `MessageHandle`.
+- For custom functions, replace `runtime::Catalog` with `host::Program`
+  and `runtime::Formatter` with `host::Executor`. Use `Executor::from_catalogs`
+  for the old `MultiFormatter::new` and `host::MessageHandle` for both.
+  The VM is private. Catalog inspection and assembly live in `host::bytecode`.
 - Import `FormatSink`, `DiagnosticsSink` and structured output types from
   `message_format::parts`.
 - Add a catch-all arm when matching `CompileError`, `CatalogError`,
@@ -62,7 +64,7 @@ These calls can still compile and produce different results.
   when matching `UnsupportedOperation`. Invalid styles still report `BadOption`.
 - Use `Value::from(42)` and `Value::from("Ada")` for mixed application
   arguments. Replace matches on `Value::Str` with `value.as_str()`.
-  Keep `runtime::Value` for custom hosts and runtime argument buffers.
+  Use `host::Value` for custom hosts and runtime argument buffers.
   Application formatters no longer accept catalog offsets or VM results.
 - Use `formatter.format(id, args)` for strict text and
   `formatter.format_best_effort(id, args)` for placeholders. Both accept

@@ -5,7 +5,7 @@
 
 use alloc::{string::String, vec::Vec};
 
-use crate::runtime::{Catalog, FormatError, Formatter, Host, NoopHost};
+use crate::runtime::{Executor as Formatter, FormatError, Host, NoopHost, Program as Catalog};
 
 use crate::compiler::compile::compile_str;
 

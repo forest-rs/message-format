@@ -16,7 +16,7 @@ use serde::Deserialize;
 /// Build a manifest with [`Self::insert`] or use [`Self::parse`] to read TOML.
 /// Install it with [`crate::compiler::CatalogBuilder::set_function_manifest`].
 /// Validation checks the declared signatures. Rendering still needs a
-/// [`crate::runtime::Host`] that implements the functions.
+/// [`crate::host::Host`] that implements the functions.
 ///
 /// ```toml
 /// [functions.string]
