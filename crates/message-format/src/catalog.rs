@@ -38,15 +38,15 @@ impl runtime::Catalog {
 
     /// Create a single-catalog formatter bound to one locale.
     ///
-    /// ICU resolves locale data separately for each formatting function.
+    /// ICU resolves data for each function using the full locale, including
+    /// Unicode preferences such as `en-u-nu-arab` for Arabic-Indic digits.
     /// For message-level fallback across multiple catalogs,
     /// use [`Formatter::from_lookup`] or [`CatalogSet::formatter`].
     #[cfg(feature = "icu")]
     pub fn formatter(&self, locale: &Locale) -> Result<Formatter<'_>, runtime::FormatError> {
         #[cfg(feature = "profiling")]
         profiling::function_scope!();
-        let first = runtime::fallback_locales(locale).next();
-        Formatter::new([self], first.as_ref().unwrap_or(locale))
+        Formatter::new([self], locale)
     }
 }
 

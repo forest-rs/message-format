@@ -731,7 +731,7 @@ pub(super) fn cached_decimal_formatter<'a>(
             NumberGrouping::Min2 => GroupingStrategy::Min2,
         };
         let mut preferences = DecimalFormatterPreferences::from(locale);
-        preferences.numbering_system = numbering_system;
+        preferences.numbering_system = numbering_system.or(preferences.numbering_system);
         let formatter = DecimalFormatter::try_new(
             preferences,
             DecimalFormatterOptions::from(grouping_strategy),
@@ -770,14 +770,16 @@ fn cached_percent_formatter<'a>(
             NumberGrouping::Min2 => GroupingStrategy::Min2,
         };
         let mut decimal_preferences = DecimalFormatterPreferences::from(locale);
-        decimal_preferences.numbering_system = numbering_system;
+        decimal_preferences.numbering_system =
+            numbering_system.or(decimal_preferences.numbering_system);
         let decimal_formatter = DecimalFormatter::try_new(
             decimal_preferences,
             DecimalFormatterOptions::from(grouping_strategy),
         )
         .map_err(|_| implementation_failure(ImplementationFailure::Host))?;
         let mut percent_preferences = PercentFormatterPreferences::from(locale);
-        percent_preferences.numbering_system = numbering_system;
+        percent_preferences.numbering_system =
+            numbering_system.or(percent_preferences.numbering_system);
         let formatter = PercentFormatter::try_new_with_decimal_formatter(
             percent_preferences,
             decimal_formatter,

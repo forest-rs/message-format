@@ -111,10 +111,9 @@ impl<'a> Formatter<'a> {
         mut lookup: impl FnMut(&Locale) -> Option<&'a Catalog>,
         mut fallback: Option<&'a Catalog>,
     ) -> Result<Self, FormatError> {
-        // ICU resolves data independently for each function. Use the first
-        // CLDR candidate even if its translations come from a parent.
+        // Fallback candidates are translation keys. The original locale
+        // carries presentation preferences that lookup can discard.
         let mut catalogs = Vec::new();
-        let mut first = None;
         for candidate in runtime::fallback_locales(locale) {
             if let Some(catalog) = lookup(&candidate) {
                 if fallback.is_some_and(|source| core::ptr::eq(source, catalog)) {
@@ -122,13 +121,12 @@ impl<'a> Formatter<'a> {
                 }
                 catalogs.push(catalog);
             }
-            first.get_or_insert(candidate);
         }
         catalogs.extend(fallback);
         if catalogs.is_empty() {
             return Err(FormatError::Trap(runtime::Trap::MissingLocaleCatalog));
         }
-        Self::new(catalogs, first.as_ref().unwrap_or(locale))
+        Self::new(catalogs, locale)
     }
 
     pub(crate) fn new(

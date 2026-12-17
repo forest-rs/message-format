@@ -379,6 +379,64 @@ mod tests {
 
     #[cfg(feature = "compile")]
     #[test]
+    fn locale_extensions_control_number_presentation_across_fallback() {
+        let set = CatalogSet::new(&locale("en"), [localized("en", "{$n :number}")]).unwrap();
+        for (tag, expected) in [("en-u-nu-arab", "١,٢٣٤"), ("ar-EG-u-nu-latn", "1,234")] {
+            let locale = locale(tag);
+            for mut fmt in [
+                set.formatter(&locale).unwrap(),
+                set.source().formatter(&locale).unwrap(),
+            ] {
+                let text = fmt.format("main", [("n", 1234)]).unwrap();
+                assert_eq!(
+                    text.trim_matches(['\u{2067}', '\u{2069}']),
+                    expected,
+                    "{tag}"
+                );
+            }
+        }
+    }
+
+    #[cfg(feature = "compile")]
+    #[test]
+    fn explicit_options_override_locale_preferences_for_one_expression() {
+        let catalog =
+            Catalog::compile_str("{$n :number} {$n :number numberingSystem=latn} {$n :number}")
+                .unwrap();
+        let mut fmt = catalog.formatter(&locale("en-u-nu-arab")).unwrap();
+        assert_eq!(
+            fmt.format("main", [("n", 1234)]).unwrap(),
+            "١,٢٣٤ 1,234 ١,٢٣٤"
+        );
+    }
+
+    #[cfg(all(feature = "compile", feature = "percent"))]
+    #[test]
+    fn percent_keeps_locale_numbering_system() {
+        let catalog = Catalog::compile_str("{$n :percent} {$n :number style=percent}").unwrap();
+        let mut fmt = catalog.formatter(&locale("en-u-nu-arab")).unwrap();
+        assert_eq!(
+            fmt.format("main", [("n", 1)])
+                .unwrap()
+                .matches("١٠٠")
+                .count(),
+            2
+        );
+    }
+
+    #[cfg(all(feature = "compile", feature = "datetime"))]
+    #[test]
+    fn datetime_fields_keep_locale_hour_cycle_unless_overridden() {
+        let catalog = Catalog::compile_str(
+            "{$t :datetime hour=2-digit minute=2-digit} {$t :datetime hour=2-digit minute=2-digit hourCycle=h12}"
+        ).unwrap();
+        let mut fmt = catalog.formatter(&locale("en-US-u-hc-h23")).unwrap();
+        let text = fmt.format("main", [("t", "2026-01-01T15:45:00")]).unwrap();
+        assert!(text.starts_with("15:45 ") && text.ends_with("PM"), "{text}");
+    }
+
+    #[cfg(feature = "compile")]
+    #[test]
     fn borrowed_lookup_keeps_requested_number_format_on_source_fallback() {
         let source = Catalog::compile_str("Price {$amount :number}").unwrap();
         let mut fmt = Formatter::from_lookup(&locale("de-DE"), |_| None, Some(&source)).unwrap();

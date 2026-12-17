@@ -592,7 +592,7 @@ fn cached_datetime_fields_formatter<'a>(
         .is_some_and(|cached| cached.field_set == field_set && cached.hour_cycle == hour_cycle)
     {
         let mut preferences = DateTimeFormatterPreferences::from(locale);
-        preferences.hour_cycle = hour_cycle;
+        preferences.hour_cycle = hour_cycle.or(preferences.hour_cycle);
         let formatter = DateTimeFormatter::try_new(preferences, field_set).map_err(|_| {
             unsupported_operation(UnsupportedOperation::DateTimeFormattingForLocale)
         })?;
