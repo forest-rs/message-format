@@ -7,6 +7,10 @@ use fixed_decimal::Decimal;
 use crate::runtime;
 
 /// A message argument independent of any catalog.
+#[cfg_attr(
+    feature = "icu",
+    doc = "Use it with [`crate::Formatter::format`], [`crate::MessageArgs`] or [`crate::PreparedMessage::format`]."
+)]
 ///
 /// Pass individual strings, booleans, integers, floats or decimals directly
 /// to a formatter. Use `Value::from` to mix types in one array.
@@ -38,6 +42,8 @@ use crate::runtime;
 pub struct Value<'a>(runtime::Value<'a>);
 
 /// An argument that can outlive the caller's input buffers.
+///
+/// Use [`Value::into_owned`] before storing a borrowed argument for later use.
 pub type OwnedValue = Value<'static>;
 
 impl Value<'_> {

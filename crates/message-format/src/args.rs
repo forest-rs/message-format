@@ -26,6 +26,8 @@ pub const NO_ARGS: [(&str, Value<'static>); 0] = [];
 
 /// Reusable named arguments for application messages.
 ///
+/// Populate with [`Self::insert`] and pass by reference to
+/// [`crate::Formatter::format_args`] or [`crate::Formatter::stream_to`].
 /// Pass a `&str` to borrow its text or move a `String` into the buffer.
 /// Names are owned. The formatter borrows values for each call, so the
 /// same buffer works with multiple messages.

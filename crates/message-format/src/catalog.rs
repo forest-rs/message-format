@@ -55,7 +55,14 @@ impl runtime::Catalog {
     }
 }
 
-/// A catalog associated with one locale.
+/// A [`crate::Catalog`] paired with the locale of its translations.
+///
+/// Create entries with [`Self::new`] for [`CatalogSet::new`], or borrow one
+/// from [`CatalogSet::get`] or [`CatalogSet::source`].
+#[cfg_attr(
+    feature = "icu",
+    doc = "Use [`Self::formatter`] to keep this language's plural rules while displaying numbers and dates in another locale."
+)]
 #[derive(Debug, Clone)]
 pub struct LocalizedCatalog {
     /// Locale for this catalog.

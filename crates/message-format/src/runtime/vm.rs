@@ -659,7 +659,9 @@ where
     }
 }
 
-/// A complete expression that can write its presentation into a sink.
+/// A complete expression passed to [`FormatSink::expression_write`].
+///
+/// Call [`Self::write_to`] to append it directly to a text buffer.
 ///
 /// This object-safe interface lets a host supply an existing formatter without
 /// routing it through [`fmt::Arguments`]. Writers must produce identical text
@@ -686,6 +688,10 @@ pub trait ExpressionWriter {
     doc = "Pass a sink to [`crate::Formatter::stream_to`] with named arguments or [`crate::PreparedMessage::stream_to`] with positional values."
 )]
 /// With a custom host, use [`crate::runtime::Formatter::format_to`].
+///
+/// Return `true` from [`Self::wants_structured_output`] and override
+/// [`Self::formatted_value`] to inspect localized fields. See [`FormatField`]
+/// for a working example.
 ///
 /// Event ordering matches message execution order. String-oriented sinks usually
 /// concatenate [`Self::literal`] and [`Self::expression`] and either ignore or
@@ -788,12 +794,15 @@ pub trait FormatSink {
         });
     }
 
-    /// A semantically typed formatted value.
+    /// Receive one [`FormattedValue`] when [`Self::wants_structured_output`] is enabled.
+    ///
+    /// The default forwards [`FormattedValue::value`] to [`Self::expression`].
+    /// Override this to inspect [`FormattedValue::fields`] or [`FormattedValue::id`].
     fn formatted_value(&mut self, value: &FormattedValue<'_>) {
         self.expression(&value.value);
     }
 
-    /// One bidi isolation control surrounding a formatted value.
+    /// One bidi isolation control surrounding a [`FormattedValue`].
     fn bidi_isolation(&mut self, value: &str) {
         self.expression(value);
     }
@@ -822,7 +831,10 @@ pub trait FormatSink {
     }
 }
 
-/// Semantic kind of a formatted expression value.
+/// The type of expression output in [`FormattedValue::kind`].
+///
+/// Match it in [`FormatSink::formatted_value`] to style a whole number or
+/// date. To distinguish parts within that value, use [`FormatFieldKind`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FormattedValueKind {
     /// A string value.
@@ -833,7 +845,10 @@ pub enum FormattedValueKind {
     DateTime,
 }
 
-/// Direction metadata attached to a formatted value.
+/// Text direction reported in [`FormattedValue::direction`].
+///
+/// Use it when laying out an expression in a bidirectional paragraph.
+/// The surrounding controls arrive through [`FormatSink::bidi_isolation`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FormatDirection {
     /// Left-to-right text.
@@ -842,14 +857,14 @@ pub enum FormatDirection {
     RightToLeft,
 }
 
-/// A borrowed field name in [`FormattedValue::fields`].
+/// The label in [`FormatField::kind`] for a part of a [`FormattedValue`].
 ///
 /// Match the constants to style individual pieces of a localized value.
 /// The set of names is open. Custom hosts and future ICU versions can supply
 /// other names, preserved exactly by [`Self::as_str`].
 ///
 /// ```
-/// use message_format::runtime::{FormatField, FormatFieldKind};
+/// use message_format::{FormatField, FormatFieldKind};
 ///
 /// fn emphasize(field: &FormatField<'_>) -> bool {
 ///     matches!(field.kind, FormatFieldKind::INTEGER | FormatFieldKind::FRACTION)
@@ -950,7 +965,54 @@ impl fmt::Display for FormatFieldKind<'_> {
     }
 }
 
-/// One semantic field within a formatted value.
+/// One part of a [`FormattedValue`], such as a currency symbol or a month.
+///
+/// In [`FormatSink::formatted_value`], iterate over [`FormattedValue::fields`]
+/// in display order. Match [`Self::kind`] to style a part without parsing
+/// localized text. A kind can repeat, as in the two groups of digits in
+/// `1,234`. If there are no fields, use [`FormattedValue::value`] directly.
+///
+/// Return `true` from [`FormatSink::wants_structured_output`] and keep the
+/// default [`FormatSink::wants_number_fields`] to receive numeric fields.
+///
+/// This example uses `compile` and `icu` to collect integer digits as the
+/// formatter streams them to a [`FormatSink`].
+///
+/// ```
+/// # #[cfg(all(feature = "icu", feature = "compile"))]
+/// # {
+/// use message_format::{
+///     Catalog, FormatFieldKind, FormatOption, FormatSink, FormattedValue, MessageArgs,
+/// };
+///
+/// struct Digits(Vec<String>);
+///
+/// impl FormatSink for Digits {
+///     fn wants_structured_output(&self) -> bool { true }
+///     fn formatted_value(&mut self, value: &FormattedValue<'_>) {
+///         for field in value.fields {
+///             if field.kind == FormatFieldKind::INTEGER {
+///                 self.0.push(field.value.to_string());
+///             }
+///         }
+///     }
+///     fn literal(&mut self, _: &str) {}
+///     fn expression(&mut self, _: &str) {}
+///     fn markup_open(&mut self, _: &str, _: &[FormatOption<'_>]) {}
+///     fn markup_close(&mut self, _: &str, _: &[FormatOption<'_>]) {}
+/// }
+///
+/// let catalog = Catalog::compile_str("{$n :number}")?;
+/// let mut formatter = catalog.formatter(&"en".parse()?)?;
+/// let message = formatter.resolve("main")?;
+/// let mut args = MessageArgs::new();
+/// args.insert("n", 1234);
+/// let mut digits = Digits(Vec::new());
+/// formatter.stream_to(message, &args, &mut digits, None)?;
+/// assert_eq!(digits.0, ["1", "234"]);
+/// # }
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FormatField<'a> {
     /// Semantic role, such as [`FormatFieldKind::INTEGER`].
@@ -960,7 +1022,15 @@ pub struct FormatField<'a> {
     pub value: Cow<'a, str>,
 }
 
-/// Metadata for one formatted expression value.
+/// One rendered expression delivered to [`FormatSink::formatted_value`].
+///
+/// Enable [`FormatSink::wants_structured_output`] to receive it. Use
+/// [`Self::value`] for the complete text or [`Self::fields`] for individual
+/// parts. Data can borrow temporary storage for the duration of the callback.
+#[cfg_attr(
+    feature = "icu",
+    doc = "The default [`FormatSink::formatted_number`] forwards numbers here."
+)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FormattedValue<'a> {
     /// Semantic value kind.
@@ -977,12 +1047,15 @@ pub struct FormattedValue<'a> {
     /// Resolved direction, when known from an explicit option or locale.
     /// An explicit `u:dir=auto` leaves the direction unknown.
     pub direction: Option<FormatDirection>,
-    /// Semantic subfields of the formatted value. A structured sink can skip
+    /// Parts in display order. See [`FormatField`] for an example. A sink can skip
     /// numeric fields with [`FormatSink::wants_number_fields`].
     pub fields: &'a [FormatField<'a>],
 }
 
-/// Kind of markup boundary in structured output.
+/// Identifies the tag passed to [`FormatSink::markup`].
+///
+/// Match [`Self::Standalone`] to handle a self-closing tag as a single event.
+/// The default handler emits an opening and a closing tag for it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MarkupKind {
     /// Opening markup.
@@ -1135,7 +1208,10 @@ impl<S: FormatSink + ?Sized> FormatSink for SinkForward<'_, S> {
     }
 }
 
-/// One resolved markup option key/value pair delivered to [`FormatSink`].
+/// A resolved option on a markup tag, such as the target of a link.
+///
+/// Read the options slice in [`FormatSink::markup`], [`FormatSink::markup_open`]
+/// or [`FormatSink::markup_close`]. Match [`Self::key`] to find an option.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FormatOption<'a> {
     /// Option key.
@@ -1149,8 +1225,13 @@ pub struct FormatOption<'a> {
 
 /// Sink for runtime error diagnostics.
 ///
-/// Implement this trait to receive [`FormatError`] events. \
-/// Already implemented for `Vec<FormatError>`.
+/// Pass `Some(&mut errors)` with a `Vec<FormatError>` to collect recoverable
+/// [`FormatError`] events alongside the output of a [`FormatSink`]. Implement
+/// [`Self::record`] to process each diagnostic as it arrives.
+#[cfg_attr(
+    feature = "icu",
+    doc = "See [`crate::Formatter::stream_to`] for an example."
+)]
 pub trait DiagnosticsSink {
     /// Record an error into the diagnostics sink.
     fn record(&mut self, error: FormatError);

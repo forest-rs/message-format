@@ -33,6 +33,9 @@ fn strict_text(
 
 /// A message selected by [`Formatter::resolve`], borrowing the matched catalog.
 ///
+/// Pass it to [`Formatter::format_resolved`] for text or [`Formatter::stream_to`]
+/// for structured output. Both take a [`MessageArgs`] buffer.
+///
 /// The formatter remains available for other lookups. Reuse this binding with
 /// the original formatter. If its slot refers to a different catalog, formatting
 /// returns [`runtime::Trap::InvalidCatalogIndex`] before emitting output.
@@ -56,6 +59,9 @@ impl ResolvedMessage<'_> {
 }
 
 /// Reusable formatter that resolves messages across one or more catalogs.
+///
+/// Create one with [`Catalog::formatter`] for one locale or
+/// [`crate::CatalogSet::formatter`] for per-message translation fallback.
 ///
 /// Use [`Self::format`] with name/value pairs or [`Self::format_args`] with a
 /// reusable [`MessageArgs`] buffer. For repeated calls, [`Self::resolve`] caches

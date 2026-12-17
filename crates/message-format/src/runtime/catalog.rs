@@ -86,11 +86,17 @@ impl StringPool {
 /// A verified collection of messages, independent of the formatting locale.
 ///
 /// Use [`Self::from_static`] for embedded bytes, [`Self::from_vec`] to take
-/// ownership or [`Self::from_bytes`] to copy a temporary buffer. With the
-/// `compile` feature, `Catalog::compile_str` builds a catalog from one message.
+/// ownership or [`Self::from_bytes`] to copy a temporary buffer.
+#[cfg_attr(
+    feature = "compile",
+    doc = "Use [`Self::compile_str`] to compile a single message."
+)]
 ///
-/// Reuse the catalog across requests. Call `catalog.formatter(&locale)`
-/// with the `icu` feature, or combine translations in a [`crate::CatalogSet`].
+/// Reuse the catalog across requests or combine translations in a [`crate::CatalogSet`].
+#[cfg_attr(
+    feature = "icu",
+    doc = "Call [`Self::formatter`] to format messages from this catalog."
+)]
 /// [`Self::message_ids`] and [`Self::contains`] inspect coverage without formatting.
 #[derive(Debug, Clone)]
 pub struct Catalog {

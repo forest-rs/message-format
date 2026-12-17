@@ -31,6 +31,13 @@ macro_rules! include_catalogs {
 
 /// A reusable set of translations with a required source catalog.
 ///
+/// Load embedded translations with [`crate::include_catalogs!`] or
+/// [`Self::from_static`]. Use [`Self::new`] with decoded [`LocalizedCatalog`] entries.
+#[cfg_attr(
+    feature = "icu",
+    doc = "Call [`Self::formatter`] for each requested locale."
+)]
+///
 /// Load once and share the set across threads. Each formatter borrows the
 /// catalogs it needs and keeps its own formatting state.
 ///
@@ -121,8 +128,11 @@ impl CatalogSet {
         &self.catalogs
     }
 
-    /// Look up an exact locale without fallback. Use with
-    /// `Formatter::from_lookup` for application-specific aliases.
+    /// Borrow the [`LocalizedCatalog`] for an exact locale without fallback.
+    #[cfg_attr(
+        feature = "icu",
+        doc = "Use with [`Formatter::from_lookup`] for application-specific aliases."
+    )]
     #[must_use]
     pub fn get(&self, locale: &Locale) -> Option<&LocalizedCatalog> {
         self.catalogs.iter().find(|entry| entry.locale == *locale)
@@ -143,7 +153,7 @@ impl CatalogSet {
     }
 }
 
-/// An invalid source locale, duplicate translation or malformed catalog.
+/// A failure to assemble translations with [`CatalogSet::new`] or [`CatalogSet::from_static`].
 #[derive(Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum CatalogSetError {

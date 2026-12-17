@@ -440,6 +440,10 @@ fn render_number_text(
 
 /// A number borrowed for one [`FormatSink::formatted_number`] callback.
 ///
+/// Enable [`FormatSink::wants_structured_output`] and override that callback
+/// to handle numbers individually. The default sends a [`FormattedValue`] to
+/// [`FormatSink::formatted_value`].
+///
 /// Read the metadata without requesting text, call [`Self::write_to`] to
 /// append the whole amount, or use [`Self::for_each_field`] for text and fields
 /// together. Each request renders independently. Values such as stored

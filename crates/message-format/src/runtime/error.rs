@@ -8,7 +8,9 @@ use core::{error::Error, fmt};
 
 use crate::runtime::schema::Opcode;
 
-/// Errors returned while decoding or verifying catalog bytes.
+/// A loading error from [`crate::Catalog::from_static`], [`crate::Catalog::from_vec`]
+/// or [`crate::Catalog::from_bytes`]. The catalog cannot be used until the
+/// supplied bytes pass verification.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CatalogError {
     /// Header magic did not match the expected value.
@@ -137,7 +139,10 @@ pub enum CatalogError {
     },
 }
 
-/// Errors returned while formatting a message.
+/// The cause of a [`FormatError::Function`] diagnostic.
+///
+/// A [`crate::runtime::Host`] can report one through its error callback
+/// or return [`HostCallError::Function`] if the function cannot produce a value.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MessageFunctionError {
     /// A function operand failed validation.
@@ -150,7 +155,10 @@ pub enum MessageFunctionError {
     Implementation(ImplementationFailure),
 }
 
-/// Unsupported message-function operations.
+/// The reason for [`MessageFunctionError::UnsupportedOperation`].
+///
+/// Match this when a registered function cannot honor a request. An absent
+/// function instead produces [`FormatError::UnknownFunction`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UnsupportedOperation {
     /// The numeric option `style=percent` needs the `percent` Cargo feature.
@@ -165,7 +173,7 @@ pub enum UnsupportedOperation {
     NumericMagnitude,
 }
 
-/// Implementation-defined message-function failures.
+/// Host-specific cause carried by [`MessageFunctionError::Implementation`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ImplementationFailure {
     /// A host-provided function failed for implementation-defined reasons.
@@ -190,7 +198,14 @@ pub enum HostCallError {
     Function(MessageFunctionError),
 }
 
-/// Errors returned while formatting a message.
+/// An error resolving or rendering a message.
+///
+/// A [`crate::DiagnosticsSink`] receives recoverable errors during streaming.
+/// Fatal errors stop execution and are returned directly.
+#[cfg_attr(
+    feature = "icu",
+    doc = "Use [`crate::Formatter::format`] to reject incomplete output or [`crate::Formatter::stream_to`] to keep text and diagnostics together."
+)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FormatError {
     /// Message id was not found in the catalog.
@@ -227,7 +242,7 @@ pub enum FormatError {
     Decode(CatalogError),
 }
 
-/// Enumerates runtime trap conditions produced by the VM and builtin host.
+/// Cause of [`FormatError::Trap`] during formatter setup or execution.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Trap {
     /// Builtin locale data could not be loaded.
