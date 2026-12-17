@@ -80,7 +80,7 @@ impl<'a> ResolvedMessage<'a> {
     ) -> Result<runtime::MessageHandle, FormatError> {
         formatter
             .inner
-            .check_binding(self.handle, &self.catalog.raw, self.name)?;
+            .check_binding(self.handle, self.catalog.program(), self.name)?;
         Ok(self.handle)
     }
 }
@@ -173,8 +173,8 @@ impl<'a> Formatter<'a> {
         let host = alloc::boxed::Box::new(runtime::BuiltinHost::new(locale)?);
         let inner = runtime::Engine::new_with_index(catalogs, host, |host, entry| {
             Ok(runtime::IndexedCatalog {
-                catalog: &entry.raw,
-                index: host.index_translation(&entry.raw, entry.locale())?,
+                catalog: entry.program(),
+                index: host.index_translation(entry.program(), entry.locale())?,
                 translation: entry,
             })
         })?;
@@ -383,7 +383,7 @@ impl ResolvedMessage<'_> {
         sink: &mut S,
         diagnostics: Option<&mut dyn DiagnosticsSink>,
     ) -> Result<(), FormatError> {
-        args.with_bound(&self.catalog.raw, |values| {
+        args.with_bound(self.catalog.program(), |values| {
             formatter
                 .inner
                 .stream_to(self.handle, values, sink, diagnostics)

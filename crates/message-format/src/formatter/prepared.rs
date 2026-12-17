@@ -62,7 +62,7 @@ impl<'a> Formatter<'a> {
         let message = self.resolve(message_id)?;
         Ok(PreparedMessage {
             message,
-            ids: names.map(|name| message.catalog.raw.argument_id(name)),
+            ids: names.map(|name| message.catalog.program().argument_id(name)),
         })
     }
 }
@@ -100,7 +100,7 @@ impl<const N: usize> PreparedMessage<'_, N> {
     ) -> Result<(), FormatError> {
         let handle = self.message.checked_handle(formatter)?;
         let args = PreparedArgs {
-            catalog: &self.message.catalog.raw,
+            catalog: self.message.catalog.program(),
             ids: &self.ids,
             values,
         };

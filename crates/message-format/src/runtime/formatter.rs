@@ -128,7 +128,7 @@ impl<'a, H: Host> Executor<'a, H> {
     }
 }
 
-/// A catalog slot and entry point in a [`Executor`].
+/// A catalog slot and entry point in an [`Executor`].
 ///
 /// Reuse only with its original executor. Several IDs can share an entry
 /// point, so retain the authored ID separately for diagnostics.

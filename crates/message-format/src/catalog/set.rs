@@ -212,6 +212,26 @@ mod tests {
     }
 
     #[test]
+    fn host_reuses_the_embedded_program_without_icu() {
+        use crate::host::{Executor, NoopHost};
+        let set = CatalogSet::from_static("en", &[("en", BYTES)]).unwrap();
+        let program = set.source().program();
+        let mut executor = Executor::new(program, NoopHost).unwrap();
+        let greeting = executor.resolve("greeting").unwrap();
+        assert!(core::ptr::eq(
+            executor.catalog_for(greeting).unwrap(),
+            program
+        ));
+        let mut args = executor.args_for(greeting).unwrap();
+        args.insert("name", "Ada").unwrap();
+        let mut text = String::new();
+        executor
+            .stream_to(greeting, &args, &mut text, None)
+            .unwrap();
+        assert_eq!(text, "Hello Ada!");
+    }
+
+    #[test]
     #[cfg(feature = "icu")]
     fn source_supplies_text_while_request_controls_numbers() {
         fn shareable<T: Send + Sync>() {}

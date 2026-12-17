@@ -30,12 +30,12 @@ use crate::{CatalogError, Locale, runtime};
 #[derive(Debug, Clone)]
 pub struct Catalog {
     locale: Locale,
-    pub(crate) raw: runtime::Program,
+    program: runtime::Program,
 }
 
 impl Catalog {
-    pub(crate) fn new(locale: Locale, raw: runtime::Program) -> Self {
-        Self { locale, raw }
+    pub(crate) fn new(locale: Locale, program: runtime::Program) -> Self {
+        Self { locale, program }
     }
 
     /// Verify embedded translations without copying their bytes.
@@ -59,16 +59,39 @@ impl Catalog {
         &self.locale
     }
 
+    /// Borrow the verified [`crate::host::Program`] for custom execution or inspection.
+    ///
+    /// Pass it to [`crate::host::Executor::new`] without copying or decoding the
+    /// bytes again. A program has no language tag. The host controls plural
+    /// selection and number formatting, so supply [`Self::locale`] to the host
+    /// when it should follow this translation.
+    ///
+    /// ```
+    /// use message_format::{CatalogSet, FormatError, host::{Executor, NoopHost}};
+    ///
+    /// # fn render(set: &CatalogSet) -> Result<(), FormatError> {
+    /// let mut executor = Executor::new(set.source().program(), NoopHost)?;
+    /// let message = executor.resolve("help")?;
+    /// let mut text = String::new();
+    /// executor.stream_to(message, &[], &mut text, None)?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[must_use]
+    pub fn program(&self) -> &crate::host::Program {
+        &self.program
+    }
+
     /// Whether this catalog defines the given message ID.
     #[must_use]
     pub fn contains(&self, id: &str) -> bool {
-        self.raw.message_pc(id).is_some()
+        self.program.message_pc(id).is_some()
     }
 
     /// Iterate over the authored IDs in catalog order.
     pub fn message_ids(&self) -> impl ExactSizeIterator<Item = &str> {
-        self.raw.messages().iter().map(|entry| {
-            self.raw
+        self.program.messages().iter().map(|entry| {
+            self.program
                 .string(entry.name_str_id)
                 .expect("verified message ID")
         })

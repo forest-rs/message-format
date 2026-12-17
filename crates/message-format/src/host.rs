@@ -5,7 +5,10 @@
 //!
 //! For localized application messages, start with [`crate::Catalog`]. Use
 //! [`Program`] here when the [`Host`] controls function behavior and locale
-//! policy. Both loaders accept the same bytes.
+//! policy. If you already loaded translations with [`crate::include_catalogs!`],
+//! borrow [`crate::Catalog::program`] from the selected catalog. The executor
+//! searches only the programs you supply, in order. It does not inherit a
+//! catalog set's locale fallback or per-translation plural rules.
 //!
 //! Use [`HostFn`] for a simple callback or implement [`Host`] to build a
 //! function index once per program. [`NoopHost`] supports plain interpolation.

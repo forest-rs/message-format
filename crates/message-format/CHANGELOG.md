@@ -54,6 +54,8 @@ These calls can still compile and produce different results.
 - For custom functions, replace `runtime::Catalog` with `host::Program`
   and `runtime::Formatter` with `host::Executor`. Use `Executor::from_catalogs`
   for the old `MultiFormatter::new` and `host::MessageHandle` for both.
+  For loaded translations, replace `&entry.catalog` with `entry.program()`
+  to borrow the verified program for a custom host.
   The VM is private. Catalog inspection and assembly live in `host::bytecode`.
 - Import `FormatSink`, `DiagnosticsSink` and structured output types from
   `message_format::parts`.
