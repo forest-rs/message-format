@@ -165,6 +165,8 @@ pub use error::{
     CatalogError, FormatError, HostCallError, ImplementationFailure, MessageFunctionError, Trap,
     UnsupportedOperation,
 };
+#[cfg(feature = "icu")]
+pub(crate) use formatter::IndexedCatalog;
 pub use formatter::{Formatter, MultiFormatter, MultiMessageHandle};
 pub use schema::{FuncEntry, MessageEntry, Opcode};
 #[cfg(any(test, feature = "conformance"))]

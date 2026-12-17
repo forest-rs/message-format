@@ -122,6 +122,15 @@ pub struct MultiMessageHandle {
     entry_pc: u32,
 }
 
+// Keep the translation tag with the same index used for message execution.
+// A raw catalog has no authored locale, even when its host has one.
+pub(crate) struct IndexedCatalog<'a, I> {
+    pub(crate) catalog: &'a Catalog,
+    pub(crate) index: I,
+    #[cfg(feature = "icu")]
+    pub(crate) translation_locale: Option<&'a icu_locale_core::Locale>,
+}
+
 /// Formatter that can operate on multiple catalogs while sharing a single
 /// [`Host`] and VM scratch state.
 ///
@@ -129,7 +138,7 @@ pub struct MultiMessageHandle {
 /// The catalog list is fixed after construction — messages are resolved by
 /// searching catalogs in the order they were provided.
 pub struct MultiFormatter<'a, H: Host> {
-    catalogs: Box<[(&'a Catalog, H::CatalogIndex)]>,
+    catalogs: Box<[IndexedCatalog<'a, H::CatalogIndex>]>,
     host: H,
     vm: VmState,
 }
@@ -160,14 +169,19 @@ impl<'a, H: Host> MultiFormatter<'a, H> {
         host: H,
     ) -> Result<Self, FormatError> {
         Self::new_with_index(catalogs, host, |host, catalog| {
-            Ok((catalog, host.index(catalog)?))
+            Ok(IndexedCatalog {
+                catalog,
+                index: host.index(catalog)?,
+                #[cfg(feature = "icu")]
+                translation_locale: None,
+            })
         })
     }
 
     pub(crate) fn new_with_index<T>(
         catalogs: impl IntoIterator<Item = T>,
         mut host: H,
-        mut index: impl FnMut(&mut H, T) -> Result<(&'a Catalog, H::CatalogIndex), FormatError>,
+        mut index: impl FnMut(&mut H, T) -> Result<IndexedCatalog<'a, H::CatalogIndex>, FormatError>,
     ) -> Result<Self, FormatError> {
         #[cfg(feature = "profiling")]
         profiling::function_scope!();
@@ -198,9 +212,10 @@ impl<'a, H: Host> MultiFormatter<'a, H> {
     #[cfg(feature = "icu")]
     pub(crate) fn unsupported_functions(&self) -> Vec<&'a str> {
         let mut missing = Vec::new();
-        for &(catalog, ref index) in &self.catalogs {
+        for entry in &self.catalogs {
+            let catalog = entry.catalog;
             for id in (0_u16..=u16::MAX).take(catalog.func_count()) {
-                if self.host.function_is_known(catalog, index, id) == Some(false) {
+                if self.host.function_is_known(catalog, &entry.index, id) == Some(false) {
                     let entry = catalog.func(id).expect("in-range function ID");
                     missing.push(
                         catalog
@@ -231,8 +246,8 @@ impl<'a, H: Host> MultiFormatter<'a, H> {
     pub fn resolve(&self, message_id: &str) -> Result<MultiMessageHandle, FormatError> {
         #[cfg(feature = "profiling")]
         profiling::function_scope!();
-        for (idx, (catalog, _)) in self.catalogs.iter().enumerate() {
-            if let Some(entry_pc) = catalog.message_pc(message_id) {
+        for (idx, entry) in self.catalogs.iter().enumerate() {
+            if let Some(entry_pc) = entry.catalog.message_pc(message_id) {
                 return Ok(MultiMessageHandle {
                     #[allow(
                         clippy::cast_possible_truncation,
@@ -259,9 +274,15 @@ impl<'a, H: Host> MultiFormatter<'a, H> {
     /// will be accepted — the caller must ensure handles are used with the
     /// formatter that produced them.
     pub fn catalog_for(&self, handle: MultiMessageHandle) -> Result<&'a Catalog, FormatError> {
+        Ok(self.indexed_catalog_for(handle)?.catalog)
+    }
+
+    pub(crate) fn indexed_catalog_for(
+        &self,
+        handle: MultiMessageHandle,
+    ) -> Result<&IndexedCatalog<'a, H::CatalogIndex>, FormatError> {
         self.catalogs
             .get(handle.catalog_idx as usize)
-            .map(|(catalog, _)| *catalog)
             .ok_or(FormatError::Trap(Trap::InvalidCatalogIndex))
     }
 
@@ -307,14 +328,14 @@ impl<'a, H: Host> MultiFormatter<'a, H> {
     ) -> Result<(), FormatError> {
         #[cfg(feature = "profiling")]
         profiling::function_scope!();
-        let (catalog, index) = self
+        let entry = self
             .catalogs
             .get(message.catalog_idx as usize)
             .ok_or(FormatError::Trap(Trap::InvalidCatalogIndex))?;
         self.vm.run(
-            catalog,
+            entry.catalog,
             &mut self.host,
-            index,
+            &entry.index,
             message.entry_pc,
             args,
             sink,

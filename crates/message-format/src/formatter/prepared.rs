@@ -18,7 +18,8 @@ use crate::{
 ///
 /// Render with the original formatter. The prepared message always refers
 /// to the original catalog and entry point. Rendering fails with
-/// [`crate::runtime::Trap::InvalidCatalogIndex`] if its slot holds a different catalog.
+/// [`crate::runtime::Trap::InvalidCatalogIndex`] if its slot holds a different
+/// catalog or translation tag.
 #[derive(Clone, Copy, Debug)]
 pub struct PreparedMessage<'a, const N: usize> {
     message: ResolvedMessage<'a>,

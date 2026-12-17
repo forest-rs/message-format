@@ -17,6 +17,8 @@ The latest release notes for `message-format` are for [0.1.0](#010-2026-12-14).
 - Pass `u64` directly to application formatters. Values above `i64::MAX`
   stay exact and follow locale grouping. Pass identifiers as strings for
   ungrouped text.
+- Inspect `ResolvedMessage::translation_locale()` to see which translation
+  supplied a message after fallback. Untagged catalogs return `None`.
 - Use `formatter.format(id, NO_ARGS)` for messages without arguments.
 - Check the active catalogs for missing function names before rendering
   with `Formatter::unsupported_functions`.
@@ -57,7 +59,8 @@ The latest release notes for `message-format` are for [0.1.0](#010-2026-12-14).
 - For resolved messages, replace `format_strict` with `format_resolved` and
   `format` with `format_resolved_best_effort`.
   `Formatter::resolve` returns a `ResolvedMessage` borrowing the catalog.
-  It rejects use with an unrelated catalog, even at the same slot.
+  It rejects a different catalog or translation tag at the same slot,
+  including switching between tagged and untagged uses of one catalog.
 - **`PreparedMessage::format` now rejects incomplete output.** Rename
   old `format` calls to `format_best_effort` to keep placeholders. Rename
   `format_strict` to `format`. Generated text methods remain strict.

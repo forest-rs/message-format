@@ -349,6 +349,14 @@ mod tests {
         )
         .unwrap();
         assert_eq!(visited, locale_fallback_candidates(&requested));
+        for (id, expected) in [
+            ("main", &pt.locale),
+            ("help", &und.locale),
+            ("bye", &source.locale),
+        ] {
+            let message = fmt.resolve(id).unwrap();
+            assert_eq!(message.translation_locale(), Some(expected));
+        }
         let mut args = MessageArgs::new();
         assert_eq!(fmt.format_args("main", &args).unwrap(), "Olá");
         assert_eq!(fmt.format_args("help", &args).unwrap(), "Help");
@@ -393,8 +401,30 @@ mod tests {
         )
         .unwrap();
         assert_eq!(fmt.format("main", [("n", 1)]).unwrap(), "one");
+        assert_eq!(
+            fmt.resolve("main").unwrap().translation_locale(),
+            Some(&english.locale)
+        );
         let mut direct = english.formatter(&requested).unwrap();
         assert_eq!(direct.format("main", [("n", 1)]).unwrap(), "one");
+    }
+
+    #[cfg(feature = "compile")]
+    #[test]
+    fn translation_locale_borrows_the_authored_tag_even_when_it_matches_the_request() {
+        let english = localized("en", "Help");
+        let message = english
+            .formatter(&english.locale)
+            .unwrap()
+            .resolve("main")
+            .unwrap();
+        assert!(core::ptr::eq(
+            message.translation_locale().unwrap(),
+            &english.locale
+        ));
+
+        let untagged = english.catalog.formatter(&english.locale).unwrap();
+        assert_eq!(untagged.resolve("main").unwrap().translation_locale(), None);
     }
 
     #[cfg(feature = "compile")]

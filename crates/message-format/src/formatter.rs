@@ -37,21 +37,55 @@ fn strict_text(
 /// for structured output. Both take a [`MessageArgs`] buffer.
 ///
 /// The formatter remains available for other lookups. Reuse this binding with
-/// the original formatter. If its slot refers to a different catalog, formatting
-/// returns [`runtime::Trap::InvalidCatalogIndex`] before emitting output.
+/// the original formatter. If its slot refers to a different catalog or
+/// translation tag, formatting returns [`runtime::Trap::InvalidCatalogIndex`]
+/// before emitting output.
 #[derive(Debug, Clone, Copy)]
 pub struct ResolvedMessage<'a> {
     catalog: &'a Catalog,
+    translation_locale: Option<&'a Locale>,
     handle: runtime::MultiMessageHandle,
 }
 
-impl ResolvedMessage<'_> {
+impl<'a> ResolvedMessage<'a> {
+    /// The authored locale of the translation selected by [`Formatter::resolve`].
+    ///
+    /// Use this to see which translation supplied a message after fallback or
+    /// alias lookup. This locale governs plural selection. Numbers and dates
+    /// still use the requested presentation locale.
+    ///
+    /// Returns `None` for [`Catalog::formatter`] because the catalog has no
+    /// language tag. Use [`LocalizedCatalog::formatter`] to supply one.
+    ///
+    /// ```
+    /// # #[cfg(feature = "compile")]
+    /// # {
+    /// use message_format::{Catalog, CatalogSet, Locale, LocalizedCatalog};
+    ///
+    /// let en: Locale = "en".parse()?;
+    /// let source = LocalizedCatalog::new(en.clone(), Catalog::compile_str("Help")?);
+    /// let catalogs = CatalogSet::new(&en, [source])?;
+    /// let formatter = catalogs.formatter(&"ja".parse()?)?;
+    /// let message = formatter.resolve("main")?;
+    /// assert_eq!(message.translation_locale(), Some(&en));
+    /// # }
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    #[must_use]
+    pub fn translation_locale(&self) -> Option<&'a Locale> {
+        self.translation_locale
+    }
+
     fn checked_handle(
         self,
         formatter: &Formatter<'_>,
     ) -> Result<runtime::MultiMessageHandle, FormatError> {
-        let catalog = formatter.inner.catalog_for(self.handle)?;
-        if !core::ptr::eq(self.catalog, catalog) {
+        let entry = formatter.inner.indexed_catalog_for(self.handle)?;
+        // The same catalog can also be used without its translation tag.
+        if !core::ptr::eq(self.catalog, entry.catalog)
+            || self.translation_locale.map(core::ptr::from_ref)
+                != entry.translation_locale.map(core::ptr::from_ref)
+        {
             return Err(FormatError::Trap(runtime::Trap::InvalidCatalogIndex));
         }
         Ok(self.handle)
@@ -145,8 +179,11 @@ impl<'a> Formatter<'a> {
     ) -> Result<Self, FormatError> {
         let host = alloc::boxed::Box::new(runtime::BuiltinHost::new(locale)?);
         let inner = runtime::MultiFormatter::new_with_index(catalogs, host, |host, entry| {
-            let index = host.index_translation(&entry.catalog, &entry.locale)?;
-            Ok((&entry.catalog, index))
+            Ok(runtime::IndexedCatalog {
+                catalog: &entry.catalog,
+                index: host.index_translation(&entry.catalog, &entry.locale)?,
+                translation_locale: Some(&entry.locale),
+            })
         })?;
         Ok(Self { inner })
     }
@@ -202,13 +239,16 @@ impl<'a> Formatter<'a> {
     /// to the first catalog that contains the message. Reuse the returned
     /// handle across repeated formatting calls to avoid per-call lookup.
     /// To also bind the argument names once, use [`Self::prepare`].
-    /// See [`ResolvedMessage`] for the catalog lifetime and reuse rules.
+    /// Inspect [`ResolvedMessage::translation_locale`] to see which translation
+    /// supplied this message.
     pub fn resolve(&self, message_id: &str) -> Result<ResolvedMessage<'a>, FormatError> {
         #[cfg(feature = "profiling")]
         profiling::function_scope!();
         let handle = self.inner.resolve(message_id)?;
+        let entry = self.inner.indexed_catalog_for(handle)?;
         Ok(ResolvedMessage {
-            catalog: self.inner.catalog_for(handle)?,
+            catalog: entry.catalog,
+            translation_locale: entry.translation_locale,
             handle,
         })
     }
@@ -478,6 +518,34 @@ mod tests {
             Err(FormatError::Trap(Trap::InvalidCatalogIndex))
         );
         assert_eq!(out, "prefix");
+    }
+
+    #[test]
+    fn binding_preserves_the_translation_tag_when_the_catalog_is_shared() {
+        let english = LocalizedCatalog::new(
+            "en".parse().unwrap(),
+            Catalog::compile_str(".input {$n :number} .match $n one {{one}} * {{other}}").unwrap(),
+        );
+        let ja = "ja".parse().unwrap();
+        let tagged = english.formatter(&ja).unwrap();
+        let message = tagged.resolve("main").unwrap();
+        let prepared = tagged.prepare("main", ["n"]).unwrap();
+        let mut args = MessageArgs::new();
+        args.insert("n", 1);
+
+        let mut untagged = english.catalog.formatter(&ja).unwrap();
+        assert_eq!(untagged.format_args("main", &args).unwrap(), "other");
+        assert_eq!(
+            untagged.format_resolved(message, &args),
+            Err(FormatError::Trap(Trap::InvalidCatalogIndex))
+        );
+        assert_eq!(
+            prepared.format(&mut untagged, &[1.into()]),
+            Err(FormatError::Trap(Trap::InvalidCatalogIndex))
+        );
+
+        let mut german = english.formatter(&"de".parse().unwrap()).unwrap();
+        assert_eq!(german.format_resolved(message, &args).unwrap(), "one");
     }
 
     #[test]
