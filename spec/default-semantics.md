@@ -14,6 +14,6 @@ discard partial output. A fatal error takes precedence. Methods ending in
 `_best_effort` keep fallback text and discard recoverable diagnostics.
 All string methods flatten markup.
 
-Use `Formatter::format_to` with a diagnostics sink to distinguish
+Use `Formatter::stream_to` with a diagnostics sink to distinguish
 clean output from recovered output. The method's rustdoc includes a retry
 example.

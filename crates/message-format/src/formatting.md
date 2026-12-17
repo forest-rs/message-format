@@ -85,5 +85,5 @@ Share catalogs across threads and create a formatter per worker. Enable
 | A reusable argument buffer | [`MessageArgs`] and [`Formatter::format_args`] |
 | Repeated calls with the same argument names | [`Formatter::prepare`] |
 | Typed methods generated from a catalog | `compiler::RustMessages` and [`messages!`] |
-| Markup, number fields or diagnostics alongside text | [`Formatter::format_to`] with a [`FormatSink`] and optional [`DiagnosticsSink`] |
+| Markup, number fields or diagnostics alongside text | [`Formatter::stream_to`] with a [`FormatSink`] and optional [`DiagnosticsSink`] |
 | Custom functions or a custom host | [`runtime`] |

@@ -64,7 +64,7 @@ impl ResolvedMessage<'_> {
 /// Each message uses the first catalog that contains its ID. This locale
 /// fallback applies to all methods. String methods return the first diagnostic
 /// as an error unless their name ends in `_best_effort`. Fatal errors always
-/// take precedence. Use [`Self::format_to`] to keep both output and diagnostics.
+/// take precedence. Use [`Self::stream_to`] to keep both output and diagnostics.
 ///
 /// Enable the `sync` feature for `Send + Sync`. Formatting still requires
 /// exclusive access. Each thread can borrow the same [`Catalog`] without
@@ -216,7 +216,7 @@ impl<'a> Formatter<'a> {
         message: ResolvedMessage<'_>,
         args: &MessageArgs<'_>,
     ) -> Result<String, FormatError> {
-        strict_text(|out, first| self.format_to(message, args, out, Some(first)))
+        strict_text(|out, first| self.stream_to(message, args, out, Some(first)))
     }
 
     /// Like [`Self::format_resolved`], keeping fallback text on recoverable errors.
@@ -228,12 +228,12 @@ impl<'a> Formatter<'a> {
         #[cfg(feature = "profiling")]
         profiling::function_scope!();
         let mut out = String::new();
-        self.format_to(message, args, &mut out, None)?;
+        self.stream_to(message, args, &mut out, None)?;
         Ok(out)
     }
 
-    /// Append a resolved message to a [`String`] or stream it to a
-    /// [`FormatSink`] that preserves markup.
+    /// Stream a resolved message to a [`FormatSink`], keeping fallback text
+    /// on recoverable errors. Use [`Self::format_resolved`] for strict text.
     ///
     /// Use a handle from [`Self::resolve`] on this formatter. Names are
     /// bound against the catalog that supplies the message, including when
@@ -263,19 +263,19 @@ impl<'a> Formatter<'a> {
     /// let mut out = String::new();
     /// let mut errors = Vec::new();
     ///
-    /// fmt.format_to(message, &args, &mut out, Some(&mut errors)).unwrap();
+    /// fmt.stream_to(message, &args, &mut out, Some(&mut errors)).unwrap();
     /// assert_eq!(out, "Hello \u{2068}{$name}\u{2069}!");
     /// assert!(matches!(errors.as_slice(), [FormatError::MissingArg(name)] if name == "name"));
     ///
     /// args.insert("name", "Ada");
     /// out.clear();
     /// errors.clear();
-    /// fmt.format_to(message, &args, &mut out, Some(&mut errors)).unwrap();
+    /// fmt.stream_to(message, &args, &mut out, Some(&mut errors)).unwrap();
     /// assert_eq!(out, "Hello \u{2068}Ada\u{2069}!");
     /// assert!(errors.is_empty());
     /// # }
     /// ```
-    pub fn format_to<S: FormatSink + ?Sized>(
+    pub fn stream_to<S: FormatSink + ?Sized>(
         &mut self,
         message: ResolvedMessage<'_>,
         args: &MessageArgs<'_>,
@@ -408,7 +408,7 @@ mod tests {
         let mut errors = Vec::new();
         let mut text = String::new();
         formatter
-            .format_to(message, &args, &mut text, Some(&mut errors))
+            .stream_to(message, &args, &mut text, Some(&mut errors))
             .unwrap();
         assert_eq!(errors.len(), 2);
         assert!(errors.iter().all(
@@ -468,7 +468,7 @@ mod tests {
         let mut other = second.formatter(&locale).unwrap();
         let mut out = String::from("prefix");
         assert_eq!(
-            other.format_to(message, &MessageArgs::new(), &mut out, None),
+            other.stream_to(message, &MessageArgs::new(), &mut out, None),
             Err(FormatError::Trap(Trap::InvalidCatalogIndex))
         );
         assert_eq!(out, "prefix");
@@ -536,7 +536,7 @@ mod tests {
         let args = MessageArgs::new();
         fmt.set_fuel(Some(1));
         let mut errors = Vec::new();
-        let fatal = fmt.format_to(message, &args, &mut String::new(), Some(&mut errors));
+        let fatal = fmt.stream_to(message, &args, &mut String::new(), Some(&mut errors));
         assert_eq!(errors, [FormatError::MissingArg("missing".into())]);
         assert_eq!(fatal, Err(FormatError::Trap(Trap::FuelExhausted)));
         assert_eq!(

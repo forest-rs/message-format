@@ -46,6 +46,10 @@ The latest release notes for `message-format` are for [0.1.0](#010-2026-12-14).
   `format_best_effort(id, pairs)` for `format_named`. With a `MessageArgs`
   buffer, replace `format_by_id_strict` with `format_args` and `format_by_id`
   with `format_args_best_effort`.
+- Rename application calls to `Formatter::format_to` and
+  `PreparedMessage::format_to` to `stream_to`. Streaming reports recoverable
+  errors through the optional diagnostics sink and can leave partial output
+  on fatal errors. Low-level `runtime` formatters keep `format_to`.
 - For resolved messages, replace `format_strict` with `format_resolved` and
   `format` with `format_resolved_best_effort`.
   `Formatter::resolve` returns a `ResolvedMessage` borrowing the catalog.

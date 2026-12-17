@@ -70,7 +70,7 @@ impl<const N: usize> PreparedMessage<'_, N> {
         values: &[Value<'_>; N],
     ) -> Result<String, FormatError> {
         let mut out = String::new();
-        self.format_to(formatter, values, &mut out, None)?;
+        self.stream_to(formatter, values, &mut out, None)?;
         Ok(out)
     }
 
@@ -80,11 +80,13 @@ impl<const N: usize> PreparedMessage<'_, N> {
         formatter: &mut Formatter<'_>,
         values: &[Value<'_>; N],
     ) -> Result<String, FormatError> {
-        strict_text(|out, first| self.format_to(formatter, values, out, Some(first)))
+        strict_text(|out, first| self.stream_to(formatter, values, out, Some(first)))
     }
 
-    /// Stream output and optional diagnostics, as in [`Formatter::format_to`].
-    pub fn format_to<S: FormatSink + ?Sized>(
+    /// Stream output and optional diagnostics, as in [`Formatter::stream_to`].
+    /// Recoverable errors can produce fallback text and `Ok(())`. A fatal error
+    /// can leave partial output in the sink. Use [`Self::format`] for strict text.
+    pub fn stream_to<S: FormatSink + ?Sized>(
         &self,
         formatter: &mut Formatter<'_>,
         values: &[Value<'_>; N],
@@ -194,7 +196,7 @@ mod tests {
         let mut out = String::new();
         let mut errors = alloc::vec::Vec::new();
         message
-            .format_to(&mut fmt, &[], &mut out, Some(&mut errors))
+            .stream_to(&mut fmt, &[], &mut out, Some(&mut errors))
             .unwrap();
         assert_eq!(out, "Hi \u{2068}{$name}\u{2069}");
         assert_eq!(errors, [FormatError::MissingArg("name".into())]);

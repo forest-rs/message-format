@@ -602,7 +602,7 @@ mod tests {
         let mut rich = RichText::default();
         let mut errors = alloc::vec::Vec::new();
         formatter
-            .format_to(welcome, &args, &mut rich, Some(&mut errors))
+            .stream_to(welcome, &args, &mut rich, Some(&mut errors))
             .unwrap();
         assert_eq!(
             rich.0,
@@ -614,7 +614,7 @@ mod tests {
         let mut text = String::from("FR: ");
         errors.clear();
         formatter
-            .format_to(welcome, &args, &mut text, Some(&mut errors))
+            .stream_to(welcome, &args, &mut text, Some(&mut errors))
             .unwrap();
         assert_eq!(text, "FR: Bonjour \u{2068}Ada\u{2069} \u{2068}!\u{2069}");
         assert!(errors.is_empty());

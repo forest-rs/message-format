@@ -681,10 +681,11 @@ pub trait ExpressionWriter {
 
 /// Sink for structured formatting output.
 ///
-/// Implement this trait to receive rich formatting events instead of flat string output.
-/// Use `crate::Formatter::format_to`
-/// with named arguments or [`Formatter::format_to`](crate::runtime::Formatter::format_to)
-/// with a custom host.
+#[cfg_attr(
+    feature = "icu",
+    doc = "Pass a sink to [`crate::Formatter::stream_to`] with named arguments or [`crate::PreparedMessage::stream_to`] with positional values."
+)]
+/// With a custom host, use [`crate::runtime::Formatter::format_to`].
 ///
 /// Event ordering matches message execution order. String-oriented sinks usually
 /// concatenate [`Self::literal`] and [`Self::expression`] and either ignore or

@@ -12,7 +12,7 @@
 /// Optionally add a second method name after a comma to stream to a
 /// [sink](crate::FormatSink). Both methods reuse the same binding.
 /// The streaming method takes the same arguments followed by the sink and
-/// optional diagnostics. Like [`PreparedMessage::format_to`](crate::PreparedMessage::format_to),
+/// optional diagnostics. Like [`PreparedMessage::stream_to`](crate::PreparedMessage::stream_to),
 /// it preserves markup and metadata for structured sinks and can produce
 /// partial output on error. Recoverable errors are reported through diagnostics.
 ///
@@ -120,7 +120,7 @@ macro_rules! messages {
             diagnostics: ::core::option::Option<&mut dyn $crate::DiagnosticsSink>,
         ) -> ::core::result::Result<(), $crate::FormatError> {
             let binding = $crate::messages!(@bind self, $method, $id, $($arg $(as $key)?),*);
-            binding.format_to(&mut self.__formatter, &[$($arg.into()),*], sink, diagnostics)
+            binding.stream_to(&mut self.__formatter, &[$($arg.into()),*], sink, diagnostics)
         }
     };
 }

@@ -6,7 +6,7 @@ Each step has its own error type so callers can distinguish a build problem,
 an invalid catalog and a formatting failure.
 
 `Formatter::format` returns the first diagnostic as an error. Use
-`format_best_effort` for fallback text or `format_to` with a diagnostics
+`format_best_effort` for fallback text or `stream_to` with a diagnostics
 sink to keep both. A fatal error takes precedence in all three cases.
 
 ## Compiler (`CompileError`)
