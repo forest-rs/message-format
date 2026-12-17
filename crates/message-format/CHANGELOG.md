@@ -25,6 +25,8 @@ The latest release notes for `message-format` are for [0.1.0](#010-2026-12-14).
 - Use `format(id, pairs)` for the former `format_named_strict` and
   `format_best_effort(id, pairs)` for `format_named`. Calls with resolved
   handles move to `format_resolved` and `format_resolved_strict`.
+  `Formatter::resolve` returns a `ResolvedMessage` borrowing the catalog.
+  It rejects use with an unrelated catalog, even at the same slot.
 - Replace `CatalogBundle::new(entries, &requested)` with
   `CatalogSet::new(&source, entries)?.formatter(&requested)`. Keep the set
   alive while formatting. It requires a source translation and rejects

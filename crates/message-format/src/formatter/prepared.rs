@@ -3,12 +3,10 @@
 
 use alloc::string::String;
 
-use super::{Formatter, strict_text};
+use super::{Formatter, ResolvedMessage, strict_text};
 use crate::{
-    Catalog,
-    runtime::{
-        Args, DiagnosticsSink, FormatError, FormatSink, MultiMessageHandle, StrId, Trap, Value,
-    },
+    Catalog, DiagnosticsSink, FormatError, FormatSink, Value,
+    runtime::{Args, StrId},
 };
 
 /// A resolved message with a fixed argument order.
@@ -20,11 +18,10 @@ use crate::{
 ///
 /// Render with the original formatter. The prepared message always refers
 /// to the original catalog and entry point. Rendering fails with
-/// [`Trap::InvalidCatalogIndex`] if its slot holds a different catalog.
+/// [`crate::runtime::Trap::InvalidCatalogIndex`] if its slot holds a different catalog.
 #[derive(Clone, Copy, Debug)]
 pub struct PreparedMessage<'a, const N: usize> {
-    catalog: &'a Catalog,
-    message: MultiMessageHandle,
+    message: ResolvedMessage<'a>,
     ids: [Option<StrId>; N],
 }
 
@@ -58,17 +55,15 @@ impl<'a> Formatter<'a> {
         names: [&str; N],
     ) -> Result<PreparedMessage<'a, N>, FormatError> {
         let message = self.resolve(message_id)?;
-        let catalog = self.inner.catalog_for(message)?;
         Ok(PreparedMessage {
-            catalog,
             message,
-            ids: names.map(|name| catalog.argument_id(name)),
+            ids: names.map(|name| message.catalog.argument_id(name)),
         })
     }
 }
 
 impl<const N: usize> PreparedMessage<'_, N> {
-    /// Render best-effort text, as in [`Formatter::format`].
+    /// Render best-effort text, as in [`Formatter::format_best_effort`].
     pub fn format(
         &self,
         formatter: &mut Formatter<'_>,
@@ -96,18 +91,13 @@ impl<const N: usize> PreparedMessage<'_, N> {
         sink: &mut S,
         diagnostics: Option<&mut dyn DiagnosticsSink>,
     ) -> Result<(), FormatError> {
-        let catalog = formatter.inner.catalog_for(self.message)?;
-        if !core::ptr::eq(self.catalog, catalog) {
-            return Err(FormatError::Trap(Trap::InvalidCatalogIndex));
-        }
+        let handle = self.message.checked_handle(formatter)?;
         let args = PreparedArgs {
-            catalog,
+            catalog: self.message.catalog,
             ids: &self.ids,
             values,
         };
-        formatter
-            .inner
-            .format_to(self.message, &args, sink, diagnostics)
+        formatter.inner.format_to(handle, &args, sink, diagnostics)
     }
 }
 
@@ -135,7 +125,7 @@ impl<const N: usize> Args for PreparedArgs<'_, N> {
 #[cfg(all(test, feature = "compile"))]
 mod tests {
     use super::*;
-    use crate::MessageArgs;
+    use crate::{MessageArgs, runtime::Trap};
 
     #[test]
     fn preparation_binds_the_fallback_catalog_and_can_be_reused() {

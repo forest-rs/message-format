@@ -5,27 +5,51 @@ use alloc::{string::String, vec::Vec};
 
 use icu_locale_core::Locale;
 
-use crate::{Catalog, MessageArgs, runtime};
+use crate::{Catalog, DiagnosticsSink, FormatError, FormatSink, MessageArgs, Value, runtime};
 
 mod prepared;
 pub use prepared::PreparedMessage;
 
 #[derive(Default)]
-struct FirstDiagnostic(Option<runtime::FormatError>);
+struct FirstDiagnostic(Option<FormatError>);
 
-impl runtime::DiagnosticsSink for FirstDiagnostic {
-    fn record(&mut self, error: runtime::FormatError) {
+impl DiagnosticsSink for FirstDiagnostic {
+    fn record(&mut self, error: FormatError) {
         self.0.get_or_insert(error);
     }
 }
 
 fn strict_text(
-    render: impl FnOnce(&mut String, &mut FirstDiagnostic) -> Result<(), runtime::FormatError>,
-) -> Result<String, runtime::FormatError> {
+    render: impl FnOnce(&mut String, &mut FirstDiagnostic) -> Result<(), FormatError>,
+) -> Result<String, FormatError> {
     let mut out = String::new();
     let mut first = FirstDiagnostic::default();
     render(&mut out, &mut first)?;
     first.0.map_or(Ok(out), Err)
+}
+
+/// A message selected by [`Formatter::resolve`], borrowing the matched catalog.
+///
+/// The formatter remains available for other lookups. Reuse this binding with
+/// the original formatter. If its slot refers to a different catalog, formatting
+/// returns [`runtime::Trap::InvalidCatalogIndex`] before emitting output.
+#[derive(Debug, Clone, Copy)]
+pub struct ResolvedMessage<'a> {
+    catalog: &'a Catalog,
+    handle: runtime::MultiMessageHandle,
+}
+
+impl ResolvedMessage<'_> {
+    fn checked_handle(
+        self,
+        formatter: &Formatter<'_>,
+    ) -> Result<runtime::MultiMessageHandle, FormatError> {
+        let catalog = formatter.inner.catalog_for(self.handle)?;
+        if !core::ptr::eq(self.catalog, catalog) {
+            return Err(FormatError::Trap(runtime::Trap::InvalidCatalogIndex));
+        }
+        Ok(self.handle)
+    }
 }
 
 /// Reusable formatter that resolves messages across one or more catalogs.
@@ -62,7 +86,7 @@ impl<'a> Formatter<'a> {
     /// # Errors
     ///
     /// Returns [`runtime::Trap::MissingLocaleCatalog`] inside
-    /// [`runtime::FormatError::Trap`] if no catalog is available. Host
+    /// [`FormatError::Trap`] if no catalog is available. Host
     /// creation and catalog indexing errors are propagated.
     ///
     /// ```
@@ -85,7 +109,7 @@ impl<'a> Formatter<'a> {
         locale: &Locale,
         mut lookup: impl FnMut(&Locale) -> Option<&'a Catalog>,
         mut fallback: Option<&'a Catalog>,
-    ) -> Result<Self, runtime::FormatError> {
+    ) -> Result<Self, FormatError> {
         // ICU resolves data independently for each function. Use the first
         // CLDR candidate even if its translations come from a parent.
         let mut catalogs = Vec::new();
@@ -101,9 +125,7 @@ impl<'a> Formatter<'a> {
         }
         catalogs.extend(fallback);
         if catalogs.is_empty() {
-            return Err(runtime::FormatError::Trap(
-                runtime::Trap::MissingLocaleCatalog,
-            ));
+            return Err(FormatError::Trap(runtime::Trap::MissingLocaleCatalog));
         }
         Self::new(catalogs, first.as_ref().unwrap_or(locale))
     }
@@ -111,7 +133,7 @@ impl<'a> Formatter<'a> {
     pub(crate) fn new(
         catalogs: impl IntoIterator<Item = &'a Catalog>,
         locale: &Locale,
-    ) -> Result<Self, runtime::FormatError> {
+    ) -> Result<Self, FormatError> {
         let host = runtime::BuiltinHost::new(locale)?;
         Ok(Self {
             inner: runtime::MultiFormatter::new(catalogs, host.into())?,
@@ -130,15 +152,15 @@ impl<'a> Formatter<'a> {
     /// to the first catalog that contains the message. Reuse the returned
     /// handle across repeated formatting calls to avoid per-call lookup.
     /// To also bind the argument names once, use [`Self::prepare`].
-    /// Use the handle only with the formatter that returned it. Handles store a
-    /// catalog slot and entry point and cannot detect a different formatter.
-    pub fn resolve(
-        &self,
-        message_id: &str,
-    ) -> Result<runtime::MultiMessageHandle, runtime::FormatError> {
+    /// See [`ResolvedMessage`] for the catalog lifetime and reuse rules.
+    pub fn resolve(&self, message_id: &str) -> Result<ResolvedMessage<'a>, FormatError> {
         #[cfg(feature = "profiling")]
         profiling::function_scope!();
-        self.inner.resolve(message_id)
+        let handle = self.inner.resolve(message_id)?;
+        Ok(ResolvedMessage {
+            catalog: self.inner.catalog_for(handle)?,
+            handle,
+        })
     }
 
     /// Format one message from a previously resolved handle.
@@ -149,9 +171,9 @@ impl<'a> Formatter<'a> {
     /// to preserve markup.
     pub fn format_resolved(
         &mut self,
-        message: runtime::MultiMessageHandle,
+        message: ResolvedMessage<'_>,
         args: &MessageArgs<'_>,
-    ) -> Result<String, runtime::FormatError> {
+    ) -> Result<String, FormatError> {
         #[cfg(feature = "profiling")]
         profiling::function_scope!();
         let mut out = String::new();
@@ -168,14 +190,14 @@ impl<'a> Formatter<'a> {
     /// Use [`Self::format_to`] to collect every diagnostic and the output.
     pub fn format_resolved_strict(
         &mut self,
-        message: runtime::MultiMessageHandle,
+        message: ResolvedMessage<'_>,
         args: &MessageArgs<'_>,
-    ) -> Result<String, runtime::FormatError> {
+    ) -> Result<String, FormatError> {
         strict_text(|out, first| self.format_to(message, args, out, Some(first)))
     }
 
     /// Append a resolved message to a [`String`] or stream it to a
-    /// [`FormatSink`](runtime::FormatSink) that preserves markup.
+    /// [`FormatSink`] that preserves markup.
     ///
     /// Use a handle from [`Self::resolve`] on this formatter. Names are
     /// bound against the catalog that supplies the message, including when
@@ -183,7 +205,7 @@ impl<'a> Formatter<'a> {
     ///
     /// Missing arguments and other recoverable errors can produce fallback
     /// text and `Ok(())`. Supply a `Vec<FormatError>` or a custom
-    /// [`DiagnosticsSink`](runtime::DiagnosticsSink) to inspect them.
+    /// [`DiagnosticsSink`] to inspect them.
     /// Passing `None` discards these diagnostics. Neither sink is cleared.
     ///
     /// # Errors
@@ -217,23 +239,23 @@ impl<'a> Formatter<'a> {
     /// assert!(errors.is_empty());
     /// # }
     /// ```
-    pub fn format_to<S: runtime::FormatSink + ?Sized>(
+    pub fn format_to<S: FormatSink + ?Sized>(
         &mut self,
-        message: runtime::MultiMessageHandle,
+        message: ResolvedMessage<'_>,
         args: &MessageArgs<'_>,
         sink: &mut S,
-        diagnostics: Option<&mut dyn runtime::DiagnosticsSink>,
-    ) -> Result<(), runtime::FormatError> {
-        let catalog = self.inner.catalog_for(message)?;
-        let resolved = args.resolve(catalog);
-        self.inner.format_to(message, &resolved, sink, diagnostics)
+        diagnostics: Option<&mut dyn DiagnosticsSink>,
+    ) -> Result<(), FormatError> {
+        let handle = message.checked_handle(self)?;
+        let resolved = args.resolve(message.catalog);
+        self.inner.format_to(handle, &resolved, sink, diagnostics)
     }
 
     /// Format a message from name/value pairs, borrowing names for this call.
     ///
     /// Accepts arrays and iterators. The last occurrence of a name wins,
     /// including canonically equivalent Unicode spellings. Extra names are
-    /// ignored. For mixed types, convert values to [`runtime::Value`].
+    /// ignored. For mixed types, convert values to [`Value`].
     ///
     /// Like [`Self::format_by_id`], this returns best-effort text. Use
     /// [`Self::format`] to reject incomplete output or
@@ -253,8 +275,8 @@ impl<'a> Formatter<'a> {
     pub fn format_best_effort<'v>(
         &mut self,
         message_id: &str,
-        args: impl IntoIterator<Item = (&'v str, impl Into<runtime::Value<'v>>)>,
-    ) -> Result<String, runtime::FormatError> {
+        args: impl IntoIterator<Item = (&'v str, impl Into<Value<'v>>)>,
+    ) -> Result<String, FormatError> {
         let mut out = String::new();
         self.render_named(message_id, args, &mut out, None)?;
         Ok(out)
@@ -280,22 +302,22 @@ impl<'a> Formatter<'a> {
     pub fn format<'v>(
         &mut self,
         message_id: &str,
-        args: impl IntoIterator<Item = (&'v str, impl Into<runtime::Value<'v>>)>,
-    ) -> Result<String, runtime::FormatError> {
+        args: impl IntoIterator<Item = (&'v str, impl Into<Value<'v>>)>,
+    ) -> Result<String, FormatError> {
         strict_text(|out, first| self.render_named(message_id, args, out, Some(first)))
     }
 
     fn render_named<'v>(
         &mut self,
         message_id: &str,
-        args: impl IntoIterator<Item = (&'v str, impl Into<runtime::Value<'v>>)>,
+        args: impl IntoIterator<Item = (&'v str, impl Into<Value<'v>>)>,
         out: &mut String,
-        diagnostics: Option<&mut dyn runtime::DiagnosticsSink>,
-    ) -> Result<(), runtime::FormatError> {
+        diagnostics: Option<&mut dyn DiagnosticsSink>,
+    ) -> Result<(), FormatError> {
         let message = self.resolve(message_id)?;
-        let catalog = self.inner.catalog_for(message)?;
-        crate::args::with_named(catalog, args, |values| {
-            self.inner.format_to(message, values, out, diagnostics)
+        crate::args::with_named(message.catalog, args, |values| {
+            self.inner
+                .format_to(message.handle, values, out, diagnostics)
         })
     }
 
@@ -308,7 +330,7 @@ impl<'a> Formatter<'a> {
         &mut self,
         message_id: &str,
         args: &MessageArgs<'_>,
-    ) -> Result<String, runtime::FormatError> {
+    ) -> Result<String, FormatError> {
         #[cfg(feature = "profiling")]
         profiling::function_scope!();
         let message = self.resolve(message_id)?;
@@ -338,7 +360,7 @@ impl<'a> Formatter<'a> {
         &mut self,
         message_id: &str,
         args: &MessageArgs<'_>,
-    ) -> Result<String, runtime::FormatError> {
+    ) -> Result<String, FormatError> {
         let message = self.resolve(message_id)?;
         self.format_resolved_strict(message, args)
     }
@@ -347,7 +369,7 @@ impl<'a> Formatter<'a> {
 #[cfg(all(test, feature = "compile"))]
 mod tests {
     use super::*;
-    use runtime::{FormatError, Trap};
+    use runtime::Trap;
 
     #[test]
     fn named_pairs_preserve_last_value_across_inline_and_large_inputs() {
@@ -386,6 +408,21 @@ mod tests {
             fmt.format_best_effort("missing", [("a", "A")]),
             Err(FormatError::UnknownMessageId(_))
         ));
+    }
+
+    #[test]
+    fn resolved_messages_reject_unrelated_catalogs_in_the_same_slot() {
+        let first = Catalog::compile_str("First").unwrap();
+        let second = Catalog::compile_str("Second").unwrap();
+        let locale = "en".parse().unwrap();
+        let message = first.formatter(&locale).unwrap().resolve("main").unwrap();
+        let mut other = second.formatter(&locale).unwrap();
+        let mut out = String::from("prefix");
+        assert_eq!(
+            other.format_to(message, &MessageArgs::new(), &mut out, None),
+            Err(FormatError::Trap(Trap::InvalidCatalogIndex))
+        );
+        assert_eq!(out, "prefix");
     }
 
     #[test]

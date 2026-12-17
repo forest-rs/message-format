@@ -60,11 +60,11 @@ mod formatter;
 pub use args::MessageArgs;
 pub use catalog::{CatalogSet, CatalogSetError, LocalizedCatalog};
 #[cfg(feature = "icu")]
-pub use formatter::{Formatter, PreparedMessage};
+pub use formatter::{Formatter, PreparedMessage, ResolvedMessage};
 pub use runtime::{
     Catalog, CatalogError, DiagnosticsSink, FormatDirection, FormatError, FormatField,
     FormatFieldKind, FormatOption, FormatSink, FormattedValue, FormattedValueKind, MarkupKind,
-    MultiMessageHandle as ResolvedMessage, OwnedValue, Value,
+    OwnedValue, Value,
 };
 #[cfg(feature = "icu")]
 pub use runtime::{FormattedNumber, locale_fallback_candidates};
