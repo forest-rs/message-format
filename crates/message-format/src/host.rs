@@ -33,6 +33,19 @@
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 //!
+//! ## Combining custom and built-in functions
+//!
+//! The [custom host example](https://github.com/forest-rs/message-format/blob/main/wind_tunnel/examples/custom_host.rs)
+//! implements `:app:ticket` alongside `:number`. It looks up the function name
+//! with [`Program::func`] and [`Program::string`], delegates other calls to
+//! `BuiltinHost` (`icu`), and collects diagnostics for invalid ticket IDs.
+//! Run it with `cargo run -p wind_tunnel --example custom_host`.
+//!
+//! Delegate both [`Host::call`] and [`Host::format_default_to`]. The former
+//! resolves a number and the latter renders it with locale-specific digits
+//! and grouping. For built-in selectors, also forward [`Host::call_select`]
+//! and [`Host::project_select`].
+//!
 //! Argument and function IDs belong to one program. Use [`Executor::args_for`]
 //! with the resolved [`MessageHandle`] to bind arguments in the right pool.
 //! [`FunctionOptions::get`] reads a resolved option and
