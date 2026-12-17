@@ -445,7 +445,7 @@ fn render_number_text(
 /// currencies and percentages may already have text from resolution.
 ///
 /// ```
-/// use message_format::runtime::{FormatFieldKind, FormatOption, FormatSink, FormattedNumber};
+/// use message_format::{FormatFieldKind, FormatOption, FormatSink, FormattedNumber};
 ///
 /// struct Totals(String);
 ///

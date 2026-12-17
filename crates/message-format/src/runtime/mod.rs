@@ -1,9 +1,14 @@
 // Copyright 2026 the Message Format Authors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-#![doc = "Runtime for loading and executing compiled message-format catalogs."]
+//! Custom hosts, catalog inspection and bytecode execution.
 //!
-//! # Quick Start
+//! For ordinary formatting use `message_format::Catalog` and the crate-root
+//! `Formatter`. Use this module to implement [`Host`] or provide your own
+//! functions. Here [`Formatter`] binds one catalog to a host, and
+//! [`MessageArgs`] binds arguments to that specific catalog.
+//!
+//! # Run a catalog with a host
 //!
 //! Use a `String` sink for plain text. A formatter binds its host and
 //! argument IDs to one verified catalog. Reuse them across calls.
@@ -140,38 +145,13 @@
 //! targets that shared schema when emitting binary catalogs, and the runtime
 //! verifier/VM interpret the same schema when loading and executing them.
 //!
-//! # Migration
+//! # Host values
 //!
-//! Function callbacks now receive [`FunctionOptions`] instead of an option
-//! slice. Use `iter` or `get` for resolved values and `was_dynamic` or
-//! `was_unresolved` for variable provenance. [`HostFn`] closures use the same
-//! view. Literal options remain in the catalog's function entry. Recompile
-//! catalogs to enable recovery for missing input variables used as options.
-//!
-//! Host implementations must accept the `on_error` callback on `call` and
-//! `call_select`. With ICU4X enabled, numeric built-ins return a resolved
-//! numeric value internally; callers that inspect host results should render
-//! values through [`Host::format_default`], or inspect the exact value with
-//! the `ResolvedNumber::text` accessor. Exhaustive `Value` matches should
-//! handle the numeric, resolved-test-selector, and fallback variants. Offset arithmetic can report
-//! [`UnsupportedOperation::NumericMagnitude`] when checked storage limits
-//! are exceeded.
-//!
-//! Resolved strings, numbers and formatted values retain direction across
-//! annotations. Their `text` accessors exclude isolation controls added by
-//! `u:dir`. Render with [`Host::format_default`] to include those controls or
-//! [`Host::format_default_to`] to receive them as [`FormatSink::bidi_isolation`]
-//! events alongside the formatted value.
-//!
-//! Catalog loading now rejects local loads without prior initialization on
-//! every reachable path, and stores that skip a local slot. Exhaustive
-//! [`CatalogError`] matches must handle [`CatalogError::InvalidLocalSlot`].
-//!
-//! Recompile catalogs to use eager string declarations and the separate
-//! `CheckSelector`/`SelectLocal` instructions. Structured compiler inputs gain
-//! `Part::CheckSelector` and `SelectorExpr::CheckedLocal`; exhaustive semantic
-//! matches must handle these variants. The check belongs before dispatch,
-//! once per source selector, including repeated uses of the same local.
+//! Use [`FunctionOptions::get`] for resolved options and
+//! [`FunctionOptions::was_unresolved`] to check variable provenance.
+//! [`ResolvedNumber::text`] returns the exact number before localization.
+//! Render values with [`Host::format_default_to`] to receive isolation
+//! controls as [`FormatSink::bidi_isolation`] events.
 
 #[cfg(feature = "icu")]
 pub(crate) use builtin::fallback_locales;

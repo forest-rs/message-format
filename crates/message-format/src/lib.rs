@@ -12,7 +12,8 @@
 // END LINEBENDER LINT SET
 #![cfg_attr(docsrs, feature(doc_cfg))]
 #![no_std]
-#![doc = "Message-format runtime and optional compiler APIs."]
+//! Compile Unicode `MessageFormat` 2 (MF2) translations into catalogs and format them in Rust.
+//!
 #![cfg_attr(feature = "icu", doc = include_str!("formatting.md"))]
 
 //! # Features
@@ -61,12 +62,14 @@ pub use args::MessageArgs;
 pub use catalog::{CatalogSet, CatalogSetError, LocalizedCatalog};
 #[cfg(feature = "icu")]
 pub use formatter::{Formatter, PreparedMessage, ResolvedMessage};
+#[doc(inline)]
 pub use runtime::{
     Catalog, CatalogError, DiagnosticsSink, FormatDirection, FormatError, FormatField,
     FormatFieldKind, FormatOption, FormatSink, FormattedValue, FormattedValueKind, MarkupKind,
     OwnedValue, Value,
 };
 #[cfg(feature = "icu")]
+#[doc(inline)]
 pub use runtime::{FormattedNumber, locale_fallback_candidates};
 
 #[cfg(all(test, feature = "sync"))]

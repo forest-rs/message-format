@@ -25,7 +25,10 @@ impl runtime::Catalog {
             .map(|entry| self.string(entry.name_str_id).expect("verified message ID"))
     }
 
-    /// Resolve a message id to a reusable handle.
+    /// Resolve an ID for a single-catalog [`runtime::Formatter`] with a custom host.
+    ///
+    /// For application formatting use `formatter.resolve(id)` so the binding
+    /// includes the selected translation.
     pub fn resolve(
         &self,
         message_id: &str,

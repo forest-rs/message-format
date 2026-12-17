@@ -1,7 +1,30 @@
 // Copyright 2026 the Message Format Authors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-#![doc = "Compiler from message format source text to binary catalog bytes."]
+//! Compile MF2 source to portable catalog bytes.
+//!
+//! Use [`compile_str`] for one message or [`CatalogBuilder`] for named messages.
+//! The compiler works independently of the formatting features enabled in
+//! the application. A build script can enable just `compile` and `std`.
+//!
+//! ```
+//! use message_format::compiler::{CatalogBuilder, ResourceInput, SourceKind};
+//!
+//! let input = ResourceInput::new("labels", SourceKind::Generated)
+//!     .message("cart.title", "Shopping cart")
+//!     .message("cart.welcome", "Welcome, {$name}!");
+//! let mut builder = CatalogBuilder::new();
+//! builder.add_resource_input(input)?;
+//! let bytes = builder.compile_bytes()?;
+//! # assert!(message_format::Catalog::from_vec(bytes)?.contains("cart.title"));
+//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! ```
+//!
+//! The JSON and TOML adapters produce [`ResourceInput`] with source locations.
+//! Check translations with [`CatalogBuilder::check_inputs`] for exact parity
+//! or [`CatalogBuilder::unexpected_arguments`] for partial translations.
+//! Use [`RustMessages`] to generate typed methods before consuming the
+//! builders with `write_catalogs` (requires `std`).
 //!
 //! # Error Model
 //!
@@ -56,37 +79,6 @@
 //! )
 //! .expect("message");
 //! let compiled = builder.compile().into_result().expect("compiled");
-//! assert!(!compiled.bytes.is_empty());
-//! ```
-//!
-//! This builder path is intentionally low-level. It exposes the compiler's
-//! current internal semantic model, not a calmer end-user authoring format.
-//! Prefer resource adapters when your input already lives in a container format
-//! such as JSON, TOML, XLIFF, or similar.
-//!
-//! Use the builder path when:
-//! - your input is already structured data generated in-process
-//! - you need to attach compiler provenance directly
-//! - you are comfortable targeting compiler-semantic parts explicitly
-//!
-//! Prefer resource adapters when:
-//! - your input is a real container format such as JSON or TOML
-//! - you want container-specific provenance preserved
-//! - you want the compiler surface to stay calmer than `Message` / `Part`
-//!
-//! Resource/container formats sit above the core MF2 compiler. When you
-//! already have named MF2 message bodies from some outer format, compile them
-//! through [`ResourceInput`] instead of pretending that outer format is MF2:
-//!
-//! ```rust
-//! use message_format::compiler::{CompileOptions, ResourceInput, compile_resources};
-//!
-//! let resources = ResourceInput::new("app.toml", message_format::compiler::SourceKind::Other("resource-toml".into()))
-//!     .message("app.title", "Example App")
-//!     .message("user.greeting", "Hello { $name }");
-//! let compiled = compile_resources([resources], CompileOptions::default())
-//!     .into_result()
-//!     .expect("compiled");
 //! assert!(!compiled.bytes.is_empty());
 //! ```
 //!

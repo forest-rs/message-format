@@ -83,13 +83,15 @@ impl StringPool {
     }
 }
 
-/// Runtime representation of a loaded and verified catalog.
+/// A verified collection of messages, independent of the formatting locale.
 ///
-/// The `STRL` chunk stores a little-endian `u32` count, a sequence of byte
-/// lengths, then the concatenated UTF-8 text. Lengths of 255 bytes or more
-/// use a `0xff` marker followed by the full little-endian `u32` length.
-/// Loading stores one `u32` per boundary, shared by adjacent strings.
-/// [`Self::string`] borrows a string by its zero-based ID in constant time.
+/// Use [`Self::from_static`] for embedded bytes, [`Self::from_vec`] to take
+/// ownership or [`Self::from_bytes`] to copy a temporary buffer. With the
+/// `compile` feature, `Catalog::compile_str` builds a catalog from one message.
+///
+/// Reuse the catalog across requests. Call `catalog.formatter(&locale)`
+/// with the `icu` feature, or combine translations in a [`crate::CatalogSet`].
+/// [`Self::message_ids`] and [`Self::contains`] inspect coverage without formatting.
 #[derive(Debug, Clone)]
 pub struct Catalog {
     bytes: Cow<'static, [u8]>,
