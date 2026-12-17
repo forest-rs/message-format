@@ -67,7 +67,7 @@ fn input_and_formatter_lifetimes_are_independent() {
             args.as_slice()[1].1.as_str().unwrap(),
             name.as_str()
         ));
-        assert_eq!(fmt.format_args("main", &args).unwrap(), expected);
+        assert_eq!(fmt.format("main", &args).unwrap(), expected);
         let values = [kind.as_str().into(), name.as_str().into()];
         assert_eq!(message.format(&mut fmt, &values).unwrap(), expected);
     }
@@ -98,7 +98,7 @@ fn owned_values_can_share_a_buffer_with_short_lived_input() {
         args.push("number", owned);
         args.push("name", text.as_str());
         assert_eq!(
-            fmt.format_args("main", &args).unwrap(),
+            fmt.format("main", &args).unwrap(),
             format!("\u{2068}Ada\u{2069} \u{2068}{number}\u{2069}")
         );
     }

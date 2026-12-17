@@ -187,7 +187,7 @@ mod tests {
             text,
             "\u{2068}2\u{2069} \u{2068}2\u{2069} \u{2068}4\u{2069} \u{2068}4\u{2069}"
         );
-        assert_eq!(text, fmt.format_args("main", &args).unwrap());
+        assert_eq!(text, fmt.format("main", &args).unwrap());
     }
 
     #[test]

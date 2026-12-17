@@ -1826,16 +1826,14 @@ fn bench_named_arguments(c: &mut Criterion) {
         let mut formatter = catalog.formatter(&locale("en-US")).unwrap();
         let handle = formatter.resolve("main").unwrap();
         assert_eq!(
-            formatter
-                .format_resolved_best_effort(handle, &args)
-                .unwrap(),
+            handle.format_best_effort(&mut formatter, &args).unwrap(),
             format!("Hello {}", "\u{2068}Grace\u{2069}!".repeat(count)).repeat(repetitions),
             "all placeholders must resolve for {label}"
         );
         group.bench_function(label, |b| {
             b.iter(|| {
-                formatter
-                    .format_resolved_best_effort(handle, black_box(&args))
+                handle
+                    .format_best_effort(&mut formatter, black_box(&args))
                     .unwrap()
             });
         });
@@ -1857,7 +1855,7 @@ fn bench_changing_arguments(c: &mut Criterion) {
         let [name, code] = values();
         args.push("name", name);
         args.push("code", code);
-        formatter.format_resolved(message, &args).unwrap()
+        message.format(&mut formatter, &args).unwrap()
     };
     assert_eq!(named(), expected, "named arguments must render both values");
     group.bench_function("named", |b| b.iter(&mut named));

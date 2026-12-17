@@ -1016,7 +1016,7 @@ impl fmt::Display for FormatFieldKind<'_> {
 /// let mut args = MessageArgs::new();
 /// args.insert("n", 1234);
 /// let mut digits = Digits(Vec::new());
-/// formatter.stream_to(message, &args, &mut digits, None)?;
+/// message.stream_to(&mut formatter, &args, &mut digits, None)?;
 /// assert_eq!(digits.0, ["1", "234"]);
 /// # }
 /// # Ok::<(), Box<dyn std::error::Error>>(())

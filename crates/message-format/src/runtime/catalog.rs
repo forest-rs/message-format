@@ -1443,14 +1443,8 @@ mod tests {
         let mut args = crate::MessageArgs::new();
         args.insert("name", "Ada");
         args.insert("n", 42_i64);
-        assert_eq!(
-            formatter.format_args("greeting", &args).unwrap(),
-            "Hello Ada!"
-        );
-        assert_eq!(
-            formatter.format_args("price", &args).unwrap(),
-            "Total 42.00"
-        );
+        assert_eq!(formatter.format("greeting", &args).unwrap(), "Hello Ada!");
+        assert_eq!(formatter.format("price", &args).unwrap(), "Total 42.00");
     }
 
     #[test]

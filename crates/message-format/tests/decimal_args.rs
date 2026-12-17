@@ -25,7 +25,7 @@ fn facade_format(
     let mut formatter = catalog.formatter(&locale).expect("facade formatter");
     let mut args = MessageArgs::new();
     args.insert("amount", value.into());
-    formatter.format_args("main", &args).expect("facade format")
+    formatter.format("main", &args).expect("facade format")
 }
 
 fn runtime_format(
@@ -64,7 +64,7 @@ fn collection_lengths_are_exact_numeric_arguments() {
     let mut args = MessageArgs::new();
     args.insert("count", usize::MAX);
     assert_eq!(
-        formatter.format_args("main", &args).unwrap(),
+        formatter.format("main", &args).unwrap(),
         usize::MAX.to_string()
     );
 }

@@ -84,7 +84,7 @@ Share catalogs across threads and create a formatter per worker. Enable
 | When you need | Use |
 | --- | --- |
 | One embedded catalog | [`Catalog::from_static`] |
-| A reusable argument buffer | [`MessageArgs`] and [`Formatter::format_args`] |
+| A reusable argument buffer | [`MessageArgs`] and [`Formatter::format`] |
 | Repeated calls with the same argument names | [`Formatter::prepare`] |
 | Typed methods generated from a catalog | `compiler::RustMessages` and [`messages!`] |
 | Markup, number fields or diagnostics alongside text | [`Formatter::stream_to`] and the [`parts`] module |

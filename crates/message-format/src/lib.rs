@@ -63,7 +63,7 @@ pub use value::{OwnedValue, Value};
 #[cfg(feature = "icu")]
 mod formatter;
 #[cfg(feature = "icu")]
-pub use args::{MessageArgs, NO_ARGS};
+pub use args::{Arguments, MessageArgs, NO_ARGS};
 pub use catalog::{Catalog, CatalogSet, CatalogSetError};
 #[cfg(feature = "icu")]
 pub use formatter::{Formatter, PreparedMessage, ResolvedMessage};
@@ -140,13 +140,9 @@ mod tests {
         let mut fmt_str = catalog_str.formatter(&locale("en-US")).expect("fmt");
         let mut fmt_file = catalog_file.formatter(&locale("en-US")).expect("fmt");
         let args = MessageArgs::new();
-        let out_direct = fmt_direct
-            .format_args("main", &args)
-            .expect("format direct");
-        let out_str = fmt_str
-            .format_args("main", &args)
-            .expect("format compile_str");
-        let out_file = fmt_file.format_args("main", &args).expect("format file");
+        let out_direct = fmt_direct.format("main", &args).expect("format direct");
+        let out_str = fmt_str.format("main", &args).expect("format compile_str");
+        let out_file = fmt_file.format("main", &args).expect("format file");
 
         assert_eq!(out_direct, "  hello  ");
         assert_eq!(out_str, "  hello  ");
@@ -226,7 +222,7 @@ mod tests {
         let mut args = MessageArgs::new();
         args.insert("name", "Ada");
         assert_eq!(
-            formatter.format_args("main", &args).expect("format"),
+            formatter.format("main", &args).expect("format"),
             "Salut \u{2068}Ada\u{2069}"
         );
     }
@@ -241,10 +237,7 @@ mod tests {
         .expect("catalog set");
         let mut formatter = catalogs.formatter(&locale("fr")).expect("formatter");
         let args = MessageArgs::new();
-        assert_eq!(
-            formatter.format_args("main", &args).expect("format"),
-            "Bonjour"
-        );
+        assert_eq!(formatter.format("main", &args).expect("format"), "Bonjour");
     }
 
     #[cfg(feature = "compile")]
@@ -266,7 +259,7 @@ mod tests {
         args.insert("name", "Ada");
 
         assert_eq!(
-            formatter.format_args("main", &args).expect("format"),
+            formatter.format("main", &args).expect("format"),
             "Hello \u{2068}Ada\u{2069}"
         );
     }
@@ -297,7 +290,7 @@ mod tests {
         let mut args = MessageArgs::new();
         args.insert("name", "Ada");
         assert_eq!(
-            formatter.format_args("main", &args).expect("format"),
+            formatter.format("main", &args).expect("format"),
             "Olá \u{2068}Ada\u{2069}"
         );
     }
@@ -359,13 +352,10 @@ mod tests {
             assert_eq!(message.translation_locale(), expected);
         }
         let mut args = MessageArgs::new();
-        assert_eq!(fmt.format_args("main", &args).unwrap(), "Olá");
-        assert_eq!(fmt.format_args("help", &args).unwrap(), "Help");
+        assert_eq!(fmt.format("main", &args).unwrap(), "Olá");
+        assert_eq!(fmt.format("help", &args).unwrap(), "Help");
         args.insert("who", "Ada");
-        assert_eq!(
-            fmt.format_args("bye", &args).unwrap(),
-            "Bye \u{2068}Ada\u{2069}"
-        );
+        assert_eq!(fmt.format("bye", &args).unwrap(), "Bye \u{2068}Ada\u{2069}");
     }
 
     #[cfg(feature = "compile")]
@@ -453,7 +443,7 @@ mod tests {
             assert_eq!(fmt.format("local", [("n", 0)]).unwrap(), "one");
             assert_eq!(source.format(&mut fmt, &[0.into()]).unwrap(), "other");
             assert_eq!(fmt.format("rang", [("n", 2)]).unwrap(), "other");
-            assert_eq!(fmt.format_resolved(rank, &args).unwrap(), "two");
+            assert_eq!(rank.format(&mut fmt, &args).unwrap(), "two");
         }
     }
 
@@ -525,7 +515,7 @@ mod tests {
         let mut fmt = Formatter::from_lookup(&locale("de-DE"), |_| None, Some(&source)).unwrap();
         let mut args = MessageArgs::new();
         args.insert("amount", 12345_i64);
-        assert_eq!(fmt.format_args("main", &args).unwrap(), "Price 12.345");
+        assert_eq!(fmt.format("main", &args).unwrap(), "Price 12.345");
         assert_eq!(
             Formatter::from_lookup(&locale("de-DE"), |_| None, None).unwrap_err(),
             FormatError::Trap(Trap::MissingLocaleCatalog)
@@ -555,13 +545,10 @@ mod tests {
         let args = MessageArgs::new();
 
         // "greeting" found in pt-PT (first catalog in chain)
-        assert_eq!(
-            formatter.format_args("greeting", &args).expect("format"),
-            "Olá"
-        );
+        assert_eq!(formatter.format("greeting", &args).expect("format"), "Olá");
         // "farewell" not in pt-PT, falls back to pt (second catalog)
         assert_eq!(
-            formatter.format_args("farewell", &args).expect("format"),
+            formatter.format("farewell", &args).expect("format"),
             "Tchau"
         );
     }
@@ -591,7 +578,7 @@ mod tests {
         // If args resolved against pt-PT (bug), "recipient" would not be
         // interned and silently dropped, producing fallback "{$recipient}".
         assert_eq!(
-            formatter.format_args("farewell", &args).expect("format"),
+            formatter.format("farewell", &args).expect("format"),
             "Adeus \u{2068}Ada\u{2069}"
         );
     }
@@ -632,8 +619,8 @@ mod tests {
         args.insert("name", "Ada");
         let mut rich = RichText::default();
         let mut errors = alloc::vec::Vec::new();
-        formatter
-            .stream_to(welcome, &args, &mut rich, Some(&mut errors))
+        welcome
+            .stream_to(&mut formatter, &args, &mut rich, Some(&mut errors))
             .unwrap();
         assert_eq!(
             rich.0,
@@ -644,8 +631,8 @@ mod tests {
         args.insert("extra", "!");
         let mut text = String::from("FR: ");
         errors.clear();
-        formatter
-            .stream_to(welcome, &args, &mut text, Some(&mut errors))
+        welcome
+            .stream_to(&mut formatter, &args, &mut text, Some(&mut errors))
             .unwrap();
         assert_eq!(text, "FR: Bonjour \u{2068}Ada\u{2069} \u{2068}!\u{2069}");
         assert!(errors.is_empty());
@@ -741,7 +728,7 @@ mod tests {
     fn compile_and_format(source: &str, args: &MessageArgs<'_>) -> String {
         let catalog = Catalog::compile_str(locale("en"), source).expect("compile");
         let mut formatter = catalog.formatter(&locale("en-US")).expect("formatter");
-        formatter.format_args("main", args).expect("format")
+        formatter.format("main", args).expect("format")
     }
 
     #[cfg(feature = "compile")]
@@ -812,7 +799,7 @@ mod tests {
         let mut args = MessageArgs::new();
         args.insert("n", 1_000_000.5);
 
-        let result = formatter.format_args("main", &args).expect("format");
+        let result = formatter.format("main", &args).expect("format");
 
         assert_eq!(result, "\u{2068}1\u{202f}000\u{202f}000,5\u{2069}");
     }
@@ -826,7 +813,7 @@ mod tests {
         args.insert("n", 1_000_i64);
 
         assert_eq!(
-            formatter.format_args("main", &args).expect("format"),
+            formatter.format("main", &args).expect("format"),
             "\u{2068}1,000\u{2069}"
         );
     }

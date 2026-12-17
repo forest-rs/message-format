@@ -62,18 +62,17 @@ These calls can still compile and produce different results.
   arguments. Replace matches on `Value::Str` with `value.as_str()`.
   Keep `runtime::Value` for custom hosts and runtime argument buffers.
   Application formatters no longer accept catalog offsets or VM results.
-- Use `format(id, pairs)` for the former `format_named_strict` and
-  `format_best_effort(id, pairs)` for `format_named`. With a `MessageArgs`
-  buffer, replace `format_by_id_strict` with `format_args` and `format_by_id`
-  with `format_args_best_effort`.
-- Rename application calls to `Formatter::format_to` and
-  `PreparedMessage::format_to` to `stream_to`. Streaming reports recoverable
-  errors through the optional diagnostics sink and can leave partial output
-  on fatal errors. Low-level `runtime` formatters keep `format_to`.
-- For resolved messages, replace `format_strict` with `format_resolved` and
-  `format` with `format_resolved_best_effort`.
-  `Formatter::resolve` returns a `ResolvedMessage` borrowing the catalog.
-  It rejects a different catalog at the same slot.
+- Use `formatter.format(id, args)` for strict text and
+  `formatter.format_best_effort(id, args)` for placeholders. Both accept
+  name/value pairs or a borrowed `MessageArgs` buffer, replacing the
+  `format_named` and `format_by_id` families.
+- For a resolved message, call `message.format(&mut formatter, args)`
+  or `message.format_best_effort(&mut formatter, args)`. The binding
+  borrows the catalog and rejects a different catalog in the same slot.
+- Replace application calls to `format_to` with `stream_to`. Call it on
+  the formatter with an ID or on a resolved or prepared message with
+  `&mut formatter`. Streaming reports recoverable errors through an optional
+  diagnostics sink and can leave partial output on fatal errors.
 - Rename `PreparedMessage::format_strict` to `format`. Generated text methods
   remain strict.
 - Replace `CatalogBundle::new(entries, &requested)` with

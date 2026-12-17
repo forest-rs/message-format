@@ -27,7 +27,7 @@ pub const NO_ARGS: [(&str, Value<'static>); 0] = [];
 /// Reusable named arguments for application messages.
 ///
 /// Populate with [`Self::insert`] and pass by reference to
-/// [`crate::Formatter::format_args`] or [`crate::Formatter::stream_to`].
+/// [`crate::Formatter::format`] or [`crate::Formatter::stream_to`].
 /// Pass a `&str` to borrow its text or move a `String` into the buffer.
 /// Names are owned. The formatter borrows values for each call, so the
 /// same buffer works with multiple messages.
@@ -199,36 +199,74 @@ impl<K: AsRef<str>> runtime::Args for BoundArgs<'_, K> {
     }
 }
 
-// The final occurrence of a name wins. Normalize once at the boundary
-// and keep the common short argument lists on the stack.
-pub(crate) fn with_named<'v, T>(
-    catalog: &runtime::Catalog,
-    args: impl IntoIterator<Item = (&'v str, impl Into<Value<'v>>)>,
-    render: impl FnOnce(&dyn runtime::Args) -> T,
-) -> T {
-    let mut pairs = args
-        .into_iter()
-        .map(|(name, value)| (normalized_name(name), value.into()));
-    let mut inline = [const { (Cow::Borrowed(""), Value::ZERO) }; INLINE_ARGS];
-    let mut count = 0;
-    for pair in pairs.by_ref().take(inline.len()) {
-        inline[count] = pair;
-        count += 1;
+/// Named inputs to [`crate::Formatter::format`] and [`crate::ResolvedMessage::format`].
+///
+/// Pass an array or iterator of `(&str, value)` pairs, a borrowed [`MessageArgs`]
+/// buffer, or [`NO_ARGS`]. For mixed types convert each value to [`Value`].
+/// This trait is sealed. Custom collections can provide an iterator of pairs.
+pub trait Arguments: sealed::Bind {}
+
+impl<A: sealed::Bind> Arguments for A {}
+
+mod sealed {
+    use super::runtime;
+
+    #[allow(unnameable_types, reason = "seal Arguments so binding stays internal")]
+    pub trait Bind {
+        fn with_bound<R>(
+            self,
+            catalog: &runtime::Catalog,
+            render: impl FnOnce(&dyn runtime::Args) -> R,
+        ) -> R;
     }
-    let overflow;
-    let values = if count == inline.len()
-        && let Some(next) = pairs.next()
-    {
-        overflow = inline
+}
+
+impl sealed::Bind for &MessageArgs<'_> {
+    fn with_bound<R>(
+        self,
+        catalog: &runtime::Catalog,
+        render: impl FnOnce(&dyn runtime::Args) -> R,
+    ) -> R {
+        render(&self.resolve(catalog))
+    }
+}
+
+impl<'v, V, I> sealed::Bind for I
+where
+    I: IntoIterator<Item = (&'v str, V)>,
+    V: Into<Value<'v>>,
+{
+    fn with_bound<R>(
+        self,
+        catalog: &runtime::Catalog,
+        render: impl FnOnce(&dyn runtime::Args) -> R,
+    ) -> R {
+        // The final occurrence of a name wins. Normalize once at the boundary
+        // and keep the common short argument lists on the stack.
+        let mut pairs = self
             .into_iter()
-            .chain([next])
-            .chain(pairs)
-            .collect::<Vec<_>>();
-        &overflow[..]
-    } else {
-        &inline[..count]
-    };
-    render(&BoundArgs::new(catalog, values))
+            .map(|(name, value)| (normalized_name(name), value.into()));
+        let mut inline = [const { (Cow::Borrowed(""), Value::ZERO) }; INLINE_ARGS];
+        let mut count = 0;
+        for pair in pairs.by_ref().take(inline.len()) {
+            inline[count] = pair;
+            count += 1;
+        }
+        let overflow;
+        let values = if count == inline.len()
+            && let Some(next) = pairs.next()
+        {
+            overflow = inline
+                .into_iter()
+                .chain([next])
+                .chain(pairs)
+                .collect::<Vec<_>>();
+            &overflow[..]
+        } else {
+            &inline[..count]
+        };
+        render(&BoundArgs::new(catalog, values))
+    }
 }
 
 #[cfg(test)]
@@ -273,7 +311,7 @@ mod tests {
                 let mut args = MessageArgs::new();
                 args.insert(name, 2_i64);
                 assert_eq!(
-                    facade.format_args("main", &args).unwrap(),
+                    facade.format("main", &args).unwrap(),
                     expected,
                     "{source}: {name:?}"
                 );

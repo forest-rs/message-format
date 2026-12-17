@@ -226,10 +226,7 @@ mod tests {
         let mut formatter = set.formatter(&locale).unwrap();
         let mut args = MessageArgs::new();
         args.insert("n", 42_i64);
-        assert_eq!(
-            formatter.format_args("price", &args).unwrap(),
-            "Total 42,00"
-        );
+        assert_eq!(formatter.format("price", &args).unwrap(), "Total 42,00");
     }
 
     #[test]
