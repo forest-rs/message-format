@@ -6,7 +6,8 @@ use alloc::{string::String, vec::Vec};
 use icu_locale_core::Locale;
 
 use crate::{
-    Catalog, DiagnosticsSink, FormatError, FormatSink, LocalizedCatalog, MessageArgs, Value,
+    Arguments, Catalog, FormatError,
+    parts::{DiagnosticsSink, FormatSink},
     runtime,
 };
 
@@ -33,18 +34,18 @@ fn strict_text(
 
 /// A message selected by [`Formatter::resolve`], borrowing the matched catalog.
 ///
-/// Pass it to [`Formatter::format_resolved`] for text or [`Formatter::stream_to`]
-/// for structured output. Both take a [`MessageArgs`] buffer.
+/// Call [`Self::format`] for text or [`Self::stream_to`] for structured output.
+/// Both accept the same [`Arguments`] as [`Formatter::format`].
 ///
-/// The formatter remains available for other lookups. Reuse this binding with
-/// the original formatter. If its slot refers to a different catalog or
-/// translation tag, formatting returns [`runtime::Trap::InvalidCatalogIndex`]
-/// before emitting output.
+/// Reuse the binding with the original formatter. A different presentation
+/// locale works if the same catalog still wins lookup at the same position.
+/// Otherwise rendering returns [`FormatError::IncompatibleFormatter`] before
+/// emitting output. Resolve the ID again when changing fallback chains.
 #[derive(Debug, Clone, Copy)]
 pub struct ResolvedMessage<'a> {
     catalog: &'a Catalog,
-    translation_locale: Option<&'a Locale>,
-    handle: runtime::MultiMessageHandle,
+    handle: runtime::MessageHandle,
+    name: runtime::StrId,
 }
 
 impl<'a> ResolvedMessage<'a> {
@@ -54,40 +55,32 @@ impl<'a> ResolvedMessage<'a> {
     /// alias lookup. This locale governs plural selection. Numbers and dates
     /// still use the requested presentation locale.
     ///
-    /// Returns `None` for [`Catalog::formatter`] because the catalog has no
-    /// language tag. Use [`LocalizedCatalog::formatter`] to supply one.
-    ///
     /// ```
     /// # #[cfg(feature = "compile")]
     /// # {
-    /// use message_format::{Catalog, CatalogSet, Locale, LocalizedCatalog};
+    /// use message_format::{Catalog, CatalogSet, Locale};
     ///
     /// let en: Locale = "en".parse()?;
-    /// let source = LocalizedCatalog::new(en.clone(), Catalog::compile_str("Help")?);
+    /// let source = Catalog::compile_str(en.clone(), "Help")?;
     /// let catalogs = CatalogSet::new(&en, [source])?;
     /// let formatter = catalogs.formatter(&"ja".parse()?)?;
     /// let message = formatter.resolve("main")?;
-    /// assert_eq!(message.translation_locale(), Some(&en));
+    /// assert_eq!(message.translation_locale(), &en);
     /// # }
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     #[must_use]
-    pub fn translation_locale(&self) -> Option<&'a Locale> {
-        self.translation_locale
+    pub fn translation_locale(&self) -> &'a Locale {
+        self.catalog.locale()
     }
 
     fn checked_handle(
         self,
         formatter: &Formatter<'_>,
-    ) -> Result<runtime::MultiMessageHandle, FormatError> {
-        let entry = formatter.inner.indexed_catalog_for(self.handle)?;
-        // The same catalog can also be used without its translation tag.
-        if !core::ptr::eq(self.catalog, entry.catalog)
-            || self.translation_locale.map(core::ptr::from_ref)
-                != entry.translation_locale.map(core::ptr::from_ref)
-        {
-            return Err(FormatError::Trap(runtime::Trap::InvalidCatalogIndex));
-        }
+    ) -> Result<runtime::MessageHandle, FormatError> {
+        formatter
+            .inner
+            .check_binding(self.handle, self.catalog.program(), self.name)?;
         Ok(self.handle)
     }
 }
@@ -95,11 +88,12 @@ impl<'a> ResolvedMessage<'a> {
 /// Reusable formatter that resolves messages across one or more catalogs.
 ///
 /// Create one with [`Catalog::formatter`] for one locale or
-/// [`crate::CatalogSet::formatter`] for per-message translation fallback.
+/// [`CatalogSet::formatter`](crate::CatalogSet::formatter) for per-message translation fallback.
 ///
-/// Use [`Self::format`] with name/value pairs or [`Self::format_args`] with a
-/// reusable [`MessageArgs`] buffer. For repeated calls, [`Self::resolve`] caches
-/// the message lookup and [`Self::prepare`] also binds the argument names.
+/// Use [`Self::format`] with name/value pairs or a
+/// reusable [`MessageArgs`](crate::MessageArgs) buffer. For repeated calls,
+/// [`Self::resolve`] caches the message lookup and [`Self::prepare`] also
+/// binds the argument names.
 ///
 /// Each message uses the first catalog that contains its ID. This locale
 /// fallback applies to all methods. String methods return the first diagnostic
@@ -111,7 +105,7 @@ impl<'a> ResolvedMessage<'a> {
 /// enabling this feature if it constructs its own formatter.
 #[derive(Debug)]
 pub struct Formatter<'a> {
-    inner: runtime::MultiFormatter<'a, alloc::boxed::Box<runtime::BuiltinHost>>,
+    inner: runtime::Engine<'a, alloc::boxed::Box<runtime::BuiltinHost>, &'a Catalog>,
 }
 
 impl<'a> Formatter<'a> {
@@ -123,25 +117,25 @@ impl<'a> Formatter<'a> {
     /// searched last unless lookup already returned that same catalog.
     ///
     /// Only the catalogs are borrowed. Reuse the formatter across calls.
-    /// The returned [`LocalizedCatalog`] supplies the plural rules, even if
+    /// The returned [`Catalog`] supplies the plural rules, even if
     /// lookup maps a candidate to an alias. Numbers and dates use the full
     /// requested locale, including Unicode extensions.
-    /// Use [`crate::CatalogSet::formatter`] for the usual source fallback.
+    /// Use [`CatalogSet::formatter`](crate::CatalogSet::formatter) for the usual source fallback.
     ///
     /// # Errors
     ///
-    /// Returns [`runtime::Trap::MissingLocaleCatalog`] inside
+    /// Returns [`host::Trap::MissingLocaleCatalog`](crate::host::Trap::MissingLocaleCatalog) inside
     /// [`FormatError::Trap`] if no catalog is available. Host
     /// creation and catalog indexing errors are propagated.
     ///
     /// ```
     /// # #[cfg(feature = "compile")]
     /// # {
-    /// use message_format::{Catalog, Formatter, Locale, LocalizedCatalog, NO_ARGS};
+    /// use message_format::{Catalog, Formatter, Locale, NO_ARGS};
     ///
     /// let fr: Locale = "fr".parse().unwrap();
-    /// let french = LocalizedCatalog::new(fr.clone(), Catalog::compile_str("Bonjour !").unwrap());
-    /// let source = LocalizedCatalog::new("en".parse().unwrap(), Catalog::compile_str("Hello!").unwrap());
+    /// let french = Catalog::compile_str(fr.clone(), "Bonjour !").unwrap();
+    /// let source = Catalog::compile_str("en".parse().unwrap(), "Hello!").unwrap();
     /// let mut fmt = Formatter::from_lookup(
     ///     &"fr-CA".parse().unwrap(),
     ///     |tag| (*tag == fr).then_some(&french),
@@ -152,8 +146,8 @@ impl<'a> Formatter<'a> {
     /// ```
     pub fn from_lookup(
         locale: &Locale,
-        mut lookup: impl FnMut(&Locale) -> Option<&'a LocalizedCatalog>,
-        mut fallback: Option<&'a LocalizedCatalog>,
+        mut lookup: impl FnMut(&Locale) -> Option<&'a Catalog>,
+        mut fallback: Option<&'a Catalog>,
     ) -> Result<Self, FormatError> {
         // Fallback candidates are translation keys. The original locale
         // carries presentation preferences that lookup can discard.
@@ -170,32 +164,22 @@ impl<'a> Formatter<'a> {
         if catalogs.is_empty() {
             return Err(FormatError::Trap(runtime::Trap::MissingLocaleCatalog));
         }
-        Self::localized(catalogs, locale)
-    }
-
-    pub(crate) fn localized(
-        catalogs: impl IntoIterator<Item = &'a LocalizedCatalog>,
-        locale: &Locale,
-    ) -> Result<Self, FormatError> {
-        let host = alloc::boxed::Box::new(runtime::BuiltinHost::new(locale)?);
-        let inner = runtime::MultiFormatter::new_with_index(catalogs, host, |host, entry| {
-            Ok(runtime::IndexedCatalog {
-                catalog: &entry.catalog,
-                index: host.index_translation(&entry.catalog, &entry.locale)?,
-                translation_locale: Some(&entry.locale),
-            })
-        })?;
-        Ok(Self { inner })
+        Self::new(catalogs, locale)
     }
 
     pub(crate) fn new(
         catalogs: impl IntoIterator<Item = &'a Catalog>,
         locale: &Locale,
     ) -> Result<Self, FormatError> {
-        let host = runtime::BuiltinHost::new(locale)?;
-        Ok(Self {
-            inner: runtime::MultiFormatter::new(catalogs, host.into())?,
-        })
+        let host = alloc::boxed::Box::new(runtime::BuiltinHost::new(locale)?);
+        let inner = runtime::Engine::new_with_index(catalogs, host, |host, entry| {
+            Ok(runtime::IndexedCatalog {
+                catalog: entry.program(),
+                index: host.index_translation(entry.program(), entry.locale())?,
+                translation: entry,
+            })
+        })?;
+        Ok(Self { inner })
     }
 
     /// List functions referenced by the bound catalogs but unavailable in this build.
@@ -216,7 +200,7 @@ impl<'a> Formatter<'a> {
     /// # {
     /// use message_format::Catalog;
     ///
-    /// let catalog = Catalog::compile_str("{$n :number} {$name :app:initials}")?;
+    /// let catalog = Catalog::compile_str(message_format::locale!("en"), "{$n :number} {$name :app:initials}")?;
     /// let formatter = catalog.formatter(&"en".parse()?)?;
     /// assert_eq!(formatter.unsupported_functions(), ["app:initials"]);
     /// # }
@@ -237,51 +221,111 @@ impl<'a> Formatter<'a> {
     ///
     /// Searches catalogs in the order they were provided and returns a handle
     /// to the first catalog that contains the message. Reuse the returned
-    /// handle across repeated formatting calls to avoid per-call lookup.
+    /// handle across repeated calls to skip lookup in the matched catalog.
+    /// Fallback bindings still check earlier catalogs for overrides.
     /// To also bind the argument names once, use [`Self::prepare`].
     /// Inspect [`ResolvedMessage::translation_locale`] to see which translation
     /// supplied this message.
     pub fn resolve(&self, message_id: &str) -> Result<ResolvedMessage<'a>, FormatError> {
         #[cfg(feature = "profiling")]
         profiling::function_scope!();
-        let handle = self.inner.resolve(message_id)?;
+        let (handle, name) = self.inner.resolve(message_id)?;
         let entry = self.inner.indexed_catalog_for(handle)?;
         Ok(ResolvedMessage {
-            catalog: entry.catalog,
-            translation_locale: entry.translation_locale,
+            catalog: entry.translation,
             handle,
+            name,
         })
     }
 
-    /// Format a message from [`Self::resolve`], rejecting incomplete output.
+    /// Like [`Self::format`], keeping fallback text on recoverable errors.
     ///
-    /// Arguments are bound to the catalog that supplied the message.
-    /// Use [`Self::format_resolved_best_effort`] to keep fallback text.
-    pub fn format_resolved(
+    /// For example, a missing argument renders as a placeholder. Unknown
+    /// message IDs and fatal execution errors still return an error.
+    pub fn format_best_effort(
         &mut self,
-        message: ResolvedMessage<'_>,
-        args: &MessageArgs<'_>,
+        message_id: &str,
+        args: impl Arguments,
     ) -> Result<String, FormatError> {
-        strict_text(|out, first| self.stream_to(message, args, out, Some(first)))
+        let mut out = String::new();
+        self.stream_to(message_id, args, &mut out, None)?;
+        Ok(out)
     }
 
-    /// Like [`Self::format_resolved`], keeping fallback text on recoverable errors.
-    pub fn format_resolved_best_effort(
+    /// Format a message by ID with named [`Arguments`].
+    ///
+    /// Pass an array, iterator or borrowed [`MessageArgs`](crate::MessageArgs) buffer.
+    /// For mixed types, convert values to [`Value`](crate::Value).
+    /// Extra names are ignored. The last occurrence of a name wins, including
+    /// canonically equivalent Unicode spellings. The first diagnostic discards
+    /// partial text and becomes an error. To keep fallback text, use
+    /// [`Self::format_best_effort`].
+    ///
+    /// ```
+    /// # #[cfg(feature = "compile")]
+    /// # {
+    /// use message_format::{Catalog, FormatError};
+    /// let catalog = Catalog::compile_str(message_format::locale!("en"), "Hello {$name}!").unwrap();
+    /// let mut fmt = catalog.formatter(&"en".parse().unwrap()).unwrap();
+    /// assert_eq!(fmt.format("main", [("name", "Ada")]).unwrap(), "Hello \u{2068}Ada\u{2069}!");
+    /// assert_eq!(fmt.format("main", [("other", "Ada")]), Err(FormatError::MissingArg("name".into())));
+    /// # }
+    /// ```
+    pub fn format(
         &mut self,
-        message: ResolvedMessage<'_>,
-        args: &MessageArgs<'_>,
+        message_id: &str,
+        args: impl Arguments,
+    ) -> Result<String, FormatError> {
+        strict_text(|out, first| self.stream_to(message_id, args, out, Some(first)))
+    }
+
+    /// Stream a message by ID, keeping placeholders on recoverable errors.
+    ///
+    /// Pass a [`DiagnosticsSink`] to capture those errors. A fatal error may
+    /// leave partial output. See [`parts`](crate::parts) for structured output and
+    /// [`ResolvedMessage::stream_to`] for an example with diagnostics.
+    pub fn stream_to<S: FormatSink + ?Sized>(
+        &mut self,
+        message_id: &str,
+        args: impl Arguments,
+        sink: &mut S,
+        diagnostics: Option<&mut dyn DiagnosticsSink>,
+    ) -> Result<(), FormatError> {
+        let message = self.resolve(message_id)?;
+        message.stream_bound(self, args, sink, diagnostics)
+    }
+}
+
+impl ResolvedMessage<'_> {
+    /// Format this message, rejecting incomplete output.
+    ///
+    /// Arguments are bound to the catalog that supplied the message.
+    /// Use [`Self::format_best_effort`] to keep fallback text.
+    pub fn format(
+        &self,
+        formatter: &mut Formatter<'_>,
+        args: impl Arguments,
+    ) -> Result<String, FormatError> {
+        strict_text(|out, first| self.stream_to(formatter, args, out, Some(first)))
+    }
+
+    /// Like [`Self::format`], keeping fallback text on recoverable errors.
+    pub fn format_best_effort(
+        &self,
+        formatter: &mut Formatter<'_>,
+        args: impl Arguments,
     ) -> Result<String, FormatError> {
         #[cfg(feature = "profiling")]
         profiling::function_scope!();
         let mut out = String::new();
-        self.stream_to(message, args, &mut out, None)?;
+        self.stream_to(formatter, args, &mut out, None)?;
         Ok(out)
     }
 
     /// Stream a resolved message to a [`FormatSink`], keeping fallback text
-    /// on recoverable errors. Use [`Self::format_resolved`] for strict text.
+    /// on recoverable errors. Use [`Self::format`] for strict text.
     ///
-    /// Use a handle from [`Self::resolve`] on this formatter. Names are
+    /// Use the formatter that resolved this message. Names are
     /// bound against the catalog that supplies the message, including when
     /// the message comes from a fallback locale.
     ///
@@ -302,143 +346,68 @@ impl<'a> Formatter<'a> {
     /// # {
     /// use message_format::{Catalog, MessageArgs, FormatError};
     ///
-    /// let catalog = Catalog::compile_str("Hello {$name}!").unwrap();
+    /// let catalog = Catalog::compile_str(message_format::locale!("en"), "Hello {$name}!").unwrap();
     /// let mut fmt = catalog.formatter(&"en".parse().unwrap()).unwrap();
     /// let message = fmt.resolve("main").unwrap();
     /// let mut args = MessageArgs::new();
     /// let mut out = String::new();
     /// let mut errors = Vec::new();
     ///
-    /// fmt.stream_to(message, &args, &mut out, Some(&mut errors)).unwrap();
+    /// message.stream_to(&mut fmt, &args, &mut out, Some(&mut errors)).unwrap();
     /// assert_eq!(out, "Hello \u{2068}{$name}\u{2069}!");
     /// assert!(matches!(errors.as_slice(), [FormatError::MissingArg(name)] if name == "name"));
     ///
     /// args.insert("name", "Ada");
     /// out.clear();
     /// errors.clear();
-    /// fmt.stream_to(message, &args, &mut out, Some(&mut errors)).unwrap();
+    /// message.stream_to(&mut fmt, &args, &mut out, Some(&mut errors)).unwrap();
     /// assert_eq!(out, "Hello \u{2068}Ada\u{2069}!");
     /// assert!(errors.is_empty());
     /// # }
     /// ```
     pub fn stream_to<S: FormatSink + ?Sized>(
-        &mut self,
-        message: ResolvedMessage<'_>,
-        args: &MessageArgs<'_>,
+        &self,
+        formatter: &mut Formatter<'_>,
+        args: impl Arguments,
         sink: &mut S,
         diagnostics: Option<&mut dyn DiagnosticsSink>,
     ) -> Result<(), FormatError> {
-        let handle = message.checked_handle(self)?;
-        let resolved = args.resolve(message.catalog);
-        self.inner.format_to(handle, &resolved, sink, diagnostics)
+        self.checked_handle(formatter)?;
+        self.stream_bound(formatter, args, sink, diagnostics)
     }
 
-    /// Like [`Self::format`], keeping fallback text on recoverable errors.
-    ///
-    /// For example, a missing argument renders as a placeholder. Unknown
-    /// message IDs and fatal execution errors still return an error.
-    pub fn format_best_effort<'v>(
-        &mut self,
-        message_id: &str,
-        args: impl IntoIterator<Item = (&'v str, impl Into<Value<'v>>)>,
-    ) -> Result<String, FormatError> {
-        let mut out = String::new();
-        self.render_named(message_id, args, &mut out, None)?;
-        Ok(out)
-    }
-
-    /// Format a message by ID with borrowed name/value pairs.
-    ///
-    /// Pass an array or iterator. For mixed types, convert values to [`Value`].
-    /// Extra names are ignored. The last occurrence of a name wins, including
-    /// canonically equivalent Unicode spellings. The first diagnostic discards
-    /// partial text and becomes an error. To keep fallback text, use
-    /// [`Self::format_best_effort`].
-    ///
-    /// ```
-    /// # #[cfg(feature = "compile")]
-    /// # {
-    /// use message_format::{Catalog, FormatError};
-    /// let catalog = Catalog::compile_str("Hello {$name}!").unwrap();
-    /// let mut fmt = catalog.formatter(&"en".parse().unwrap()).unwrap();
-    /// assert_eq!(fmt.format("main", [("name", "Ada")]).unwrap(), "Hello \u{2068}Ada\u{2069}!");
-    /// assert_eq!(fmt.format("main", [("other", "Ada")]), Err(FormatError::MissingArg("name".into())));
-    /// # }
-    /// ```
-    pub fn format<'v>(
-        &mut self,
-        message_id: &str,
-        args: impl IntoIterator<Item = (&'v str, impl Into<Value<'v>>)>,
-    ) -> Result<String, FormatError> {
-        strict_text(|out, first| self.render_named(message_id, args, out, Some(first)))
-    }
-
-    fn render_named<'v>(
-        &mut self,
-        message_id: &str,
-        args: impl IntoIterator<Item = (&'v str, impl Into<Value<'v>>)>,
-        out: &mut String,
+    // Fresh lookups already established which catalog wins.
+    fn stream_bound<S: FormatSink + ?Sized>(
+        &self,
+        formatter: &mut Formatter<'_>,
+        args: impl Arguments,
+        sink: &mut S,
         diagnostics: Option<&mut dyn DiagnosticsSink>,
     ) -> Result<(), FormatError> {
-        let message = self.resolve(message_id)?;
-        crate::args::with_named(message.catalog, args, |values| {
-            self.inner
-                .format_to(message.handle, values, out, diagnostics)
+        args.with_bound(self.catalog.program(), |values| {
+            formatter
+                .inner
+                .stream_to(self.handle, values, sink, diagnostics)
         })
-    }
-
-    /// Like [`Self::format`], borrowing a reusable [`MessageArgs`] buffer.
-    ///
-    /// Pass an empty buffer for a message without inputs. Use
-    /// [`Self::format_args_best_effort`] to keep fallback text.
-    ///
-    /// ```
-    /// # #[cfg(feature = "compile")]
-    /// # {
-    /// use message_format::{Catalog, MessageArgs, FormatError};
-    ///
-    /// let catalog = Catalog::compile_str("Hello {$name}!").unwrap();
-    /// let mut fmt = catalog.formatter(&"en".parse().unwrap()).unwrap();
-    /// let args = MessageArgs::new();
-    /// assert_eq!(fmt.format_args_best_effort("main", &args).unwrap(), "Hello \u{2068}{$name}\u{2069}!");
-    /// assert_eq!(fmt.format_args("main", &args),
-    ///            Err(FormatError::MissingArg("name".into())));
-    /// # }
-    /// ```
-    pub fn format_args(
-        &mut self,
-        message_id: &str,
-        args: &MessageArgs<'_>,
-    ) -> Result<String, FormatError> {
-        let message = self.resolve(message_id)?;
-        self.format_resolved(message, args)
-    }
-
-    /// Like [`Self::format_args`], keeping fallback text on recoverable errors.
-    pub fn format_args_best_effort(
-        &mut self,
-        message_id: &str,
-        args: &MessageArgs<'_>,
-    ) -> Result<String, FormatError> {
-        #[cfg(feature = "profiling")]
-        profiling::function_scope!();
-        let message = self.resolve(message_id)?;
-        self.format_resolved_best_effort(message, args)
     }
 }
 
 #[cfg(all(test, feature = "compile"))]
 mod tests {
     use super::*;
+    use crate::MessageArgs;
     use runtime::Trap;
 
     #[test]
     fn check_all_bound_catalogs_without_rendering_or_changing_fallback() {
-        let primary = Catalog::compile_str("{$x :z} {$y :z option=1}").unwrap();
-        let fallback = Catalog::compile_str("{$x :z} {$x :app:missing} {$n :number}").unwrap();
+        let primary =
+            Catalog::compile_str(crate::locale!("en"), "{$x :z} {$y :z option=1}").unwrap();
+        let fallback = Catalog::compile_str(
+            crate::locale!("fr"),
+            "{$x :z} {$x :app:missing} {$n :number}",
+        )
+        .unwrap();
         let locale: Locale = "en".parse().unwrap();
-        let primary = LocalizedCatalog::new(locale.clone(), primary);
-        let fallback = LocalizedCatalog::new("fr".parse().unwrap(), fallback);
         let mut formatter = Formatter::from_lookup(
             &locale,
             |tag| (*tag == locale).then_some(&primary),
@@ -453,22 +422,38 @@ mod tests {
         args.push("y", 2);
         let mut errors = Vec::new();
         let mut text = String::new();
-        formatter
-            .stream_to(message, &args, &mut text, Some(&mut errors))
+        message
+            .stream_to(&mut formatter, &args, &mut text, Some(&mut errors))
             .unwrap();
         assert_eq!(errors.len(), 2);
         assert!(errors.iter().all(
             |error| matches!(error, FormatError::UnknownFunction { name, .. } if name == names[1])
         ));
-        assert_eq!(
-            formatter.format_args_best_effort("main", &args).unwrap(),
-            text
-        );
+        assert_eq!(formatter.format_best_effort("main", &args).unwrap(), text);
+    }
+
+    #[test]
+    fn streaming_by_id_and_resolved_pairs_use_the_same_bindings() {
+        let catalog = Catalog::compile_str(crate::locale!("en"), "Hello {$name}").unwrap();
+        let mut fmt = catalog.formatter(catalog.locale()).unwrap();
+        let message = fmt.resolve("main").unwrap();
+        let pairs = [("name", "Ada")];
+        let mut text = String::new();
+        fmt.stream_to("main", pairs, &mut text, None).unwrap();
+        assert_eq!(message.format(&mut fmt, pairs).unwrap(), text);
+        let mut args = MessageArgs::new();
+        args.insert("name", "Ada");
+        assert_eq!(fmt.format("main", &args).unwrap(), text);
+        let mut errors = Vec::new();
+        fmt.stream_to("main", crate::NO_ARGS, &mut text, Some(&mut errors))
+            .unwrap();
+        assert_eq!(errors, [FormatError::MissingArg("name".into())]);
     }
 
     #[test]
     fn named_pairs_preserve_last_value_across_inline_and_large_inputs() {
-        let catalog = Catalog::compile_str("{$cafe\u{301}} {$K} {$café}").unwrap();
+        let catalog =
+            Catalog::compile_str(crate::locale!("en"), "{$cafe\u{301}} {$K} {$café}").unwrap();
         let mut fmt = catalog.formatter(&"en".parse().unwrap()).unwrap();
         for extra in 0..=5 {
             let tag = String::from("café");
@@ -486,7 +471,7 @@ mod tests {
 
     #[test]
     fn named_pairs_stop_at_the_first_end_and_preserve_error_policy() {
-        let catalog = Catalog::compile_str("{$a} {$b}").unwrap();
+        let catalog = Catalog::compile_str(crate::locale!("en"), "{$a} {$b}").unwrap();
         let mut fmt = catalog.formatter(&"en".parse().unwrap()).unwrap();
         let mut input = [Some(("a", "A")), None, Some(("b", "B"))].into_iter();
         let pairs = core::iter::from_fn(|| input.next().flatten());
@@ -507,25 +492,81 @@ mod tests {
 
     #[test]
     fn resolved_messages_reject_unrelated_catalogs_in_the_same_slot() {
-        let first = Catalog::compile_str("First").unwrap();
-        let second = Catalog::compile_str("Second").unwrap();
+        let first = Catalog::compile_str(crate::locale!("en"), "First").unwrap();
+        let second = Catalog::compile_str(crate::locale!("en"), "Second").unwrap();
         let locale = "en".parse().unwrap();
         let message = first.formatter(&locale).unwrap().resolve("main").unwrap();
         let mut other = second.formatter(&locale).unwrap();
         let mut out = String::from("prefix");
         assert_eq!(
-            other.stream_to(message, &MessageArgs::new(), &mut out, None),
-            Err(FormatError::Trap(Trap::InvalidCatalogIndex))
+            message.stream_to(&mut other, &MessageArgs::new(), &mut out, None),
+            Err(FormatError::IncompatibleFormatter("main".into()))
         );
         assert_eq!(out, "prefix");
     }
 
     #[test]
-    fn binding_preserves_the_translation_tag_when_the_catalog_is_shared() {
-        let english = LocalizedCatalog::new(
-            "en".parse().unwrap(),
-            Catalog::compile_str(".input {$n :number} .match $n one {{one}} * {{other}}").unwrap(),
+    fn shared_fallback_does_not_hide_a_better_translation() {
+        use crate::{
+            NO_ARGS,
+            compiler::{CatalogBuilder, ResourceInput, SourceKind},
+            locale,
+        };
+
+        // The compiler can share code between IDs. Only "help" is overridden.
+        let mut builder = CatalogBuilder::new();
+        builder
+            .add_resource_input(
+                ResourceInput::new("source", SourceKind::Generated)
+                    .message("help", "Help")
+                    .message("other", "Help"),
+            )
+            .unwrap();
+        let source = Catalog::from_vec(locale!("en"), builder.compile_bytes().unwrap()).unwrap();
+        let french = Catalog::compile_str(locale!("fr"), "Bonjour").unwrap();
+        let mut builder = CatalogBuilder::new();
+        builder
+            .add_resource_input(
+                ResourceInput::new("translation", SourceKind::Generated).message("help", "Hilfe"),
+            )
+            .unwrap();
+        let german = Catalog::from_vec(locale!("de"), builder.compile_bytes().unwrap()).unwrap();
+        let mut fr = Formatter::new([&french, &source], french.locale()).unwrap();
+        let mut de = Formatter::new([&german, &source], german.locale()).unwrap();
+        let help = fr.resolve("help").unwrap();
+        let prepared = fr.prepare("help", []).unwrap();
+        assert_eq!(help.format(&mut fr, NO_ARGS).unwrap(), "Help");
+        assert_eq!(de.format("help", NO_ARGS).unwrap(), "Hilfe");
+        assert_eq!(
+            fr.resolve("other")
+                .unwrap()
+                .format(&mut de, NO_ARGS)
+                .unwrap(),
+            "Help"
         );
+
+        let mut out = String::from("prefix");
+        let mut errors = Vec::new();
+        let result = help.stream_to(&mut de, NO_ARGS, &mut out, Some(&mut errors));
+        let mismatch = FormatError::IncompatibleFormatter("help".into());
+        assert_eq!(result, Err(mismatch.clone()));
+        assert_eq!(out, "prefix");
+        assert!(errors.is_empty());
+        assert_eq!(
+            prepared.format_best_effort(&mut de, &[]),
+            Err(mismatch.clone())
+        );
+        let mut single = source.formatter(source.locale()).unwrap();
+        assert_eq!(help.format(&mut single, NO_ARGS), Err(mismatch));
+    }
+
+    #[test]
+    fn bindings_preserve_the_language_across_presentation_locales() {
+        let english = Catalog::compile_str(
+            crate::locale!("en"),
+            ".input {$n :number} .match $n one {{one}} * {{other}}",
+        )
+        .unwrap();
         let ja = "ja".parse().unwrap();
         let tagged = english.formatter(&ja).unwrap();
         let message = tagged.resolve("main").unwrap();
@@ -533,51 +574,44 @@ mod tests {
         let mut args = MessageArgs::new();
         args.insert("n", 1);
 
-        let mut untagged = english.catalog.formatter(&ja).unwrap();
-        assert_eq!(untagged.format_args("main", &args).unwrap(), "other");
-        assert_eq!(
-            untagged.format_resolved(message, &args),
-            Err(FormatError::Trap(Trap::InvalidCatalogIndex))
-        );
-        assert_eq!(
-            prepared.format(&mut untagged, &[1.into()]),
-            Err(FormatError::Trap(Trap::InvalidCatalogIndex))
-        );
+        assert_eq!(message.translation_locale(), english.locale());
+        let mut reader = english.formatter(&ja).unwrap();
+        assert_eq!(prepared.format(&mut reader, &[1.into()]).unwrap(), "one");
 
         let mut german = english.formatter(&"de".parse().unwrap()).unwrap();
-        assert_eq!(german.format_resolved(message, &args).unwrap(), "one");
+        assert_eq!(message.format(&mut german, &args).unwrap(), "one");
     }
 
     #[test]
     fn strict_formatting_reports_the_first_diagnostic_and_allows_retry() {
-        let catalog = Catalog::compile_str("{$first} {$last}").unwrap();
+        let catalog = Catalog::compile_str(crate::locale!("en"), "{$first} {$last}").unwrap();
         let mut fmt = catalog.formatter(&"en".parse().unwrap()).unwrap();
         let message = fmt.resolve("main").unwrap();
         let mut args = MessageArgs::new();
         assert_eq!(
-            fmt.format_resolved(message, &args),
+            message.format(&mut fmt, &args),
             Err(FormatError::MissingArg("first".into()))
         );
         assert_eq!(
-            fmt.format_resolved_best_effort(message, &args).unwrap(),
+            message.format_best_effort(&mut fmt, &args).unwrap(),
             "\u{2068}{$first}\u{2069} \u{2068}{$last}\u{2069}"
         );
         args.push("first", "Ada");
         args.push("last", "Lovelace");
         args.push("unused", true);
         assert_eq!(
-            fmt.format_resolved(message, &args).unwrap(),
+            message.format(&mut fmt, &args).unwrap(),
             "\u{2068}Ada\u{2069} \u{2068}Lovelace\u{2069}"
         );
         assert_eq!(
-            fmt.format_args("unknown", &args),
+            fmt.format("unknown", &args),
             Err(FormatError::UnknownMessageId("unknown".into()))
         );
     }
 
     #[test]
     fn all_string_methods_use_the_same_recovery_policy() {
-        let catalog = Catalog::compile_str("Hello {$name}").unwrap();
+        let catalog = Catalog::compile_str(crate::locale!("en"), "Hello {$name}").unwrap();
         let mut fmt = catalog.formatter(&"en".parse().unwrap()).unwrap();
         let resolved = fmt.resolve("main").unwrap();
         let prepared = fmt.prepare("main", []).unwrap();
@@ -586,16 +620,16 @@ mod tests {
 
         for result in [
             fmt.format("main", pairs),
-            fmt.format_args("main", &args),
-            fmt.format_resolved(resolved, &args),
+            fmt.format("main", &args),
+            resolved.format(&mut fmt, &args),
             prepared.format(&mut fmt, &[]),
         ] {
             assert_eq!(result, Err(FormatError::MissingArg("name".into())));
         }
         for result in [
             fmt.format_best_effort("main", pairs),
-            fmt.format_args_best_effort("main", &args),
-            fmt.format_resolved_best_effort(resolved, &args),
+            fmt.format_best_effort("main", &args),
+            resolved.format_best_effort(&mut fmt, &args),
             prepared.format_best_effort(&mut fmt, &[]),
         ] {
             assert_eq!(result.unwrap(), "Hello \u{2068}{$name}\u{2069}");
@@ -604,17 +638,17 @@ mod tests {
 
     #[test]
     fn fatal_error_takes_precedence_over_a_recoverable_diagnostic() {
-        let catalog = Catalog::compile_str("{$missing} remainder").unwrap();
+        let catalog = Catalog::compile_str(crate::locale!("en"), "{$missing} remainder").unwrap();
         let mut fmt = catalog.formatter(&"en".parse().unwrap()).unwrap();
         let message = fmt.resolve("main").unwrap();
         let args = MessageArgs::new();
         fmt.set_fuel(Some(1));
         let mut errors = Vec::new();
-        let fatal = fmt.stream_to(message, &args, &mut String::new(), Some(&mut errors));
+        let fatal = message.stream_to(&mut fmt, &args, &mut String::new(), Some(&mut errors));
         assert_eq!(errors, [FormatError::MissingArg("missing".into())]);
         assert_eq!(fatal, Err(FormatError::Trap(Trap::FuelExhausted)));
         assert_eq!(
-            fmt.format_resolved(message, &args),
+            message.format(&mut fmt, &args),
             Err(FormatError::Trap(Trap::FuelExhausted))
         );
     }

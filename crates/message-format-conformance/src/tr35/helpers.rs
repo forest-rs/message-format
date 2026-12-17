@@ -3,11 +3,10 @@
 
 use crate::runtime_helpers;
 use message_format::{
-    Locale,
+    FormatError, Locale, MessageFunctionError,
     compiler::{CompileError, CompileOptions, compile, compile_str},
-    runtime::{
-        BuiltinHost, Catalog, FormatError, FormatSink, Formatter, MessageFunctionError, Value,
-    },
+    host::{BuiltinHost, Executor, Program, Value},
+    parts::FormatSink,
 };
 
 #[derive(Default)]
@@ -20,10 +19,10 @@ impl FormatSink for Events {
     fn expression(&mut self, s: &str) {
         self.0.push(format!("E:{s}"));
     }
-    fn markup_open(&mut self, name: &str, _opts: &[message_format::runtime::FormatOption<'_>]) {
+    fn markup_open(&mut self, name: &str, _opts: &[message_format::parts::FormatOption<'_>]) {
         self.0.push(format!("O:{name}"));
     }
-    fn markup_close(&mut self, name: &str, _opts: &[message_format::runtime::FormatOption<'_>]) {
+    fn markup_close(&mut self, name: &str, _opts: &[message_format::parts::FormatOption<'_>]) {
         self.0.push(format!("C:{name}"));
     }
 }
@@ -56,7 +55,7 @@ fn parse_locale(tag: &str) -> Locale {
     tag.parse::<Locale>().expect("locale parse failed")
 }
 
-fn resolve_args<'a>(catalog: &Catalog, args: &[(&str, Value<'a>)]) -> Vec<(u32, Value<'a>)> {
+fn resolve_args<'a>(catalog: &Program, args: &[(&str, Value<'a>)]) -> Vec<(u32, Value<'a>)> {
     args.iter()
         .filter_map(|(name, value)| catalog.string_id(name).map(|id| (id, value.clone())))
         .collect()
@@ -68,10 +67,10 @@ fn format_output_with_locale(
     locale: &str,
 ) -> Result<runtime_helpers::FormatOutput, FormatError> {
     let bytes = compile_source(source).expect("compile failed");
-    let catalog = Catalog::from_bytes(&bytes).expect("catalog load failed");
+    let catalog = Program::from_bytes(&bytes).expect("catalog load failed");
     let locale = parse_locale(locale);
     let host = BuiltinHost::new(&locale).expect("host init failed");
-    let mut formatter = Formatter::new(&catalog, host).expect("formatter");
+    let mut formatter = Executor::new(&catalog, host).expect("formatter");
     let args = resolve_args(&catalog, args);
     runtime_helpers::format_with_diagnostics_by_id(&mut formatter, "main", &args)
 }
@@ -83,9 +82,9 @@ fn format_output_with_options_and_locale(
     locale: &str,
 ) -> Result<runtime_helpers::FormatOutput, FormatError> {
     let bytes = compile_source_with_options(source, opts).expect("compile failed");
-    let catalog = Catalog::from_bytes(&bytes).expect("catalog load failed");
+    let catalog = Program::from_bytes(&bytes).expect("catalog load failed");
     let host = BuiltinHost::new(&parse_locale(locale)).expect("host init failed");
-    let mut formatter = Formatter::new(&catalog, host).expect("formatter");
+    let mut formatter = Executor::new(&catalog, host).expect("formatter");
     let args = resolve_args(&catalog, args);
     runtime_helpers::format_with_diagnostics_by_id(&mut formatter, "main", &args)
 }

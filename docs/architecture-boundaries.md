@@ -31,7 +31,10 @@ Invariants:
 - Emitted catalogs satisfy runtime verifier requirements.
 - Compile-time semantic checks happen before bytecode emission.
 
-### `message_format::runtime`
+### Internal runtime
+
+The public `message_format::host` module exposes custom execution and
+`message_format::parts` exposes structured output. The VM stays private.
 
 Owns:
 - The executable catalog schema shared with the compiler.
@@ -85,9 +88,11 @@ Invariant:
 
 ## Pipeline Contract
 
-1. **Compile**: source -> semantic validation -> IR -> catalog bytes.
-2. **Load**: catalog bytes -> decode/verify -> `Catalog`.
-3. **Execute**: `Catalog` + args + host -> formatted output.
+1. Compile source into catalog bytes after semantic validation and lowering.
+2. Load verified bytes into a `host::Program`. An application `Catalog` pairs
+   a program with the translation language.
+3. Applications render with `Formatter`. Custom hosts can borrow the same
+   program through `Catalog::program` and run it with `host::Executor`.
 
 A layer may validate earlier-layer outputs, but must not reintroduce earlier-layer responsibilities.
 

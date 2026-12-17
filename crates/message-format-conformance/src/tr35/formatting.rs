@@ -5,7 +5,7 @@ use super::helpers::*;
 use crate::runtime_helpers;
 use message_format::Locale;
 use message_format::compiler::CompileOptions;
-use message_format::runtime::Value;
+use message_format::host::Value;
 
 // ---------------------------------------------------------------------------
 // TR35 §16 — Expression resolution
@@ -53,24 +53,24 @@ fn nested_markup() {
     assert_format("{#b}bold{#i}both{/i}{/b}", &[], "boldboth");
 }
 
-/// Integration: compile markup source, `format_to` with collecting sink, assert events.
+/// Integration: compile markup source, `stream_to` with collecting sink, assert events.
 #[test]
 fn format_to_markup_events_through_compiler() {
-    use message_format::runtime::{BuiltinHost, Catalog, Formatter};
+    use message_format::host::{BuiltinHost, Executor, Program};
 
     let source = "{#b}Hello {$name}{/b}";
     let bytes = message_format::compiler::compile_str(source).expect("compile");
-    let catalog = Catalog::from_bytes(&bytes).expect("catalog");
+    let catalog = Program::from_bytes(&bytes).expect("catalog");
     let locale = "en".parse::<Locale>().expect("locale");
     let host = BuiltinHost::new(&locale).expect("host");
-    let mut formatter = Formatter::new(&catalog, host).expect("formatter");
+    let mut formatter = Executor::new(&catalog, host).expect("formatter");
     let args = vec![(
         catalog.string_id("name").expect("arg id"),
         Value::Str("World".into()),
     )];
     let mut sink = Events::default();
-    let errors = runtime_helpers::format_to_by_id(&mut formatter, "main", &args, &mut sink)
-        .expect("format_to");
+    let errors = runtime_helpers::stream_to_by_id(&mut formatter, "main", &args, &mut sink)
+        .expect("stream_to");
     assert!(errors.is_empty(), "unexpected errors: {errors:?}");
     assert_eq!(
         sink.0,
@@ -89,22 +89,22 @@ fn format_to_markup_events_through_compiler() {
 /// Integration: self-closing markup through compiler produces open+close events.
 #[test]
 fn format_to_self_closing_markup_through_compiler() {
-    use message_format::runtime::{BuiltinHost, Catalog, Formatter};
+    use message_format::host::{BuiltinHost, Executor, Program};
 
     let source = "a{#br /}b";
     let bytes = message_format::compiler::compile_str(source).expect("compile");
-    let catalog = Catalog::from_bytes(&bytes).expect("catalog");
+    let catalog = Program::from_bytes(&bytes).expect("catalog");
     let locale = "en".parse::<Locale>().expect("locale");
     let host = BuiltinHost::new(&locale).expect("host");
-    let mut formatter = Formatter::new(&catalog, host).expect("formatter");
+    let mut formatter = Executor::new(&catalog, host).expect("formatter");
     let mut sink = Events::default();
-    let errors = runtime_helpers::format_to_by_id(
+    let errors = runtime_helpers::stream_to_by_id(
         &mut formatter,
         "main",
         &Vec::<(u32, Value<'_>)>::new(),
         &mut sink,
     )
-    .expect("format_to");
+    .expect("stream_to");
     assert!(errors.is_empty(), "unexpected errors: {errors:?}");
     assert_eq!(
         sink.0,

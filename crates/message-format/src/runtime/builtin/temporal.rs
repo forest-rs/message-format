@@ -4,8 +4,8 @@
 //! ISO operands, calendar fields and ICU formatters for date, time and datetime.
 
 use super::{
-    BuiltinFn, BuiltinHost, BuiltinOptionKey, Catalog, EffectiveOptions, FieldWriter, FormatError,
-    FormatFieldKind, OwnedValue, PartCategory, PartCollector, PresentationOutput,
+    BuiltinFn, BuiltinHost, BuiltinOptionKey, EffectiveOptions, FieldWriter, FormatError,
+    FormatFieldKind, OwnedValue, PartCategory, PartCollector, PresentationOutput, Program,
     ResolvedPresentation, UnsupportedOperation, Value, bad_operand, bad_option, formatted,
     options::has_datetime_field_options, unsupported_operation, value_text,
 };
@@ -215,7 +215,7 @@ fn resolve_datetime_field_set(
 fn resolve_temporal_operand(
     function: BuiltinFn,
     value: &Value<'_>,
-    catalog: &Catalog,
+    catalog: &Program,
     options: &EffectiveOptions<'_>,
 ) -> Result<(DateTime<Iso>, UtcOffset), FormatError> {
     // TR35 §15 excludes field options when a date or time style is given.

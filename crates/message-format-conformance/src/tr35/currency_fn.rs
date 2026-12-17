@@ -75,7 +75,7 @@ fn currency_requires_a_valid_currency_code() {
 
 #[test]
 fn currency_reannotation_cannot_change_the_unit() {
-    use message_format::runtime::Value;
+    use message_format::host::Value;
     for source in [
         ".local $p = {42 :currency currency=USD} {{{$p :currency currency=EUR}}}",
         ".local $p = {42 :currency currency=USD} {{{$p :currency currency=$code}}}",

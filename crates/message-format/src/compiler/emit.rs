@@ -4,10 +4,9 @@
 //! MF2 source emission helpers.
 //!
 //! Helpers that turn plain Rust strings into valid `MessageFormat` 2 source
-//! text. These are the inverse of the syntax-decoding helpers in
-//! [`crate::compiler::syntax`]: rather than parse an MF2 pattern into decoded text,
-//! they take arbitrary text and produce MF2 source that round-trips back
-//! to that same text.
+//! text. These helpers take arbitrary text and produce MF2 source that
+//! round-trips back to the same text through the decoding helpers in
+//! [`compiler::syntax`](crate::compiler::syntax).
 
 use alloc::{borrow::Cow, string::String};
 

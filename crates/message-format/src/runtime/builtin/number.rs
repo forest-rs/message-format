@@ -4,13 +4,13 @@
 //! Numeric operands, plural selection, decimal and percent presentation.
 
 use super::{
-    BorrowedFields, BuiltinHost, BuiltinHostCatalogIndex, BuiltinOptionKey, Catalog, DirectOutput,
+    BorrowedFields, BuiltinHost, BuiltinHostCatalogIndex, BuiltinOptionKey, DirectOutput,
     EffectiveOptions, FormatDirection, FormatError, FormatField, FormatFieldKind, FormatSink,
     FormattedValue, FormattedValueKind, IcuFormatterCache, ImplementationFailure, InlineText,
     MessageFunctionError, NumberFormatOptions, NumberGrouping, NumberSelection, NumberValue,
-    OwnedValue, PresentationOutput, ResolvedFormatted, ResolvedNumber, ResolvedPresentation,
-    UnsupportedOperation, Value, ValueDirection, bad_operand, bad_option, emit_decimal,
-    implementation_failure, numeric_source, unsupported_operation, value_text,
+    OwnedValue, PresentationOutput, Program, ResolvedFormatted, ResolvedNumber,
+    ResolvedPresentation, UnsupportedOperation, Value, ValueDirection, bad_operand, bad_option,
+    emit_decimal, implementation_failure, numeric_source, unsupported_operation, value_text,
 };
 use crate::common::text::parse_number_literal;
 use crate::runtime::value::{NumberLayout, NumberNotation, NumberStyle};
@@ -225,7 +225,7 @@ pub(super) fn resolve_percent(
 
 pub(super) fn parse_number_value(
     value: &Value<'_>,
-    catalog: &Catalog,
+    catalog: &Program,
 ) -> Result<NumberValue, FormatError> {
     let value = numeric_source(value);
     if let Value::Float(value) = value
@@ -450,7 +450,7 @@ fn render_number_text(
 /// currencies and percentages may already have text from resolution.
 ///
 /// ```
-/// use message_format::{FormatFieldKind, FormatOption, FormatSink, FormattedNumber};
+/// use message_format::parts::{FormatFieldKind, FormatOption, FormatSink, FormattedNumber};
 ///
 /// struct Totals(String);
 ///

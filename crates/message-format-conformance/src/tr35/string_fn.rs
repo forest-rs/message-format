@@ -3,7 +3,7 @@
 
 use super::helpers::*;
 use message_format::compiler::CompileOptions;
-use message_format::runtime::{FormatError, MessageFunctionError, Value};
+use message_format::{FormatError, MessageFunctionError, host::Value};
 
 // ---------------------------------------------------------------------------
 // TR35 §13 — :string function

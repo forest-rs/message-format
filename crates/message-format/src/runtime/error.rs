@@ -8,8 +8,9 @@ use core::{error::Error, fmt};
 
 use crate::runtime::schema::Opcode;
 
-/// A loading error from [`crate::Catalog::from_static`], [`crate::Catalog::from_vec`]
-/// or [`crate::Catalog::from_bytes`]. The catalog cannot be used until the
+/// A loading error from [`Catalog::from_static`](crate::Catalog::from_static),
+/// [`Catalog::from_vec`](crate::Catalog::from_vec)
+/// or [`Catalog::from_bytes`](crate::Catalog::from_bytes). The catalog cannot be used until the
 /// supplied bytes pass verification.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -142,7 +143,7 @@ pub enum CatalogError {
 
 /// The cause of a [`FormatError::Function`] diagnostic.
 ///
-/// A [`crate::runtime::Host`] can report one through its error callback
+/// A [`host::Host`](crate::host::Host) can report one through its error callback
 /// or return [`HostCallError::Function`] if the function cannot produce a value.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -178,6 +179,7 @@ pub enum UnsupportedOperation {
 
 /// Host-specific cause carried by [`MessageFunctionError::Implementation`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ImplementationFailure {
     /// A host-provided function failed for implementation-defined reasons.
     Host,
@@ -189,8 +191,9 @@ pub enum ImplementationFailure {
     TestFormat,
 }
 
-/// Errors returned by [`Host`](crate::runtime::Host) callback implementations.
+/// Errors returned by [`Host`](crate::host::Host) callback implementations.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum HostCallError {
     /// A host function id is unknown.
     UnknownFunction {
@@ -203,11 +206,12 @@ pub enum HostCallError {
 
 /// An error resolving or rendering a message.
 ///
-/// A [`crate::DiagnosticsSink`] receives recoverable errors during streaming.
+/// A [`parts::DiagnosticsSink`](crate::parts::DiagnosticsSink) receives recoverable errors
+/// during streaming.
 /// Fatal errors stop execution and are returned directly.
 #[cfg_attr(
     feature = "icu",
-    doc = "Use [`crate::Formatter::format`] to reject incomplete output or [`crate::Formatter::stream_to`] to keep text and diagnostics together."
+    doc = "Use [`Formatter::format`](crate::Formatter::format) to reject incomplete output or [`Formatter::stream_to`](crate::Formatter::stream_to) to keep text and diagnostics together."
 )]
 ///
 /// Handle the cases that need specific recovery and keep a catch-all arm
@@ -230,6 +234,9 @@ pub enum HostCallError {
 pub enum FormatError {
     /// Message id was not found in the catalog.
     UnknownMessageId(String),
+    /// A cached message no longer matches the formatter's translation lookup.
+    /// Resolve or prepare this message ID again on the destination formatter.
+    IncompatibleFormatter(String),
     /// A requested argument was not provided.
     MissingArg(String),
     /// Selector resolution failed.
@@ -264,6 +271,7 @@ pub enum FormatError {
 
 /// Cause of [`FormatError::Trap`] during formatter setup or execution.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Trap {
     /// Builtin locale data could not be loaded.
     UnsupportedLocale,
@@ -434,6 +442,10 @@ impl fmt::Display for FormatError {
             Self::UnknownMessageId(message_id) => {
                 write!(f, "unknown message id {message_id}")
             }
+            Self::IncompatibleFormatter(id) => write!(
+                f,
+                "cached message {id:?} is incompatible with this formatter, resolve or prepare it again"
+            ),
             Self::MissingArg(name) => write!(f, "missing argument {name}"),
             Self::BadSelector { source } => {
                 if let Some(source) = source {

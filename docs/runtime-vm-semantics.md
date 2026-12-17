@@ -1,6 +1,6 @@
 # Runtime VM Semantics
 
-This document defines the behavioral contract for `message_format::runtime` VM execution.
+This document defines the behavioral contract for the VM behind `message_format::host::Executor`.
 
 ## Goals
 
@@ -21,9 +21,9 @@ The VM executes validated catalog bytecode with:
 - Temporary buffers for function call arguments/options.
 
 Pipeline:
-1. `Catalog::from_bytes` decodes and verifies catalog structure.
-2. `Formatter::resolve` maps message id to entry PC.
-3. `Formatter::format_to` executes from entry PC to `OP_HALT`.
+1. `Program::from_bytes` decodes and verifies catalog structure.
+2. `Executor::resolve` maps message id to entry PC.
+3. `Executor::stream_to` executes from entry PC to `OP_HALT`.
 
 ## Core Invariants
 
@@ -113,7 +113,7 @@ Host implementations must be side-effect safe for repeated calls because the VM 
 
 ## Structured Output (FormatSink)
 
-`Formatter::format_to` dispatches formatting events to a caller-provided `FormatSink`. The sink receives four event types.
+`Executor::stream_to` dispatches formatting events to a caller-provided `FormatSink`. The four basic callbacks are listed below. Opt into structured values or override `markup` to receive richer events.
 
 - `literal(s)` — literal text from the message pattern (`OP_OUT_SLICE`, `OP_OUT_LIT`).
 - `expression(s)` — expression output from interpolation, literal expressions, or function results (`OP_OUT_EXPR`, `OP_OUT_VAL`).

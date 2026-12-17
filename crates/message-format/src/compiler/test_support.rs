@@ -5,7 +5,7 @@
 
 use alloc::{string::String, vec::Vec};
 
-use crate::runtime::{Catalog, FormatError, Formatter, Host, NoopHost};
+use crate::runtime::{Executor as Formatter, FormatError, Host, NoopHost, Program as Catalog};
 
 use crate::compiler::compile::compile_str;
 
@@ -27,7 +27,7 @@ impl<H: Host> FormatterTestExt<H> for Formatter<'_, H> {
     ) -> Result<String, FormatError> {
         let message = self.resolve(message_id)?;
         let mut sink = String::new();
-        self.format_to(message, args, &mut sink, None)?;
+        self.stream_to(message, args, &mut sink, None)?;
         Ok(sink)
     }
 }

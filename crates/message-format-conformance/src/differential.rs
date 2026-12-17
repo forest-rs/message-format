@@ -6,11 +6,11 @@
 use std::collections::BTreeMap;
 
 use message_format::{
-    Locale,
+    FormatError, Locale, MessageFunctionError,
     compiler::{CompileError, CompileOptions, compile},
-    runtime::{
-        Catalog, FormatDirection, FormatError, FormatOption, FormatSink, FormattedValue,
-        FormattedValueKind, Formatter, MarkupKind, MessageFunctionError, Value,
+    host::{Executor, Program, Value},
+    parts::{
+        FormatDirection, FormatOption, FormatSink, FormattedValue, FormattedValueKind, MarkupKind,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -61,7 +61,7 @@ pub enum DifferentialPhase {
     Input,
     /// Message formatting ran.
     Format,
-    /// Catalog or formatter initialization failed unexpectedly.
+    /// Program or formatter initialization failed unexpectedly.
     Internal,
 }
 
@@ -84,7 +84,7 @@ pub fn observe(case: &DifferentialCase) -> DifferentialObservation {
             );
         }
     };
-    let catalog = match Catalog::from_bytes(&bytes) {
+    let catalog = match Program::from_bytes(&bytes) {
         Ok(catalog) => catalog,
         Err(error) => return internal_observation(case, format!("catalog:{error:?}")),
     };
@@ -92,11 +92,11 @@ pub fn observe(case: &DifferentialCase) -> DifferentialObservation {
         Ok(locale) => locale,
         Err(error) => return internal_observation(case, format!("locale:{error:?}")),
     };
-    let host = match message_format::runtime::BuiltinHost::for_conformance(&locale) {
+    let host = match message_format::host::BuiltinHost::for_conformance(&locale) {
         Ok(host) => host,
         Err(error) => return internal_observation(case, format!("host:{error:?}")),
     };
-    let mut formatter = match Formatter::new(&catalog, host) {
+    let mut formatter = match Executor::new(&catalog, host) {
         Ok(formatter) => formatter,
         Err(error) => return internal_observation(case, format!("formatter:{error:?}")),
     };
@@ -129,7 +129,7 @@ pub fn observe(case: &DifferentialCase) -> DifferentialObservation {
     };
     let mut sink = PartsSink::default();
     let mut errors = Vec::new();
-    if let Err(error) = formatter.format_to(message, &args, &mut sink, Some(&mut errors)) {
+    if let Err(error) = formatter.stream_to(message, &args, &mut sink, Some(&mut errors)) {
         errors.push(error);
     }
     observation(
@@ -180,7 +180,7 @@ fn internal_observation(case: &DifferentialCase, error: String) -> DifferentialO
 }
 
 fn differential_args<'a>(
-    catalog: &Catalog,
+    catalog: &Program,
     params: &'a BTreeMap<String, serde_json::Value>,
 ) -> Result<Vec<(u32, Value<'a>)>, String> {
     params
@@ -251,6 +251,7 @@ impl FormatSink for PartsSink {
                     FormattedValueKind::String => "string",
                     FormattedValueKind::Number => "number",
                     FormattedValueKind::DateTime => "datetime",
+                    _ => "unknown",
                 }
                 .to_string(),
             ),

@@ -16,7 +16,7 @@
 //! let mut builder = CatalogBuilder::new();
 //! builder.add_resource_input(input)?;
 //! let bytes = builder.compile_bytes()?;
-//! # assert!(message_format::Catalog::from_vec(bytes)?.contains("cart.title"));
+//! # assert!(message_format::Catalog::from_vec(message_format::locale!("en"), bytes)?.contains("cart.title"));
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 //!
@@ -102,7 +102,7 @@
 //!
 //! The compiler owns source parsing, semantic analysis, lowering, and catalog
 //! emission. The executable catalog schema it targets lives in
-//! [`crate::runtime::schema`], which is also used by the runtime
+//! [`host::bytecode`](crate::host::bytecode), which is also used by the runtime
 //! verifier and VM.
 
 pub use compile::{

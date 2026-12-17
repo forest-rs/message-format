@@ -78,7 +78,7 @@ impl<'a> RustMessages<'a> {
     ///
     /// Inputs default to `&str`. An annotation like `:number` can accept several
     /// Rust types, so the generator never guesses. Supply trusted Rust type
-    /// syntax such as `i64` or `fixed_decimal::Decimal` from your build script.
+    /// syntax such as `i64` or `message_format::Decimal` from your build script.
     /// Rust checks that the type converts into [`Value`](crate::Value).
     pub fn argument_type(mut self, name: &str, ty: &'a str) -> Self {
         self.types

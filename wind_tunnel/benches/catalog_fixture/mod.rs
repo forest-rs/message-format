@@ -1,8 +1,8 @@
 // Copyright 2026 the Message Format Authors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-use message_format::Catalog;
 use message_format::compiler::{CompileInput, CompileOptions, SourceKind, compile_inputs};
+use message_format::host::Program;
 
 pub(super) const CASES: [(&str, &str); 2] = [
     ("catalog_simple", "Hello { $name }!"),
@@ -40,7 +40,7 @@ impl CatalogFixture {
     // still counts as a single message.
     pub(super) fn checked_bytes(&self) -> Vec<u8> {
         let bytes = self.compile();
-        let catalog = Catalog::from_bytes(&bytes).expect("catalog loads");
+        let catalog = Program::from_bytes(&bytes).expect("catalog loads");
         assert_eq!(
             catalog.messages().len(),
             self.ids.len(),

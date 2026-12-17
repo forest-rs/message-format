@@ -7,7 +7,8 @@
 //! `named` resolves the message and inserts both arguments by name each time.
 //! `cached` uses a cached handle and IDs with a fixed argument array, keeping
 //! the same decimal clone as `named`. `cached_owned` also moves the decimal.
-//! See `examples/cached_money.rs` for the corresponding caller pattern.
+//! These strategies isolate host-level costs. For application code, see
+//! `examples/cached_money.rs`, which uses `Formatter::prepare`.
 //!
 //! Both locales cover zero, negative, grouped, and small amounts. `single`
 //! keeps USD warm; `alternating` cycles USD, EUR, SEK, and JPY, exercising the
@@ -27,12 +28,10 @@
 use std::hint::black_box;
 
 use criterion::{Bencher, BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
-use fixed_decimal::Decimal;
 use icu_locale_core::Locale;
+use message_format::Decimal;
 use message_format::compiler::{CompileOptions, ResourceInput, SourceKind};
-use message_format::runtime::{
-    BuiltinHost, Catalog, MultiFormatter, MultiMessageHandle, StrId, Value,
-};
+use message_format::host::{BuiltinHost, Executor, MessageHandle, Program, StrId, Value};
 
 // Match the downstream catalog's 15-message shape for message/name lookups.
 const MESSAGES: [(&str, &str); 15] = [
@@ -74,12 +73,12 @@ const MESSAGES: [(&str, &str); 15] = [
     ),
 ];
 
-fn catalog() -> Catalog {
+fn catalog() -> Program {
     let input = MESSAGES.into_iter().fold(
         ResourceInput::new("pricing", SourceKind::Generated),
         |input, (id, source)| input.message(id, source),
     );
-    Catalog::compile_resources([input], CompileOptions::default())
+    Program::compile_resources([input], CompileOptions::default())
         .expect("pricing catalog")
         .0
 }
@@ -143,13 +142,13 @@ const ALTERNATING: [PostedMoney; 4] = [
 
 #[derive(Clone, Copy)]
 struct Binding {
-    message: MultiMessageHandle,
+    message: MessageHandle,
     amount: StrId,
     currency: StrId,
 }
 
 impl Binding {
-    fn new(formatter: &MultiFormatter<'_, BuiltinHost>) -> Self {
+    fn new(formatter: &Executor<'_, BuiltinHost>) -> Self {
         let message = formatter.resolve("pricing.money").expect("money message");
         // IDs must belong to the catalog selected by this formatter's handle.
         let catalog = formatter.catalog_for(message).expect("selected catalog");
@@ -161,7 +160,7 @@ impl Binding {
     }
 }
 
-fn named(formatter: &mut MultiFormatter<'_, BuiltinHost>, posted: PostedMoney) -> Option<String> {
+fn named(formatter: &mut Executor<'_, BuiltinHost>, posted: PostedMoney) -> Option<String> {
     let decimal = posted.decimal();
     let message = formatter.resolve("pricing.money").ok()?;
     let mut args = formatter.args_for(message).ok()?;
@@ -170,13 +169,13 @@ fn named(formatter: &mut MultiFormatter<'_, BuiltinHost>, posted: PostedMoney) -
     let mut output = String::new();
     let mut diagnostics = Vec::new();
     formatter
-        .format_to(message, &args, &mut output, Some(&mut diagnostics))
+        .stream_to(message, &args, &mut output, Some(&mut diagnostics))
         .ok()?;
     diagnostics.is_empty().then_some(output)
 }
 
 fn cached(
-    formatter: &mut MultiFormatter<'_, BuiltinHost>,
+    formatter: &mut Executor<'_, BuiltinHost>,
     binding: Binding,
     posted: PostedMoney,
     move_decimal: bool,
@@ -194,7 +193,7 @@ fn cached(
     let mut output = String::new();
     let mut diagnostics = Vec::new();
     formatter
-        .format_to(binding.message, &args, &mut output, Some(&mut diagnostics))
+        .stream_to(binding.message, &args, &mut output, Some(&mut diagnostics))
         .ok()?;
     diagnostics.is_empty().then_some(output)
 }
@@ -223,7 +222,7 @@ fn money(c: &mut Criterion) {
                 let locale = tag.parse::<Locale>().expect("locale");
                 let host = BuiltinHost::new(&locale).expect("host");
                 let mut formatter =
-                    MultiFormatter::new([&translated, &root], host).expect("formatter");
+                    Executor::from_catalogs([&translated, &root], host).expect("formatter");
                 let binding = Binding::new(&formatter);
                 // Verify behavior and warm the same retained host used in timing.
                 for input in inputs {

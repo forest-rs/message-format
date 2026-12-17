@@ -8,10 +8,12 @@
 
 //! Legacy alias for the compiler semantic representation.
 //!
-//! Prefer [`crate::compiler::semantic`] in new code.
+//! Prefer [`compiler::semantic`](crate::compiler::semantic) in new code.
 
-#[deprecated(note = "use crate::compiler::semantic instead")]
-pub use crate::compiler::semantic::{
+use super::semantic;
+
+#[deprecated(note = "use message_format::compiler::semantic instead")]
+pub use semantic::{
     CallExpr, FunctionOption, FunctionOptionValue, FunctionSpec, Message, Operand, Part, SelectArm,
     SelectExpr, SelectorExpr, SourceId, SourceInfo, SourceKind, SourceSpan,
 };

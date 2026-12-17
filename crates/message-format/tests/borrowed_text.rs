@@ -9,11 +9,11 @@ use std::borrow::Cow;
 
 use message_format::{
     Catalog, MessageArgs, OwnedValue, Value,
-    runtime::{self, Formatter, FunctionOptions, HostFn},
+    host::{self, Executor, FunctionOptions, HostFn},
 };
 
-fn assert_borrowed(value: &runtime::Value<'_>, expected: &str) {
-    let runtime::Value::Str(Cow::Borrowed(text)) = value else {
+fn assert_borrowed(value: &host::Value<'_>, expected: &str) {
+    let host::Value::Str(Cow::Borrowed(text)) = value else {
         panic!("expected a borrowed string");
     };
     assert!(
@@ -24,30 +24,31 @@ fn assert_borrowed(value: &runtime::Value<'_>, expected: &str) {
 
 #[test]
 fn host_receives_original_operand_and_dynamic_option() {
-    let catalog = Catalog::compile_str("{$name :custom title=$title}").unwrap();
+    let catalog = host::Program::compile_str("{$name :custom title=$title}").unwrap();
     let name = String::from("Ada");
     let title = String::from("Countess");
     let title_id = catalog.string_id("title").unwrap();
     let host = HostFn(
-        |_, values: &[runtime::Value<'_>], options: FunctionOptions<'_>| {
+        |_, values: &[host::Value<'_>], options: FunctionOptions<'_>| {
             assert_borrowed(&values[0], &name);
             assert_borrowed(options.get(title_id).unwrap(), &title);
             Ok(values[0].clone().into_owned())
         },
     );
-    let mut formatter = Formatter::new(&catalog, host).unwrap();
+    let mut formatter = Executor::new(&catalog, host).unwrap();
     let message = formatter.resolve("main").unwrap();
-    let mut args = runtime::MessageArgs::new(&catalog);
+    let mut args = host::MessageArgs::new(&catalog);
     args.push("name", name.as_str()).unwrap();
     args.push("title", title.as_str()).unwrap();
     let mut out = String::new();
-    formatter.format_to(message, &args, &mut out, None).unwrap();
+    formatter.stream_to(message, &args, &mut out, None).unwrap();
     assert_eq!(out, format!("\u{2068}{name}\u{2069}"));
 }
 
 #[test]
 fn input_and_formatter_lifetimes_are_independent() {
     let catalog = Catalog::compile_str(
+        message_format::locale!("en"),
         ".input {$kind :string} .match $kind formal {{Hello {$name}}} * {{Hi {$name}}}",
     )
     .unwrap();
@@ -66,7 +67,7 @@ fn input_and_formatter_lifetimes_are_independent() {
             args.as_slice()[1].1.as_str().unwrap(),
             name.as_str()
         ));
-        assert_eq!(fmt.format_args("main", &args).unwrap(), expected);
+        assert_eq!(fmt.format("main", &args).unwrap(), expected);
         let values = [kind.as_str().into(), name.as_str().into()];
         assert_eq!(message.format(&mut fmt, &values).unwrap(), expected);
     }
@@ -88,7 +89,7 @@ fn retaining_text_copies_only_when_borrowed() {
 
 #[test]
 fn owned_values_can_share_a_buffer_with_short_lived_input() {
-    let catalog = Catalog::compile_str("{$name} {$number}").unwrap();
+    let catalog = Catalog::compile_str(message_format::locale!("en"), "{$name} {$number}").unwrap();
     let mut fmt = catalog.formatter(&"en".parse().unwrap()).unwrap();
     for number in [1, 2] {
         let text = String::from("Ada");
@@ -97,7 +98,7 @@ fn owned_values_can_share_a_buffer_with_short_lived_input() {
         args.push("number", owned);
         args.push("name", text.as_str());
         assert_eq!(
-            fmt.format_args("main", &args).unwrap(),
+            fmt.format("main", &args).unwrap(),
             format!("\u{2068}Ada\u{2069} \u{2068}{number}\u{2069}")
         );
     }

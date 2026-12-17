@@ -3,7 +3,7 @@
 
 use super::helpers::*;
 use message_format::compiler::CompileError;
-use message_format::runtime::Value;
+use message_format::host::Value;
 
 // ---------------------------------------------------------------------------
 // TR35 §6 — Syntax errors (E-9 through E-13)

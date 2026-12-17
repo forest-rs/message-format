@@ -5,8 +5,8 @@
 //! Function-specific formatting decisions stay with the corresponding renderer.
 
 use super::{
-    BuiltinEntry, BuiltinFn, BuiltinHostCatalogIndex, Catalog, FormatError, FunctionOptions,
-    MessageFunctionError, Value, ValueDirection, bad_option, plain_text,
+    BuiltinEntry, BuiltinFn, BuiltinHostCatalogIndex, FormatError, FunctionOptions,
+    MessageFunctionError, Program, Value, ValueDirection, bad_option, plain_text,
 };
 use alloc::borrow::Cow;
 
@@ -80,14 +80,14 @@ option_keys! {
 pub(super) struct EffectiveOptions<'a> {
     values: [Option<&'a Value<'a>>; BuiltinOptionKey::COUNT],
     has_invalid_runtime_key: bool,
-    pub(super) catalog: &'a Catalog,
+    pub(super) catalog: &'a Program,
 }
 
 impl<'a> EffectiveOptions<'a> {
     pub(super) fn new(
         entry: &BuiltinEntry,
         runtime: FunctionOptions<'a>,
-        catalog: &'a Catalog,
+        catalog: &'a Program,
         index: &'a BuiltinHostCatalogIndex,
         on_error: &mut dyn FnMut(MessageFunctionError),
     ) -> Self {

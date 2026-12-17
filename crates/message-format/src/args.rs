@@ -16,7 +16,7 @@ use crate::{Value, runtime};
 /// # {
 /// use message_format::{Catalog, NO_ARGS};
 ///
-/// let catalog = Catalog::compile_str("Help")?;
+/// let catalog = Catalog::compile_str(message_format::locale!("en"), "Help")?;
 /// let mut formatter = catalog.formatter(&"en".parse()?)?;
 /// assert_eq!(formatter.format("main", NO_ARGS)?, "Help");
 /// # }
@@ -27,7 +27,8 @@ pub const NO_ARGS: [(&str, Value<'static>); 0] = [];
 /// Reusable named arguments for application messages.
 ///
 /// Populate with [`Self::insert`] and pass by reference to
-/// [`crate::Formatter::format_args`] or [`crate::Formatter::stream_to`].
+/// [`Formatter::format`](crate::Formatter::format) or
+/// [`Formatter::stream_to`](crate::Formatter::stream_to).
 /// Pass a `&str` to borrow its text or move a `String` into the buffer.
 /// Names are owned. The formatter borrows values for each call, so the
 /// same buffer works with multiple messages.
@@ -41,7 +42,7 @@ pub const NO_ARGS: [(&str, Value<'static>); 0] = [];
 /// args.push("order", String::from("A7"));
 /// ```
 ///
-/// Unlike [`runtime::MessageArgs`], this type is not bound to one concrete
+/// Unlike [`host::MessageArgs`](crate::host::MessageArgs), this type is not bound to one concrete
 /// runtime catalog. Names are resolved against the active catalog of the
 /// formatter, including when a translation comes from a fallback locale.
 ///
@@ -52,16 +53,16 @@ pub const NO_ARGS: [(&str, Value<'static>); 0] = [];
 /// Extra names are ignored. Missing inputs produce a diagnostic when the
 /// message uses them.
 ///
-/// [`fixed_decimal::Decimal`] arguments may be inserted by value or by
+/// [`Decimal`](crate::Decimal) arguments may be inserted by value or by
 /// reference. Their scale and sign are preserved, including trailing zeros,
-/// for formatting, [`runtime::ResolvedNumber::text`], and plural operands.
+/// for formatting, [`host::ResolvedNumber::text`](crate::host::ResolvedNumber::text), and
+/// plural operands.
 /// Numeric exact selection instead compares against the value's canonical
 /// plain-decimal serialization, so `1.00` selects the key `1`, not `1.00`:
 ///
 /// ```rust
 /// use core::str::FromStr;
-/// use fixed_decimal::Decimal;
-/// use message_format::MessageArgs;
+/// use message_format::{Decimal, MessageArgs};
 ///
 /// let decimal = Decimal::from_str("1.00").unwrap();
 /// let mut args = MessageArgs::new();
@@ -75,8 +76,7 @@ pub const NO_ARGS: [(&str, Value<'static>); 0] = [];
 ///
 /// ```rust
 /// use core::str::FromStr;
-/// use fixed_decimal::Decimal;
-/// use message_format::MessageArgs;
+/// use message_format::{Decimal, MessageArgs};
 ///
 /// let mut decimal = Decimal::from_str("1.00").unwrap();
 /// decimal.trim_end();
@@ -139,7 +139,7 @@ impl<'v> MessageArgs<'v> {
         self.values.as_slice()
     }
 
-    pub(crate) fn resolve<'a>(&'a self, catalog: &'a runtime::Catalog) -> impl runtime::Args + 'a {
+    pub(crate) fn resolve<'a>(&'a self, catalog: &'a runtime::Program) -> impl runtime::Args + 'a {
         BoundArgs::new(catalog, &self.values)
     }
 }
@@ -149,13 +149,13 @@ const INLINE_ARGS: usize = 4;
 // A few names are faster to compare directly than to search for in the
 // pool. For larger lists, cache IDs to keep repeated reads cheap.
 struct BoundArgs<'a, K> {
-    catalog: &'a runtime::Catalog,
+    catalog: &'a runtime::Program,
     values: &'a [(K, Value<'a>)],
     ids: Vec<Option<runtime::StrId>>,
 }
 
 impl<'a, K: AsRef<str>> BoundArgs<'a, K> {
-    fn new(catalog: &'a runtime::Catalog, values: &'a [(K, Value<'a>)]) -> Self {
+    fn new(catalog: &'a runtime::Program, values: &'a [(K, Value<'a>)]) -> Self {
         let ids = if values.len() <= INLINE_ARGS {
             Vec::new()
         } else {
@@ -199,36 +199,75 @@ impl<K: AsRef<str>> runtime::Args for BoundArgs<'_, K> {
     }
 }
 
-// The final occurrence of a name wins. Normalize once at the boundary
-// and keep the common short argument lists on the stack.
-pub(crate) fn with_named<'v, T>(
-    catalog: &runtime::Catalog,
-    args: impl IntoIterator<Item = (&'v str, impl Into<Value<'v>>)>,
-    render: impl FnOnce(&dyn runtime::Args) -> T,
-) -> T {
-    let mut pairs = args
-        .into_iter()
-        .map(|(name, value)| (normalized_name(name), value.into()));
-    let mut inline = [const { (Cow::Borrowed(""), Value::ZERO) }; INLINE_ARGS];
-    let mut count = 0;
-    for pair in pairs.by_ref().take(inline.len()) {
-        inline[count] = pair;
-        count += 1;
+/// Named inputs to [`Formatter::format`](crate::Formatter::format) and
+/// [`ResolvedMessage::format`](crate::ResolvedMessage::format).
+///
+/// Pass an array or iterator of `(&str, value)` pairs, a borrowed [`MessageArgs`]
+/// buffer, or [`NO_ARGS`]. For mixed types convert each value to [`Value`].
+/// This trait is sealed. Custom collections can provide an iterator of pairs.
+pub trait Arguments: sealed::Bind {}
+
+impl<A: sealed::Bind> Arguments for A {}
+
+mod sealed {
+    use super::runtime;
+
+    #[allow(unnameable_types, reason = "seal Arguments so binding stays internal")]
+    pub trait Bind {
+        fn with_bound<R>(
+            self,
+            catalog: &runtime::Program,
+            render: impl FnOnce(&dyn runtime::Args) -> R,
+        ) -> R;
     }
-    let overflow;
-    let values = if count == inline.len()
-        && let Some(next) = pairs.next()
-    {
-        overflow = inline
+}
+
+impl sealed::Bind for &MessageArgs<'_> {
+    fn with_bound<R>(
+        self,
+        catalog: &runtime::Program,
+        render: impl FnOnce(&dyn runtime::Args) -> R,
+    ) -> R {
+        render(&self.resolve(catalog))
+    }
+}
+
+impl<'v, V, I> sealed::Bind for I
+where
+    I: IntoIterator<Item = (&'v str, V)>,
+    V: Into<Value<'v>>,
+{
+    fn with_bound<R>(
+        self,
+        catalog: &runtime::Program,
+        render: impl FnOnce(&dyn runtime::Args) -> R,
+    ) -> R {
+        // The final occurrence of a name wins. Normalize once at the boundary
+        // and keep the common short argument lists on the stack.
+        let mut pairs = self
             .into_iter()
-            .chain([next])
-            .chain(pairs)
-            .collect::<Vec<_>>();
-        &overflow[..]
-    } else {
-        &inline[..count]
-    };
-    render(&BoundArgs::new(catalog, values))
+            .map(|(name, value)| (normalized_name(name), value.into()));
+        let mut inline = [const { (Cow::Borrowed(""), Value::ZERO) }; INLINE_ARGS];
+        let mut count = 0;
+        for pair in pairs.by_ref().take(inline.len()) {
+            inline[count] = pair;
+            count += 1;
+        }
+        let overflow;
+        let values = if count == inline.len()
+            && let Some(next) = pairs.next()
+        {
+            overflow = inline
+                .into_iter()
+                .chain([next])
+                .chain(pairs)
+                .collect::<Vec<_>>();
+            &overflow[..]
+        } else {
+            &inline[..count]
+        };
+        render(&BoundArgs::new(catalog, values))
+    }
 }
 
 #[cfg(test)]
@@ -243,7 +282,7 @@ mod tests {
     #[cfg(feature = "compile")]
     #[test]
     fn named_arguments_match_equivalent_spellings_in_both_apis() {
-        let locale = "en".parse().unwrap();
+        let locale = crate::locale!("en");
         for (source, expected) in [
             ("{$café}", "2"),
             ("{$cafe\u{301}}", "2"),
@@ -256,7 +295,7 @@ mod tests {
                 "2 1.00",
             ),
         ] {
-            let catalog = runtime::Catalog::compile(
+            let catalog = runtime::Program::compile(
                 source,
                 crate::compiler::CompileOptions {
                     default_bidi_isolation: false,
@@ -264,15 +303,16 @@ mod tests {
                 },
             )
             .unwrap();
-            let mut facade = catalog.formatter(&locale).unwrap();
+            let app = crate::Catalog::new(locale.clone(), catalog.clone());
+            let mut facade = app.formatter(&locale).unwrap();
             let host = runtime::BuiltinHost::new(&locale).unwrap();
-            let mut formatter = runtime::Formatter::new(&catalog, host).unwrap();
+            let mut formatter = runtime::Executor::new(&catalog, host).unwrap();
             let message = formatter.resolve("main").unwrap();
             for name in ["café", "cafe\u{301}"] {
                 let mut args = MessageArgs::new();
                 args.insert(name, 2_i64);
                 assert_eq!(
-                    facade.format_args("main", &args).unwrap(),
+                    facade.format("main", &args).unwrap(),
                     expected,
                     "{source}: {name:?}"
                 );
@@ -281,7 +321,7 @@ mod tests {
                 let mut out = String::new();
                 let mut diagnostics = alloc::vec::Vec::new();
                 formatter
-                    .format_to(message, &bound, &mut out, Some(&mut diagnostics))
+                    .stream_to(message, &bound, &mut out, Some(&mut diagnostics))
                     .unwrap();
                 assert_eq!(out, expected, "{source}: {name:?}");
                 assert!(diagnostics.is_empty(), "{diagnostics:?}");
@@ -293,7 +333,7 @@ mod tests {
     #[test]
     fn equivalent_names_replace_without_merging_catalog_strings() {
         use crate::runtime::Args;
-        let catalog = runtime::Catalog::compile_str("{$K} {$K}").unwrap();
+        let catalog = runtime::Program::compile_str("{$K} {$K}").unwrap();
         let first = catalog.string_id("K").unwrap();
         let second = catalog.string_id("K").unwrap();
         assert_ne!(first, second);
@@ -330,7 +370,7 @@ mod tests {
     fn binding_borrows_the_current_value() {
         use crate::runtime::Args;
 
-        let catalog = runtime::Catalog::compile_str("{$name} {$name}").unwrap();
+        let catalog = runtime::Program::compile_str("{$name} {$name}").unwrap();
         let mut args = MessageArgs::new();
         args.insert("name", "Ada");
         args.insert("name", "Grace");

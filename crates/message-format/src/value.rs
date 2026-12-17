@@ -2,14 +2,13 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 use alloc::string::String;
-use fixed_decimal::Decimal;
 
-use crate::runtime;
+use crate::{Decimal, runtime};
 
 /// A message argument independent of any catalog.
 #[cfg_attr(
     feature = "icu",
-    doc = "Use it with [`crate::Formatter::format`], [`crate::MessageArgs`] or [`crate::PreparedMessage::format`]."
+    doc = "Use it with [`Formatter::format`](crate::Formatter::format), [`MessageArgs`](crate::MessageArgs) or [`PreparedMessage::format`](crate::PreparedMessage::format)."
 )]
 ///
 /// Pass individual strings, booleans, integers, floats or decimals directly
@@ -31,12 +30,12 @@ use crate::runtime;
 /// strings when their digits must appear unchanged.
 /// Use [`Self::into_owned`] to retain an argument after its input expires.
 ///
-/// The low-level [`runtime::Value`] used by hosts can also contain
+/// The low-level [`host::Value`](crate::host::Value) used by hosts can also contain
 /// references into a specific catalog.
 ///
 /// ```compile_fail
-/// use message_format::{Value, runtime};
-/// let argument = Value::from(runtime::Value::StrRef(0));
+/// use message_format::{Value, host};
+/// let argument = Value::from(host::Value::StrRef(0));
 /// ```
 #[derive(Clone, Debug, PartialEq)]
 pub struct Value<'a>(runtime::Value<'a>);

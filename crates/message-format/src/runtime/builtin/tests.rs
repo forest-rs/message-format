@@ -5,11 +5,8 @@
 
 use super::number::cached_decimal_formatter;
 use super::*;
+use crate::runtime::catalog::{FuncEntry, MessageEntry, build_catalog_with_funcs};
 use crate::runtime::value::NumberLayout;
-use crate::runtime::{
-    catalog::{FuncEntry, MessageEntry, build_catalog_with_funcs},
-    vm,
-};
 use alloc::vec;
 use alloc::{
     boxed::Box,
@@ -119,7 +116,7 @@ impl FormatSink for StructuredSink {
 }
 
 struct TestBuiltinHost {
-    catalog: Catalog,
+    catalog: Program,
     index: BuiltinHostCatalogIndex,
     host: BuiltinHost,
 }
@@ -274,10 +271,10 @@ fn builtin_host_with_catalog_parts(
             name_str_id: string_map["msg"],
             entry_pc: 0,
         }],
-        &[vm::Opcode::Halt as u8],
+        &[crate::runtime::schema::Opcode::Halt as u8],
         &func_entries,
     );
-    let catalog = Catalog::from_vec(bytes).expect("valid catalog");
+    let catalog = Program::from_vec(bytes).expect("valid catalog");
     let locale = Locale::from_str("en-US").expect("locale");
     let mut host = BuiltinHost::new(&locale).expect("host");
     let index = host.index(&catalog).expect("index");
@@ -296,7 +293,7 @@ fn assert_function_error(err: HostCallError, expected: MessageFunctionError) {
     assert_eq!(err, HostCallError::Function(expected));
 }
 
-fn assert_selector_result(catalog: &Catalog, result: Value<'_>, expected: &str) {
+fn assert_selector_result(catalog: &Program, result: Value<'_>, expected: &str) {
     match result {
         Value::StrRef(id) => {
             let value = catalog.string(id).expect("category in pool");
@@ -436,9 +433,9 @@ fn whole_number_events_retain_metadata_and_leave_date_fields_alone() {
         "{$n :number notation=scientific u:id=amount}",
         "{|2026-11-04| :date u:id=day}",
     ] {
-        let catalog = Catalog::compile_str(src).unwrap();
+        let catalog = Program::compile_str(src).unwrap();
         let host = BuiltinHost::new(&"fr-FR".parse().unwrap()).unwrap();
-        let mut formatter = crate::runtime::Formatter::new(&catalog, host).unwrap();
+        let mut formatter = crate::runtime::Executor::new(&catalog, host).unwrap();
         let message = formatter.resolve("main").unwrap();
         let args: Vec<_> = catalog
             .string_id("n")
@@ -451,10 +448,10 @@ fn whole_number_events_retain_metadata_and_leave_date_fields_alone() {
             ..Default::default()
         };
         formatter
-            .format_to(message, &args, &mut full, None)
+            .stream_to(message, &args, &mut full, None)
             .unwrap();
         formatter
-            .format_to(message, &args, &mut whole, None)
+            .stream_to(message, &args, &mut whole, None)
             .unwrap();
         assert!(!full.fields.is_empty(), "{src}");
         assert_eq!(whole.kind, full.kind, "{src}");
@@ -489,8 +486,8 @@ fn structured_numbers_can_choose_a_presentation_per_occurrence() {
         fn expression(&mut self, s: &str) {
             self.text.push_str(s);
         }
-        fn markup_open(&mut self, _: &str, _: &[vm::FormatOption<'_>]) {}
-        fn markup_close(&mut self, _: &str, _: &[vm::FormatOption<'_>]) {}
+        fn markup_open(&mut self, _: &str, _: &[crate::parts::FormatOption<'_>]) {}
+        fn markup_close(&mut self, _: &str, _: &[crate::parts::FormatOption<'_>]) {}
         fn formatted_number(&mut self, number: &FormattedNumber<'_>) {
             if number.id.is_some() {
                 assert_eq!(number.locale, "en-US");
@@ -507,15 +504,15 @@ fn structured_numbers_can_choose_a_presentation_per_occurrence() {
         }
     }
 
-    let catalog = Catalog::compile_str(
+    let catalog = Program::compile_str(
         ".local $v = {$n :number u:id=text} {{{$n :integer u:id=skip u:dir=rtl}{$v}{$n}}}",
     )
     .unwrap();
     let host = BuiltinHost::new(&"en-US".parse().unwrap()).unwrap();
-    let mut fmt = crate::runtime::Formatter::new(&catalog, host).unwrap();
+    let mut fmt = crate::runtime::Executor::new(&catalog, host).unwrap();
     let args = [(catalog.string_id("n").unwrap(), Value::Int(12345))];
     let mut sink = Amounts::default();
-    fmt.format_to(fmt.resolve("main").unwrap(), &args, &mut sink, None)
+    fmt.stream_to(fmt.resolve("main").unwrap(), &args, &mut sink, None)
         .unwrap();
     assert_eq!(sink.ids, ["skip", "text", ""]);
     assert_eq!(sink.text, "\u{2067}\u{2069}12,345\u{2068}12,345\u{2069}");
@@ -534,18 +531,18 @@ fn structured_numbers_can_choose_a_presentation_per_occurrence() {
         "{$n :number notation=scientific}",
         "{$n :number minimumFractionDigits=2}",
     ] {
-        let catalog = Catalog::compile_str(src).unwrap();
+        let catalog = Program::compile_str(src).unwrap();
         let host = BuiltinHost::new(&"fr-FR".parse().unwrap()).unwrap();
-        let mut formatter = crate::runtime::Formatter::new(&catalog, host).unwrap();
+        let mut formatter = crate::runtime::Executor::new(&catalog, host).unwrap();
         let message = formatter.resolve("main").unwrap();
         let args = [(catalog.string_id("n").unwrap(), Value::Float(-12345.5))];
         let mut full = StructuredSink::default();
         let mut streamed = Amounts::default();
         formatter
-            .format_to(message, &args, &mut full, None)
+            .stream_to(message, &args, &mut full, None)
             .unwrap();
         formatter
-            .format_to(message, &args, &mut streamed, None)
+            .stream_to(message, &args, &mut streamed, None)
             .unwrap();
         assert_eq!(streamed.ids, [""]);
         assert_eq!(streamed.text, full.value, "{src}");
@@ -556,17 +553,17 @@ fn structured_numbers_can_choose_a_presentation_per_occurrence() {
 #[cfg(feature = "compile")]
 #[test]
 fn reused_dates_keep_their_fields_and_original_time() {
-    let catalog = Catalog::compile_str(
+    let catalog = Program::compile_str(
         ".local $d = {|2026-11-04T12:34:56| :date} {{{$d} / {$d :time} / {$d}}}",
     )
     .unwrap();
     let host = BuiltinHost::new(&"en".parse().unwrap()).unwrap();
-    let mut formatter = crate::runtime::Formatter::new(&catalog, host).unwrap();
+    let mut formatter = crate::runtime::Executor::new(&catalog, host).unwrap();
     let message = formatter.resolve("main").unwrap();
     let mut plain = String::new();
-    formatter.format_to(message, &[], &mut plain, None).unwrap();
+    formatter.stream_to(message, &[], &mut plain, None).unwrap();
     let mut sink = StructuredSink::default();
-    formatter.format_to(message, &[], &mut sink, None).unwrap();
+    formatter.stream_to(message, &[], &mut sink, None).unwrap();
     assert_eq!(sink.value, plain);
     let fields: Vec<_> = sink
         .fields

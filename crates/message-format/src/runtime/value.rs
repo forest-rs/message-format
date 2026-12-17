@@ -20,7 +20,7 @@ use alloc::{
 use core::{error::Error, fmt, num::NonZeroU8};
 
 use crate::common::text::normalized_name;
-use crate::runtime::Catalog;
+use crate::runtime::Program;
 
 #[cfg(any(feature = "datetime", feature = "currency"))]
 use core::ops::Range;
@@ -36,10 +36,10 @@ use icu_experimental::dimension::currency::CurrencyType;
 use icu_locale_core::preferences::extensions::unicode::keywords::NumberingSystem;
 use icu_normalizer::ComposingNormalizer;
 
-/// String identifier local to a [`Catalog`].
+/// String identifier local to a [`Program`].
 ///
-/// Look it up with [`Catalog::string_id`] for [`MessageArgs::insert_id`],
-/// or recover its text with [`Catalog::string`].
+/// Look it up with [`Program::string_id`] for [`MessageArgs::insert_id`],
+/// or recover its text with [`Program::string`].
 pub type StrId = u32;
 
 /// A result independent of the caller's input buffers.
@@ -52,16 +52,20 @@ pub type OwnedValue = Value<'static>;
 /// A message argument or the result of evaluating an expression.
 ///
 /// Use this type with custom hosts and runtime arguments. Application
-/// formatters take catalog-independent [`crate::Value`] inputs.
+/// formatters take catalog-independent [`message_format::Value`](crate::Value) inputs.
+/// Match the operands your function accepts and report
+/// [`MessageFunctionError::BadOperand`](crate::MessageFunctionError::BadOperand) for
+/// unsupported values.
 ///
 /// [`Value::from`] borrows a `&str` and takes ownership of a `String`.
 /// Use [`Self::into_owned`] to keep a value beyond its input's lifetime.
 ///
 /// `Value::Float` is used for locale-aware default interpolation paths.
 /// [`Value::Number`] can also originate directly from an owned or borrowed
-/// [`fixed_decimal::Decimal`] parameter. Direct decimal parameters retain
+/// [`Decimal`] parameter. Direct decimal parameters retain
 /// their sign, magnitude, and trailing zeros.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub enum Value<'a> {
     /// No value.
     Null,
@@ -96,7 +100,7 @@ pub enum Value<'a> {
         len: u32,
     },
     /// A number resolved by a built-in numeric function or created from a
-    /// direct [`fixed_decimal::Decimal`] parameter.
+    /// direct [`Decimal`] parameter.
     Number(ResolvedNumber),
     /// A resolved formatter value that retains its semantic source for a
     /// subsequent annotation while exposing its formatted presentation.
@@ -113,7 +117,7 @@ pub enum Value<'a> {
 /// Stored presentation carried by [`Value::Formatted`].
 ///
 /// When a host receives this operand, [`Self::text`] gives the localized
-/// text. For parts during rendering see [`crate::FormattedValue`].
+/// text. For parts during rendering see [`parts::FormattedValue`](crate::parts::FormattedValue).
 #[derive(Debug, Clone, PartialEq)]
 pub struct ResolvedFormatted {
     pub(crate) source: OwnedValue,
@@ -583,9 +587,9 @@ impl Error for ArgNameError {}
 /// a catalog. The raw ID pairs from [`Self::as_slice`] use exact IDs.
 ///
 /// ```rust,no_run
-/// use message_format::runtime::{Catalog, MessageArgs};
+/// use message_format::host::{Program, MessageArgs};
 ///
-/// # fn build_args(catalog: &Catalog) -> Result<MessageArgs<'_>, message_format::runtime::ArgNameError> {
+/// # fn build_args(catalog: &Program) -> Result<MessageArgs<'_>, message_format::host::ArgNameError> {
 /// let mut args = MessageArgs::new(catalog);
 /// args.insert("name", "Ada")?;
 /// args.insert("count", 3_i64)?;
@@ -594,13 +598,13 @@ impl Error for ArgNameError {}
 /// ```
 #[derive(Debug)]
 pub struct MessageArgs<'a> {
-    catalog: &'a Catalog,
+    catalog: &'a Program,
     values: Vec<(StrId, Value<'a>)>,
 }
 
 impl<'a> MessageArgs<'a> {
     /// Creates an empty argument buffer bound to one catalog.
-    pub fn new(catalog: &'a Catalog) -> Self {
+    pub fn new(catalog: &'a Program) -> Self {
         Self {
             catalog,
             values: Vec::new(),
@@ -608,7 +612,7 @@ impl<'a> MessageArgs<'a> {
     }
 
     /// Creates an empty argument buffer with reserved capacity.
-    pub fn with_capacity(catalog: &'a Catalog, capacity: usize) -> Self {
+    pub fn with_capacity(catalog: &'a Program, capacity: usize) -> Self {
         Self {
             catalog,
             values: Vec::with_capacity(capacity),
@@ -664,7 +668,7 @@ impl<'a> MessageArgs<'a> {
     }
 }
 
-impl Catalog {
+impl Program {
     // Resolve all canonically equivalent spellings to the same pool entry.
     pub(crate) fn argument_id(&self, name: &str) -> Option<StrId> {
         let normalized = normalized_name(name);
@@ -705,7 +709,7 @@ impl Catalog {
 
 /// Argument lookup interface keyed by catalog string-pool id.
 ///
-/// Resolve argument names to [`StrId`] once from a [`Catalog`]
+/// Resolve argument names to [`StrId`] once from a [`Program`]
 /// and reuse those ids across formatting calls.
 pub trait Args {
     /// Returns a borrowed value for a given argument ID. Any text in the
@@ -812,8 +816,8 @@ mod tests {
     use crate::runtime::catalog::{MessageEntry, build_catalog};
     use alloc::{format, string::ToString};
 
-    fn test_catalog() -> crate::runtime::Catalog {
-        crate::runtime::Catalog::from_bytes(&build_catalog(
+    fn test_catalog() -> crate::runtime::Program {
+        crate::runtime::Program::from_bytes(&build_catalog(
             &["main"],
             "",
             &[MessageEntry {

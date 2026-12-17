@@ -4,18 +4,18 @@ Compile MessageFormat 2 translations into binary catalogs and format them in Rus
 
 ## Format a single message
 
-This example uses the unreleased API. Enable the compiler for messages you receive at runtime.
+Enable the compiler for messages you receive at runtime.
 
 ```toml
 [dependencies]
-message-format = { git = "https://github.com/forest-rs/message-format", features = ["compile"] }
+message-format = { version = "0.2", features = ["compile"] }
 ```
 
 ```rust
-use message_format::Catalog;
+use message_format::{Catalog, locale};
 
-let catalog = Catalog::compile_str("Hello, {$name}!").unwrap();
-let mut formatter = catalog.formatter(&"en".parse().unwrap()).unwrap();
+let catalog = Catalog::compile_str(locale!("en"), "Hello, {$name}!").unwrap();
+let mut formatter = catalog.formatter(catalog.locale()).unwrap();
 let greeting = formatter.format("main", [("name", "Ada")]).unwrap();
 assert_eq!(greeting, "Hello, \u{2068}Ada\u{2069}!");
 ```
@@ -73,7 +73,7 @@ The four published crates require Rust 1.88 or later.
 
 ## Workspace
 
-- `message-format`: `no_std` core crate containing a runtime (`message_format::runtime`) for loading verified catalogs and formatting messages, plus an optional compiler (`message_format::compiler`, behind the `compile` feature) for compiling source text to binary catalog bytes.
+- `message-format`: `no_std` core for loading catalogs and formatting messages. Use `parts` for structured output, `host` for custom functions and the optional `compiler` for building catalogs.
 - `message-format-resource-json`: JSON resource adapters over the compiler resource model.
 - `message-format-resource-toml`: TOML resource adapter over the compiler resource model.
 - `message-format-conformance`: conformance harness for fixtures and golden tests.

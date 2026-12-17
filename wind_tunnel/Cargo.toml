@@ -20,7 +20,6 @@ message-format = { features = ["compile", "default"], workspace = true }
 
 [dev-dependencies]
 criterion = "0.8.2"
-fixed_decimal = { default-features = false, version = "0.7.3" }
 message-format-resource-json.workspace = true
 message-format-resource-toml.workspace = true
 

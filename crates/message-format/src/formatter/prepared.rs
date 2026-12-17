@@ -5,7 +5,8 @@ use alloc::string::String;
 
 use super::{Formatter, ResolvedMessage, strict_text};
 use crate::{
-    Catalog, DiagnosticsSink, FormatError, FormatSink, Value,
+    FormatError, Value,
+    parts::{DiagnosticsSink, FormatSink},
     runtime::{self, Args, StrId},
 };
 
@@ -16,10 +17,13 @@ use crate::{
 /// Supply exactly `N` values in the order used at preparation time. A
 /// string slice in that array only needs to live for the rendering call.
 ///
-/// Render with the original formatter. The prepared message always refers
-/// to the original catalog and entry point. Rendering fails with
-/// [`crate::runtime::Trap::InvalidCatalogIndex`] if its slot holds a different
-/// catalog or translation tag.
+/// The [cached money example](https://github.com/forest-rs/message-format/blob/main/wind_tunnel/examples/cached_money.rs)
+/// reuses a binding with exact [`Decimal`](crate::Decimal) amounts and currency codes.
+///
+/// Reuse with the original formatter. As with [`ResolvedMessage`], a change
+/// in the winning catalog or its position returns
+/// [`FormatError::IncompatibleFormatter`]. Prepare the message again on the
+/// new formatter so argument names bind to the correct translation.
 #[derive(Clone, Copy, Debug)]
 pub struct PreparedMessage<'a, const N: usize> {
     message: ResolvedMessage<'a>,
@@ -41,7 +45,7 @@ impl<'a> Formatter<'a> {
     /// # {
     /// use message_format::Catalog;
     ///
-    /// let catalog = Catalog::compile_str("{$name} ({$code})").unwrap();
+    /// let catalog = Catalog::compile_str(message_format::locale!("en"), "{$name} ({$code})").unwrap();
     /// let mut fmt = catalog.formatter(&"en".parse().unwrap()).unwrap();
     /// let heading = fmt.prepare("main", ["name", "code"]).unwrap();
     /// for (name, code) in [("Apple", "A"), ("Pear", "P")] {
@@ -58,7 +62,7 @@ impl<'a> Formatter<'a> {
         let message = self.resolve(message_id)?;
         Ok(PreparedMessage {
             message,
-            ids: names.map(|name| message.catalog.argument_id(name)),
+            ids: names.map(|name| message.catalog.program().argument_id(name)),
         })
     }
 }
@@ -96,16 +100,16 @@ impl<const N: usize> PreparedMessage<'_, N> {
     ) -> Result<(), FormatError> {
         let handle = self.message.checked_handle(formatter)?;
         let args = PreparedArgs {
-            catalog: self.message.catalog,
+            catalog: self.message.catalog.program(),
             ids: &self.ids,
             values,
         };
-        formatter.inner.format_to(handle, &args, sink, diagnostics)
+        formatter.inner.stream_to(handle, &args, sink, diagnostics)
     }
 }
 
 struct PreparedArgs<'a, const N: usize> {
-    catalog: &'a Catalog,
+    catalog: &'a runtime::Program,
     ids: &'a [Option<StrId>; N],
     values: &'a [Value<'a>; N],
 }
@@ -128,11 +132,12 @@ impl<const N: usize> Args for PreparedArgs<'_, N> {
 #[cfg(all(test, feature = "compile"))]
 mod tests {
     use super::*;
-    use crate::{MessageArgs, runtime::Trap};
+    use crate::Catalog;
+    use crate::MessageArgs;
 
     #[test]
     fn preparation_binds_the_fallback_catalog_and_can_be_reused() {
-        let regional = Catalog::compile_inputs(
+        let regional = runtime::Program::compile_inputs(
             [crate::compiler::CompileInput {
                 name: "ui",
                 message_id: "other",
@@ -143,10 +148,9 @@ mod tests {
         )
         .unwrap()
         .0;
-        let source = Catalog::compile_str("{$name} ({$code})").unwrap();
+        let source = Catalog::compile_str(crate::locale!("en"), "{$name} ({$code})").unwrap();
         let fr: crate::Locale = "fr".parse().unwrap();
-        let regional = crate::LocalizedCatalog::new(fr.clone(), regional);
-        let source = crate::LocalizedCatalog::new("en".parse().unwrap(), source);
+        let regional = Catalog::new(fr.clone(), regional);
         let mut fmt = Formatter::from_lookup(
             &fr,
             |locale| (*locale == fr).then_some(&regional),
@@ -171,7 +175,8 @@ mod tests {
 
     #[test]
     fn preparation_matches_named_binding_for_equivalent_names() {
-        let catalog = Catalog::compile_str("{$K} {$K} {$cafe\u{301}} {$café}").unwrap();
+        let catalog =
+            Catalog::compile_str(crate::locale!("en"), "{$K} {$K} {$cafe\u{301}} {$café}").unwrap();
         let mut fmt = catalog.formatter(&"en".parse().unwrap()).unwrap();
         let names = ["K", "K", "café", "cafe\u{301}"];
         let values = [1_i64, 2, 3, 4].map(Value::from);
@@ -185,12 +190,12 @@ mod tests {
             text,
             "\u{2068}2\u{2069} \u{2068}2\u{2069} \u{2068}4\u{2069} \u{2068}4\u{2069}"
         );
-        assert_eq!(text, fmt.format_args("main", &args).unwrap());
+        assert_eq!(text, fmt.format("main", &args).unwrap());
     }
 
     #[test]
     fn prepared_output_preserves_diagnostics_and_rejects_the_wrong_catalog() {
-        let catalog = Catalog::compile_str("Hi {$name}").unwrap();
+        let catalog = Catalog::compile_str(crate::locale!("en"), "Hi {$name}").unwrap();
         let en = "en".parse().unwrap();
         let mut fmt = catalog.formatter(&en).unwrap();
         let message = fmt.prepare("main", []).unwrap();
@@ -206,11 +211,11 @@ mod tests {
             Err(FormatError::MissingArg("name".into()))
         );
 
-        let other = Catalog::compile_str("Unrelated").unwrap();
+        let other = Catalog::compile_str(crate::locale!("en"), "Unrelated").unwrap();
         let mut other_fmt = other.formatter(&en).unwrap();
         assert_eq!(
             message.format(&mut other_fmt, &[]),
-            Err(FormatError::Trap(Trap::InvalidCatalogIndex))
+            Err(FormatError::IncompatibleFormatter("main".into()))
         );
     }
 }

@@ -7,9 +7,8 @@
 
 use core::str::FromStr;
 
-use fixed_decimal::Decimal;
-use message_format::runtime::{BuiltinHost, Formatter, MessageArgs as RuntimeMessageArgs};
-use message_format::{Catalog, Locale, MessageArgs};
+use message_format::host::{BuiltinHost, Executor, MessageArgs as RuntimeMessageArgs};
+use message_format::{Catalog, Decimal, Locale, MessageArgs};
 
 fn decimal(text: &str) -> Decimal {
     Decimal::from_str(text).expect("valid fixed decimal")
@@ -20,29 +19,29 @@ fn facade_format(
     value: impl Into<message_format::OwnedValue>,
     locale: &str,
 ) -> String {
-    let catalog = Catalog::compile_str(source).expect("compile");
+    let catalog = Catalog::compile_str(locale.parse().unwrap(), source).expect("compile");
     let locale = locale.parse::<Locale>().expect("locale");
     let mut formatter = catalog.formatter(&locale).expect("facade formatter");
     let mut args = MessageArgs::new();
     args.insert("amount", value.into());
-    formatter.format_args("main", &args).expect("facade format")
+    formatter.format("main", &args).expect("facade format")
 }
 
 fn runtime_format(
     source: &str,
-    value: impl Into<message_format::runtime::OwnedValue>,
+    value: impl Into<message_format::host::OwnedValue>,
     locale: &str,
 ) -> String {
-    let catalog = Catalog::compile_str(source).expect("compile");
+    let catalog = message_format::host::Program::compile_str(source).expect("compile");
     let locale = locale.parse::<Locale>().expect("locale");
     let host = BuiltinHost::new(&locale).expect("host");
-    let mut formatter = Formatter::new(&catalog, host).expect("runtime formatter");
+    let mut formatter = Executor::new(&catalog, host).expect("runtime formatter");
     let message = formatter.resolve("main").expect("message");
     let mut args = RuntimeMessageArgs::new(&catalog);
     args.insert("amount", value.into()).expect("known argument");
     let mut output = String::new();
     formatter
-        .format_to(message, &args, &mut output, None)
+        .stream_to(message, &args, &mut output, None)
         .expect("runtime format");
     output
 }
@@ -50,7 +49,11 @@ fn runtime_format(
 #[test]
 fn collection_lengths_are_exact_numeric_arguments() {
     let items = ["tea", "coffee"];
-    let catalog = Catalog::compile_str("{$count :number useGrouping=never}").unwrap();
+    let catalog = Catalog::compile_str(
+        message_format::locale!("en"),
+        "{$count :number useGrouping=never}",
+    )
+    .unwrap();
     let mut formatter = catalog.formatter(&"en".parse().unwrap()).unwrap();
     assert_eq!(
         formatter.format("main", [("count", items.len())]).unwrap(),
@@ -60,7 +63,7 @@ fn collection_lengths_are_exact_numeric_arguments() {
     let mut args = MessageArgs::new();
     args.insert("count", usize::MAX);
     assert_eq!(
-        formatter.format_args("main", &args).unwrap(),
+        formatter.format("main", &args).unwrap(),
         usize::MAX.to_string()
     );
 }

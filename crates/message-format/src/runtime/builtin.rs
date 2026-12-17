@@ -22,7 +22,7 @@ use writeable::{Part, PartsWrite, Writeable};
 use super::inline::InlineText;
 use crate::common::text::{is_bidi_control, strip_bidi_controls};
 use crate::runtime::{
-    catalog::Catalog,
+    catalog::Program,
     error::{
         FormatError, HostCallError, ImplementationFailure, MessageFunctionError, Trap,
         UnsupportedOperation,
@@ -374,7 +374,7 @@ impl BuiltinHostCatalogIndex {
             .ok_or(HostCallError::UnknownFunction { fn_id })
     }
 
-    fn new(catalog: &Catalog, host: &BuiltinHost) -> Result<Self, FormatError> {
+    fn new(catalog: &Program, host: &BuiltinHost) -> Result<Self, FormatError> {
         let mut by_id = Vec::with_capacity(catalog.func_count());
         let mut has_numeric_selector = false;
         let mut static_options = Vec::new();
@@ -449,11 +449,13 @@ impl BuiltinHostCatalogIndex {
 
 /// Built-in host implementation for a subset of MF2 default functions.
 ///
-/// Pass [`Self::new`]'s result to [`crate::runtime::Formatter::new`] to use
+/// Pass [`Self::new`]'s result to [`host::Executor::new`](crate::host::Executor::new) to use
 /// these functions with runtime arguments. The host locale controls both
-/// plural selection and presentation, even when [`crate::runtime::MultiFormatter::new`]
+/// plural selection and presentation, even when
+/// [`host::Executor::from_catalogs`](crate::host::Executor::from_catalogs)
 /// searches several catalogs. For translations in different languages use
-/// [`crate::CatalogSet::formatter`] to select plurals in each message's language.
+/// [`CatalogSet::formatter`](crate::CatalogSet::formatter) to select plurals
+/// in each message's language.
 ///
 /// # Direction and isolation
 ///
@@ -599,7 +601,7 @@ impl BuiltinHost {
 
     pub(crate) fn index_translation(
         &mut self,
-        catalog: &Catalog,
+        catalog: &Program,
         locale: &Locale,
     ) -> Result<BuiltinHostCatalogIndex, FormatError> {
         let mut index = self.index(catalog)?;
@@ -658,7 +660,7 @@ impl BuiltinHost {
 
     fn default_text<'a>(
         &mut self,
-        catalog: &Catalog,
+        catalog: &Program,
         value: &'a Value<'a>,
     ) -> Option<Cow<'a, str>> {
         match value {
@@ -675,7 +677,7 @@ impl BuiltinHost {
 
     fn resolve(
         &mut self,
-        catalog: &Catalog,
+        catalog: &Program,
         index: &BuiltinHostCatalogIndex,
         entry: &BuiltinEntry,
         args: &[Value<'_>],
@@ -712,7 +714,7 @@ impl BuiltinHost {
 
     fn apply(
         &mut self,
-        catalog: &Catalog,
+        catalog: &Program,
         index: &BuiltinHostCatalogIndex,
         entry: &BuiltinEntry,
         args: &[Value<'_>],
@@ -803,13 +805,13 @@ impl Host for BuiltinHost {
         self.direction
     }
 
-    fn index(&mut self, catalog: &Catalog) -> Result<BuiltinHostCatalogIndex, FormatError> {
+    fn index(&mut self, catalog: &Program) -> Result<BuiltinHostCatalogIndex, FormatError> {
         BuiltinHostCatalogIndex::new(catalog, self)
     }
 
     fn function_is_known(
         &self,
-        _catalog: &Catalog,
+        _catalog: &Program,
         index: &BuiltinHostCatalogIndex,
         fn_id: u16,
     ) -> Option<bool> {
@@ -823,7 +825,7 @@ impl Host for BuiltinHost {
 
     fn unresolved_operand_error(
         &self,
-        _catalog: &Catalog,
+        _catalog: &Program,
         index: &BuiltinHostCatalogIndex,
         fn_id: u16,
     ) -> Option<MessageFunctionError> {
@@ -833,7 +835,7 @@ impl Host for BuiltinHost {
 
     fn call(
         &mut self,
-        catalog: &Catalog,
+        catalog: &Program,
         index: &BuiltinHostCatalogIndex,
         fn_id: u16,
         args: &[Value<'_>],
@@ -846,7 +848,7 @@ impl Host for BuiltinHost {
 
     fn call_to(
         &mut self,
-        catalog: &Catalog,
+        catalog: &Program,
         index: &BuiltinHostCatalogIndex,
         fn_id: u16,
         args: &[Value<'_>],
@@ -906,7 +908,7 @@ impl Host for BuiltinHost {
 
     fn call_select(
         &mut self,
-        catalog: &Catalog,
+        catalog: &Program,
         index: &BuiltinHostCatalogIndex,
         fn_id: u16,
         args: &[Value<'_>],
@@ -958,7 +960,7 @@ impl Host for BuiltinHost {
 
     fn project_select(
         &mut self,
-        catalog: &Catalog,
+        catalog: &Program,
         index: &BuiltinHostCatalogIndex,
         fn_id: u16,
         value: &Value<'_>,
@@ -1009,7 +1011,7 @@ impl Host for BuiltinHost {
 
     fn format_default(
         &mut self,
-        catalog: &Catalog,
+        catalog: &Program,
         _index: &BuiltinHostCatalogIndex,
         value: &Value<'_>,
     ) -> Option<String> {
@@ -1025,7 +1027,7 @@ impl Host for BuiltinHost {
 
     fn format_default_to(
         &mut self,
-        catalog: &Catalog,
+        catalog: &Program,
         _index: &BuiltinHostCatalogIndex,
         value: &Value<'_>,
         sink: &mut dyn FormatSink,
@@ -1096,7 +1098,7 @@ impl Host for BuiltinHost {
     }
 }
 
-fn default_number<'a>(catalog: &Catalog, value: &'a Value<'_>) -> Option<Cow<'a, ResolvedNumber>> {
+fn default_number<'a>(catalog: &Program, value: &'a Value<'_>) -> Option<Cow<'a, ResolvedNumber>> {
     match value {
         Value::Number(number) => Some(Cow::Borrowed(number)),
         Value::Int(_) | Value::Float(_) => Some(Cow::Owned(ResolvedNumber::new(
@@ -1109,7 +1111,7 @@ fn default_number<'a>(catalog: &Catalog, value: &'a Value<'_>) -> Option<Cow<'a,
     }
 }
 
-fn plain_text<'a>(catalog: &'a Catalog, value: &'a Value<'a>) -> Cow<'a, str> {
+fn plain_text<'a>(catalog: &'a Program, value: &'a Value<'a>) -> Cow<'a, str> {
     // Keep text-backed values borrowed here so string-formatting paths only
     // allocate once for the final result instead of cloning into a temporary.
     match value {
@@ -1164,7 +1166,7 @@ impl ValueDirection {
 fn integer_plural_rule(
     builtin: BuiltinFn,
     options: &[StaticOption],
-    catalog: &Catalog,
+    catalog: &Program,
 ) -> Option<PluralRuleType> {
     if !matches!(builtin, BuiltinFn::Number | BuiltinFn::Integer) {
         return None;
@@ -1183,7 +1185,7 @@ fn integer_plural_rule(
 }
 
 fn format_string(
-    catalog: &Catalog,
+    catalog: &Program,
     value: &Value<'_>,
     direction: ValueDirection,
 ) -> ResolvedString {
@@ -1198,7 +1200,7 @@ fn format_string(
     }
 }
 
-fn value_text<'a>(catalog: &'a Catalog, value: &'a Value<'a>) -> Option<&'a str> {
+fn value_text<'a>(catalog: &'a Program, value: &'a Value<'a>) -> Option<&'a str> {
     match value {
         Value::Str(value) => Some(value),
         Value::StrRef(id) => catalog.pool_string_opt(*id),
@@ -1236,7 +1238,7 @@ fn formatted(value: &Value<'_>, text: String, presentation: ResolvedPresentation
 // `select` must be literal. The VM already reports an unresolved option,
 // but it still disables selection even though it is absent from iter().
 fn reject_dynamic_select(
-    catalog: &Catalog,
+    catalog: &Program,
     options: FunctionOptions<'_>,
     on_error: &mut dyn FnMut(MessageFunctionError),
 ) -> bool {

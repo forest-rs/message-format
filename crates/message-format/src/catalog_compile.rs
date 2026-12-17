@@ -3,10 +3,33 @@
 
 use alloc::{boxed::Box, format, string::String, vec::Vec};
 
-use crate::{compiler, runtime::Catalog};
+use crate::{compiler, runtime::Program};
 
 #[cfg_attr(docsrs, doc(cfg(feature = "compile")))]
-impl Catalog {
+impl crate::Catalog {
+    /// Compile one MF2 message with ID `main` in the supplied language.
+    pub fn compile_str(
+        locale: crate::Locale,
+        source: &str,
+    ) -> Result<Self, compiler::CompileError> {
+        Self::compile(locale, source, compiler::CompileOptions::default())
+    }
+
+    /// Like [`Self::compile_str`], with explicit compiler options.
+    ///
+    /// For a collection of named messages use [`compiler::CatalogBuilder`]
+    /// and load the resulting bytes with [`Self::from_vec`].
+    pub fn compile(
+        locale: crate::Locale,
+        source: &str,
+        options: compiler::CompileOptions,
+    ) -> Result<Self, compiler::CompileError> {
+        Ok(Self::new(locale, Program::compile(source, options)?))
+    }
+}
+
+#[cfg_attr(docsrs, doc(cfg(feature = "compile")))]
+impl Program {
     /// Compile one MF2 message source string and decode it into a loaded catalog.
     pub fn compile(
         source: &str,
@@ -98,15 +121,15 @@ impl Catalog {
     }
 }
 
-fn from_compiler_bytes(bytes: Vec<u8>) -> Result<Catalog, compiler::CompileError> {
-    Catalog::from_vec(bytes).map_err(|err| compiler::CompileError::InternalError {
+fn from_compiler_bytes(bytes: Vec<u8>) -> Result<Program, compiler::CompileError> {
+    Program::from_vec(bytes).map_err(|err| compiler::CompileError::InternalError {
         detail: format!("compiler emitted invalid catalog: {err:?}"),
     })
 }
 
 fn load_report(
     report: compiler::CompileReport,
-) -> Result<(Catalog, compiler::SourceMap), compiler::BuildError> {
+) -> Result<(Program, compiler::SourceMap), compiler::BuildError> {
     let compiled = report.into_result().map_err(first_build_error)?;
     let catalog = from_compiler_bytes(compiled.bytes).map_err(|error| compiler::BuildError {
         severity: compiler::DiagnosticSeverity::Error,

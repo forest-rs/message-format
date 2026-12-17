@@ -12,6 +12,8 @@ sink to keep both. A fatal error takes precedence in all three cases.
 Match the errors that require specific handling and preserve the remaining
 diagnostics with a catch-all arm. `CompileError`, `CatalogError`, `FormatError`,
 `MessageFunctionError` and `UnsupportedOperation` can gain new variants.
+Host integrations should do the same for `Trap`, `HostCallError` and
+`ImplementationFailure`. Enabling `conformance` adds test-specific failures.
 
 ## Compiler (`CompileError`)
 
@@ -31,6 +33,8 @@ diagnostics with a catch-all arm. `CompileError`, `CatalogError`, `FormatError`,
 
 `FormatError` separates message/input/host/runtime issues:
 - Message/arg lookup (`UnknownMessageId`, `MissingArg`).
+- A stale cached binding (`IncompatibleFormatter`). Resolve or prepare the
+  message again when the winning catalog or its position changes.
 - VM/runtime invariants (`StackUnderflow`, `BadPc`, `Trap`).
 - Host integration (`UnknownFunction`, `Function`).
 - Catalog decode issues wrapped as `Decode(CatalogError)`.
