@@ -5,11 +5,10 @@ Enable `compile` alongside the default features to start from MF2 text.
 ```rust
 # #[cfg(feature = "compile")]
 # {
-use message_format::Catalog;
+use message_format::{Catalog, locale};
 
-let catalog = Catalog::compile_str("Hello, {$name}!")?;
-let locale = "en".parse()?;
-let mut formatter = catalog.formatter(&locale)?;
+let catalog = Catalog::compile_str(locale!("en"), "Hello, {$name}!")?;
+let mut formatter = catalog.formatter(catalog.locale())?;
 let text = formatter.format("main", [("name", "Ada")])?;
 
 assert_eq!(text, "Hello, \u{2068}Ada\u{2069}!");
@@ -17,8 +16,9 @@ assert_eq!(text, "Hello, \u{2068}Ada\u{2069}!");
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
-A [`Catalog`] holds the messages. A [`Formatter`] borrows it and keeps locale
-data between calls. `compile_str` gives a single message the ID `main`.
+A [`Catalog`] holds messages in one language. Use [`locale!`] for a fixed
+language or parse a tag into a [`Locale`] at run time. A [`Formatter`] borrows
+the catalog and keeps presentation data between calls. `compile_str` gives a single message the ID `main`.
 The invisible characters around Ada isolate the name for bidirectional
 display. Set `CompileOptions::default_bidi_isolation` to `false` if your
 renderer already handles isolation.
@@ -38,10 +38,10 @@ For messages without arguments, use [`NO_ARGS`] as in
 ```rust
 # #[cfg(feature = "compile")]
 # {
-use message_format::{Catalog, FormatError, Value};
+use message_format::{Catalog, FormatError, Value, locale};
 
-let catalog = Catalog::compile_str("{$name} ordered {$count :number} items.")?;
-let mut formatter = catalog.formatter(&"en".parse()?)?;
+let catalog = Catalog::compile_str(locale!("en"), "{$name} ordered {$count :number} items.")?;
+let mut formatter = catalog.formatter(catalog.locale())?;
 let args = [("name", Value::from("Ada")), ("count", Value::from(1200))];
 assert!(formatter.format("main", args)?.contains("1,200"));
 

@@ -6,6 +6,29 @@ use alloc::{boxed::Box, format, string::String, vec::Vec};
 use crate::{compiler, runtime::Catalog};
 
 #[cfg_attr(docsrs, doc(cfg(feature = "compile")))]
+impl crate::Catalog {
+    /// Compile one MF2 message with ID `main` in the supplied language.
+    pub fn compile_str(
+        locale: crate::Locale,
+        source: &str,
+    ) -> Result<Self, compiler::CompileError> {
+        Self::compile(locale, source, compiler::CompileOptions::default())
+    }
+
+    /// Like [`Self::compile_str`], with explicit compiler options.
+    ///
+    /// For a collection of named messages use [`compiler::CatalogBuilder`]
+    /// and load the resulting bytes with [`Self::from_vec`].
+    pub fn compile(
+        locale: crate::Locale,
+        source: &str,
+        options: compiler::CompileOptions,
+    ) -> Result<Self, compiler::CompileError> {
+        Ok(Self::new(locale, Catalog::compile(source, options)?))
+    }
+}
+
+#[cfg_attr(docsrs, doc(cfg(feature = "compile")))]
 impl Catalog {
     /// Compile one MF2 message source string and decode it into a loaded catalog.
     pub fn compile(

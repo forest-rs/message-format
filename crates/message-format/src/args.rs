@@ -16,7 +16,7 @@ use crate::{Value, runtime};
 /// # {
 /// use message_format::{Catalog, NO_ARGS};
 ///
-/// let catalog = Catalog::compile_str("Help")?;
+/// let catalog = Catalog::compile_str(message_format::locale!("en"), "Help")?;
 /// let mut formatter = catalog.formatter(&"en".parse()?)?;
 /// assert_eq!(formatter.format("main", NO_ARGS)?, "Help");
 /// # }
@@ -243,7 +243,7 @@ mod tests {
     #[cfg(feature = "compile")]
     #[test]
     fn named_arguments_match_equivalent_spellings_in_both_apis() {
-        let locale = "en".parse().unwrap();
+        let locale = crate::locale!("en");
         for (source, expected) in [
             ("{$café}", "2"),
             ("{$cafe\u{301}}", "2"),
@@ -264,7 +264,8 @@ mod tests {
                 },
             )
             .unwrap();
-            let mut facade = catalog.formatter(&locale).unwrap();
+            let app = crate::Catalog::new(locale.clone(), catalog.clone());
+            let mut facade = app.formatter(&locale).unwrap();
             let host = runtime::BuiltinHost::new(&locale).unwrap();
             let mut formatter = runtime::Formatter::new(&catalog, host).unwrap();
             let message = formatter.resolve("main").unwrap();

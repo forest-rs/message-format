@@ -18,7 +18,7 @@ The latest release notes for `message-format` are for [0.1.0](#010-2026-12-14).
   `items.len()`. Values above `i64::MAX` stay exact and follow locale
   grouping. Pass identifiers as strings for ungrouped text.
 - Inspect `ResolvedMessage::translation_locale()` to see which translation
-  supplied a message after fallback. Untagged catalogs return `None`.
+  supplied a message after fallback.
 - Use `formatter.format(id, NO_ARGS)` for messages without arguments.
 - Check the active catalogs for missing function names before rendering
   with `Formatter::unsupported_functions`.
@@ -73,8 +73,7 @@ These calls can still compile and produce different results.
 - For resolved messages, replace `format_strict` with `format_resolved` and
   `format` with `format_resolved_best_effort`.
   `Formatter::resolve` returns a `ResolvedMessage` borrowing the catalog.
-  It rejects a different catalog or translation tag at the same slot,
-  including switching between tagged and untagged uses of one catalog.
+  It rejects a different catalog at the same slot.
 - Rename `PreparedMessage::format_strict` to `format`. Generated text methods
   remain strict.
 - Replace `CatalogBundle::new(entries, &requested)` with
@@ -84,10 +83,13 @@ These calls can still compile and produce different results.
   For fallible loaders, fetch the catalogs first and use
   `Formatter::from_lookup` to borrow them without an implicit source.
   `CatalogBundle::from_lookup` and `LookupError` have been removed.
-- `Formatter::from_lookup` takes borrowed `LocalizedCatalog` entries for both
-  lookup and fallback. `CatalogSet::get` and `source` return those entries.
-  Use `.catalog` for the underlying catalog. For one translation with a
-  separate presentation locale use `LocalizedCatalog::formatter`.
+- Pass the translation language first when compiling or loading a catalog,
+  as in `Catalog::compile_str(locale!("en"), source)?`. The reader's locale
+  still goes to `catalog.formatter(&requested)`. This also replaces
+  `LocalizedCatalog::new`. Use `catalog.locale()` to read its language.
+- `CatalogSet::get`, `source` and `Formatter::from_lookup` now use
+  `&Catalog` directly. For multi-message builds use `compiler::CatalogBuilder`
+  and load its bytes with `Catalog::from_vec`.
 - Use `Catalog::message_ids` and `Catalog::contains` for coverage checks.
 
 ## [0.1.0][] (2026-12-14)

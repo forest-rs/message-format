@@ -132,7 +132,7 @@ fn stored_value<'a>(
 
 /// Resolved message handle for repeated formatting.
 ///
-/// Get one from [`Catalog::resolve`] or [`crate::runtime::Formatter::resolve`].
+/// Get one from [`crate::runtime::Formatter::resolve`].
 /// Pass it to [`crate::runtime::Formatter::format_to`] with the same catalog.
 ///
 /// A handle identifies executable code within its catalog. Different message
@@ -1010,7 +1010,7 @@ impl fmt::Display for FormatFieldKind<'_> {
 ///     fn markup_close(&mut self, _: &str, _: &[FormatOption<'_>]) {}
 /// }
 ///
-/// let catalog = Catalog::compile_str("{$n :number}")?;
+/// let catalog = Catalog::compile_str(message_format::locale!("en"), "{$n :number}")?;
 /// let mut formatter = catalog.formatter(&"en".parse()?)?;
 /// let message = formatter.resolve("main")?;
 /// let mut args = MessageArgs::new();

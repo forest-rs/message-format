@@ -16,7 +16,7 @@
 //! let mut builder = CatalogBuilder::new();
 //! builder.add_resource_input(input)?;
 //! let bytes = builder.compile_bytes()?;
-//! # assert!(message_format::Catalog::from_vec(bytes)?.contains("cart.title"));
+//! # assert!(message_format::Catalog::from_vec(message_format::locale!("en"), bytes)?.contains("cart.title"));
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 //!

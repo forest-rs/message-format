@@ -12,10 +12,10 @@ message-format = { git = "https://github.com/forest-rs/message-format", features
 ```
 
 ```rust
-use message_format::Catalog;
+use message_format::{Catalog, locale};
 
-let catalog = Catalog::compile_str("Hello, {$name}!").unwrap();
-let mut formatter = catalog.formatter(&"en".parse().unwrap()).unwrap();
+let catalog = Catalog::compile_str(locale!("en"), "Hello, {$name}!").unwrap();
+let mut formatter = catalog.formatter(catalog.locale()).unwrap();
 let greeting = formatter.format("main", [("name", "Ada")]).unwrap();
 assert_eq!(greeting, "Hello, \u{2068}Ada\u{2069}!");
 ```

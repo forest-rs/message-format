@@ -1820,7 +1820,9 @@ fn bench_named_arguments(c: &mut Criterion) {
             args.insert(format!("name{index}"), "Grace");
             pattern.push_str(&format!("{{ $name{index} }}!"));
         }
-        let catalog = Catalog::compile_str(&pattern.repeat(repetitions)).unwrap();
+        let catalog =
+            message_format::Catalog::compile_str(locale("en"), &pattern.repeat(repetitions))
+                .unwrap();
         let mut formatter = catalog.formatter(&locale("en-US")).unwrap();
         let handle = formatter.resolve("main").unwrap();
         assert_eq!(
@@ -1843,7 +1845,7 @@ fn bench_named_arguments(c: &mut Criterion) {
 
 fn bench_changing_arguments(c: &mut Criterion) {
     let mut group = c.benchmark_group("changing_arguments");
-    let catalog = Catalog::compile_str("{$name} ({$code})").unwrap();
+    let catalog = message_format::Catalog::compile_str(locale("en"), "{$name} ({$code})").unwrap();
     let en = locale("en");
     let mut formatter = catalog.formatter(&en).unwrap();
     let message = formatter.resolve("main").unwrap();
@@ -1869,6 +1871,7 @@ fn bench_changing_arguments(c: &mut Criterion) {
     assert_eq!(pairs(), expected, "borrowed pairs must render both values");
     group.bench_function("borrowed_pairs", |b| b.iter(&mut pairs));
 
+    let catalog = Catalog::compile_str("{$name} ({$code})").unwrap();
     let mut runtime = Formatter::new(&catalog, BuiltinHost::new(&en).unwrap()).unwrap();
     let handle = runtime.resolve("main").unwrap();
     let [name_id, code_id] = ["name", "code"].map(|name| arg_id(&catalog, name));

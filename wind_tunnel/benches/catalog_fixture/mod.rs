@@ -1,8 +1,8 @@
 // Copyright 2026 the Message Format Authors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-use message_format::Catalog;
 use message_format::compiler::{CompileInput, CompileOptions, SourceKind, compile_inputs};
+use message_format::runtime::Catalog;
 
 pub(super) const CASES: [(&str, &str); 2] = [
     ("catalog_simple", "Hello { $name }!"),

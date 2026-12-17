@@ -36,7 +36,7 @@ extern crate alloc;
 #[cfg(feature = "std")]
 extern crate std;
 
-pub use icu_locale_core::Locale;
+pub use icu_locale_core::{Locale, locale};
 // The dependency selects ICU4X's thread-safe data representation.
 #[cfg(feature = "sync")]
 use icu_provider as _;
@@ -64,14 +64,14 @@ pub use value::{OwnedValue, Value};
 mod formatter;
 #[cfg(feature = "icu")]
 pub use args::{MessageArgs, NO_ARGS};
-pub use catalog::{CatalogSet, CatalogSetError, LocalizedCatalog};
+pub use catalog::{Catalog, CatalogSet, CatalogSetError};
 #[cfg(feature = "icu")]
 pub use formatter::{Formatter, PreparedMessage, ResolvedMessage};
 #[cfg(feature = "icu")]
 #[doc(inline)]
 pub use runtime::locale_fallback_candidates;
 #[doc(inline)]
-pub use runtime::{Catalog, CatalogError, FormatError, MessageFunctionError, UnsupportedOperation};
+pub use runtime::{CatalogError, FormatError, MessageFunctionError, UnsupportedOperation};
 
 #[cfg(all(test, feature = "sync"))]
 #[test]
@@ -114,11 +114,8 @@ mod tests {
     }
 
     #[cfg(feature = "compile")]
-    fn localized(tag: &str, source: &str) -> LocalizedCatalog {
-        LocalizedCatalog::new(
-            locale(tag),
-            Catalog::compile_str(source).unwrap_or_else(|e| panic!("compile {tag}: {e:?}")),
-        )
+    fn localized(tag: &str, source: &str) -> Catalog {
+        Catalog::compile_str(locale(tag), source).unwrap_or_else(|e| panic!("compile {tag}: {e:?}"))
     }
 
     #[cfg(all(feature = "compile", feature = "std"))]
@@ -126,13 +123,17 @@ mod tests {
     fn compile_entry_points_preserve_simple_whitespace() {
         let source = "  hello  ";
         let catalog_direct =
-            Catalog::compile(source, compiler::CompileOptions::default()).expect("compile");
+            Catalog::compile(locale("en"), source, compiler::CompileOptions::default())
+                .expect("compile");
         let compiled_str = compiler::compile_str(source).expect("compile_str");
-        let catalog_str = Catalog::from_bytes(&compiled_str).expect("from bytes");
+        let catalog_str = Catalog::from_bytes(locale("en"), &compiled_str).expect("from bytes");
 
         let path = unique_temp_path("mf2_whitespace");
         std::fs::write(&path, source).expect("write temp source");
-        let catalog_file = Catalog::compile_file(&path).expect("compile_file");
+        let catalog_file = Catalog::new(
+            locale("en"),
+            runtime::Catalog::compile_file(&path).expect("compile_file"),
+        );
         std::fs::remove_file(&path).expect("remove temp source");
 
         let mut fmt_direct = catalog_direct.formatter(&locale("en-US")).expect("fmt");
@@ -157,7 +158,7 @@ mod tests {
     fn compile_file_missing_path_returns_io_error() {
         let path = unique_temp_path("mf2_missing_compile_file_test_should_not_exist");
         let _ = std::fs::remove_file(&path);
-        let err = Catalog::compile_file(&path).unwrap_err();
+        let err = runtime::Catalog::compile_file(&path).unwrap_err();
         match err {
             compiler::CompileError::IoError { path: got, source } => {
                 assert_eq!(got, path);
@@ -170,7 +171,7 @@ mod tests {
     #[cfg(feature = "compile")]
     #[test]
     fn compile_resources_merges_named_message_bodies() {
-        let (catalog, source_map) = Catalog::compile_resources(
+        let (catalog, source_map) = runtime::Catalog::compile_resources(
             [compiler::ResourceInput::new(
                 "app.toml",
                 compiler::SourceKind::Other(String::from("resource-toml")),
@@ -182,8 +183,8 @@ mod tests {
         .expect("compile");
 
         assert_eq!(source_map.sources.len(), 1);
-        assert!(catalog.resolve("hello").is_ok());
-        assert!(catalog.resolve("bye").is_ok());
+        assert!(catalog.message_pc("hello").is_some());
+        assert!(catalog.message_pc("bye").is_some());
     }
 
     #[cfg(feature = "compile")]
@@ -192,7 +193,7 @@ mod tests {
         let mut manifest = compiler::FunctionManifest::new();
         manifest.insert(compiler::FunctionSchema::new("custom:format").allow_format());
 
-        let err = Catalog::compile_with_manifest(
+        let err = runtime::Catalog::compile_with_manifest(
             "{ $value :custom:missing }",
             compiler::CompileOptions::default(),
             &manifest,
@@ -310,8 +311,8 @@ mod tests {
     }
 
     #[cfg(feature = "compile")]
-    fn compile_messages(messages: &[(&str, &str)]) -> Catalog {
-        let (catalog, _) = Catalog::compile_inputs(
+    fn compile_messages(messages: &[(&str, &str)]) -> runtime::Catalog {
+        let (catalog, _) = runtime::Catalog::compile_inputs(
             messages.iter().map(|(id, source)| compiler::CompileInput {
                 name: id,
                 message_id: id,
@@ -332,14 +333,14 @@ mod tests {
         let source = compile_messages(&[("help", "Fallback"), ("bye", "Bye {$who}")]);
         let requested = locale("pt-MZ");
         let root = locale("und");
-        let und = LocalizedCatalog::new(root.clone(), und);
-        let source = LocalizedCatalog::new(locale("en"), source);
+        let und = Catalog::new(root.clone(), und);
+        let source = Catalog::new(locale("en"), source);
         let mut visited = alloc::vec::Vec::new();
         let mut fmt = Formatter::from_lookup(
             &requested,
             |tag| {
                 visited.push(tag.clone());
-                if *tag == pt.locale {
+                if tag == pt.locale() {
                     Some(&pt)
                 } else {
                     (*tag == root).then_some(&und)
@@ -350,12 +351,12 @@ mod tests {
         .unwrap();
         assert_eq!(visited, locale_fallback_candidates(&requested));
         for (id, expected) in [
-            ("main", &pt.locale),
-            ("help", &und.locale),
-            ("bye", &source.locale),
+            ("main", pt.locale()),
+            ("help", und.locale()),
+            ("bye", source.locale()),
         ] {
             let message = fmt.resolve(id).unwrap();
-            assert_eq!(message.translation_locale(), Some(expected));
+            assert_eq!(message.translation_locale(), expected);
         }
         let mut args = MessageArgs::new();
         assert_eq!(fmt.format_args("main", &args).unwrap(), "Olá");
@@ -403,7 +404,7 @@ mod tests {
         assert_eq!(fmt.format("main", [("n", 1)]).unwrap(), "one");
         assert_eq!(
             fmt.resolve("main").unwrap().translation_locale(),
-            Some(&english.locale)
+            english.locale()
         );
         let mut direct = english.formatter(&requested).unwrap();
         assert_eq!(direct.format("main", [("n", 1)]).unwrap(), "one");
@@ -414,17 +415,14 @@ mod tests {
     fn translation_locale_borrows_the_authored_tag_even_when_it_matches_the_request() {
         let english = localized("en", "Help");
         let message = english
-            .formatter(&english.locale)
+            .formatter(english.locale())
             .unwrap()
             .resolve("main")
             .unwrap();
         assert!(core::ptr::eq(
-            message.translation_locale().unwrap(),
-            &english.locale
+            message.translation_locale(),
+            english.locale()
         ));
-
-        let untagged = english.catalog.formatter(&english.locale).unwrap();
-        assert_eq!(untagged.resolve("main").unwrap().translation_locale(), None);
     }
 
     #[cfg(feature = "compile")]
@@ -435,11 +433,11 @@ mod tests {
         let set = CatalogSet::new(
             &locale("en"),
             [
-                LocalizedCatalog::new(
+                Catalog::new(
                     locale("en"),
                     compile_messages(&[("source", cardinal), ("rank", ordinal)]),
                 ),
-                LocalizedCatalog::new(
+                Catalog::new(
                     locale("fr"),
                     compile_messages(&[("local", cardinal), ("rang", ordinal)]),
                 ),
@@ -467,7 +465,7 @@ mod tests {
             let locale = locale(tag);
             for mut fmt in [
                 set.formatter(&locale).unwrap(),
-                set.source().catalog.formatter(&locale).unwrap(),
+                set.source().formatter(&locale).unwrap(),
             ] {
                 let text = fmt.format("main", [("n", 1234)]).unwrap();
                 assert_eq!(
@@ -482,9 +480,11 @@ mod tests {
     #[cfg(feature = "compile")]
     #[test]
     fn explicit_options_override_locale_preferences_for_one_expression() {
-        let catalog =
-            Catalog::compile_str("{$n :number} {$n :number numberingSystem=latn} {$n :number}")
-                .unwrap();
+        let catalog = Catalog::compile_str(
+            locale("en"),
+            "{$n :number} {$n :number numberingSystem=latn} {$n :number}",
+        )
+        .unwrap();
         let mut fmt = catalog.formatter(&locale("en-u-nu-arab")).unwrap();
         assert_eq!(
             fmt.format("main", [("n", 1234)]).unwrap(),
@@ -495,7 +495,8 @@ mod tests {
     #[cfg(all(feature = "compile", feature = "percent"))]
     #[test]
     fn percent_keeps_locale_numbering_system() {
-        let catalog = Catalog::compile_str("{$n :percent} {$n :number style=percent}").unwrap();
+        let catalog =
+            Catalog::compile_str(locale("en"), "{$n :percent} {$n :number style=percent}").unwrap();
         let mut fmt = catalog.formatter(&locale("en-u-nu-arab")).unwrap();
         assert_eq!(
             fmt.format("main", [("n", 1)])
@@ -509,7 +510,7 @@ mod tests {
     #[cfg(all(feature = "compile", feature = "datetime"))]
     #[test]
     fn datetime_fields_keep_locale_hour_cycle_unless_overridden() {
-        let catalog = Catalog::compile_str(
+        let catalog = Catalog::compile_str(locale("en"),
             "{$t :datetime hour=2-digit minute=2-digit} {$t :datetime hour=2-digit minute=2-digit hourCycle=h12}"
         ).unwrap();
         let mut fmt = catalog.formatter(&locale("en-US-u-hc-h23")).unwrap();
@@ -539,9 +540,9 @@ mod tests {
             &locale("pt"),
             [
                 // pt-PT only has "greeting"
-                LocalizedCatalog::new(locale("pt-PT"), compile_messages(&[("greeting", "Olá")])),
+                Catalog::new(locale("pt-PT"), compile_messages(&[("greeting", "Olá")])),
                 // pt has both "greeting" and "farewell"
-                LocalizedCatalog::new(
+                Catalog::new(
                     locale("pt"),
                     compile_messages(&[("greeting", "Oi"), ("farewell", "Tchau")]),
                 ),
@@ -572,9 +573,9 @@ mod tests {
             &locale("pt"),
             [
                 // pt-PT has "greeting" (literal only — "recipient" is NOT interned)
-                LocalizedCatalog::new(locale("pt-PT"), compile_messages(&[("greeting", "Olá")])),
+                Catalog::new(locale("pt-PT"), compile_messages(&[("greeting", "Olá")])),
                 // pt has "farewell" which uses $recipient (interned in pt's string pool)
-                LocalizedCatalog::new(
+                Catalog::new(
                     locale("pt"),
                     compile_messages(&[("farewell", "Adeus { $recipient }")]),
                 ),
@@ -617,8 +618,8 @@ mod tests {
         let catalogs = CatalogSet::new(
             &locale("fr"),
             [
-                LocalizedCatalog::new(locale("fr-CA"), compile_messages(&[("bye", "Salut")])),
-                LocalizedCatalog::new(
+                Catalog::new(locale("fr-CA"), compile_messages(&[("bye", "Salut")])),
+                Catalog::new(
                     locale("fr"),
                     compile_messages(&[("welcome", "Bonjour {#b}{$name}{/b} {$extra}")]),
                 ),
@@ -664,7 +665,7 @@ mod tests {
             ("{|2024-05-01| :date}", "date", cfg!(feature = "datetime")),
             ("{$v :vendor:unknown}", "vendor:unknown", false),
         ] {
-            let catalog = Catalog::compile_str(source).unwrap();
+            let catalog = Catalog::compile_str(locale("en"), source).unwrap();
             let mut formatter = catalog.formatter(&locale("en")).unwrap();
             let unsupported = formatter.unsupported_functions();
             if enabled {
@@ -701,7 +702,7 @@ mod tests {
     #[cfg(feature = "compile")]
     #[test]
     fn percent_style_requires_a_feature_even_when_number_is_available() {
-        let catalog = Catalog::compile_str("{$n :number style=percent}").unwrap();
+        let catalog = Catalog::compile_str(locale("en"), "{$n :number style=percent}").unwrap();
         let mut formatter = catalog.formatter(&locale("en")).unwrap();
         assert!(formatter.unsupported_functions().is_empty());
         let args = [("n", 1250)];
@@ -727,7 +728,7 @@ mod tests {
                     .contains("{$n}")
             );
         }
-        let invalid = Catalog::compile_str("{$n :number style=$style}").unwrap();
+        let invalid = Catalog::compile_str(locale("en"), "{$n :number style=$style}").unwrap();
         let mut formatter = invalid.formatter(&locale("en")).unwrap();
         let args = [("n", Value::from(1)), ("style", Value::from("typo"))];
         assert_eq!(
@@ -738,7 +739,7 @@ mod tests {
 
     #[cfg(feature = "compile")]
     fn compile_and_format(source: &str, args: &MessageArgs<'_>) -> String {
-        let catalog = Catalog::compile_str(source).expect("compile");
+        let catalog = Catalog::compile_str(locale("en"), source).expect("compile");
         let mut formatter = catalog.formatter(&locale("en-US")).expect("formatter");
         formatter.format_args("main", args).expect("format")
     }
@@ -804,7 +805,7 @@ mod tests {
     fn formatter_host_locale_independent_of_catalog() {
         // Bare numeric expressions use the formatter host's locale even
         // though the catalog itself has no locale.
-        let catalog = Catalog::compile_str("{ $n }").expect("compile");
+        let catalog = Catalog::compile_str(locale("en"), "{ $n }").expect("compile");
 
         let mut formatter = catalog.formatter(&locale("fr")).expect("formatter");
 
@@ -819,7 +820,7 @@ mod tests {
     #[cfg(feature = "compile")]
     #[test]
     fn bare_integer_interpolation_uses_locale_grouping() {
-        let catalog = Catalog::compile_str("{ $n }").expect("compile");
+        let catalog = Catalog::compile_str(locale("en"), "{ $n }").expect("compile");
         let mut formatter = catalog.formatter(&locale("en-US")).expect("formatter");
         let mut args = MessageArgs::new();
         args.insert("n", 1_000_i64);

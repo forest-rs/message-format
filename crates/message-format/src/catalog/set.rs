@@ -4,7 +4,7 @@
 use alloc::{string::String, vec::Vec};
 use core::{error::Error, fmt};
 
-use crate::{Catalog, CatalogError, Locale, LocalizedCatalog};
+use crate::{Catalog, CatalogError, Locale};
 #[cfg(feature = "icu")]
 use crate::{FormatError, Formatter};
 
@@ -32,7 +32,7 @@ macro_rules! include_catalogs {
 /// A reusable set of translations with a required source catalog.
 ///
 /// Load embedded translations with [`crate::include_catalogs!`] or
-/// [`Self::from_static`]. Use [`Self::new`] with decoded [`LocalizedCatalog`] entries.
+/// [`Self::from_static`]. Use [`Self::new`] with decoded [`Catalog`] entries.
 #[cfg_attr(
     feature = "icu",
     doc = "Call [`Self::formatter`] for each requested locale."
@@ -56,7 +56,7 @@ macro_rules! include_catalogs {
 /// ```
 #[derive(Debug)]
 pub struct CatalogSet {
-    catalogs: Vec<LocalizedCatalog>,
+    catalogs: Vec<Catalog>,
     source: usize,
 }
 
@@ -76,9 +76,8 @@ impl CatalogSet {
         let source_locale = parse(source)?;
         let entries = entries.iter().map(|&(tag, bytes)| {
             let locale = parse(tag)?;
-            let catalog = Catalog::from_static(bytes)
-                .map_err(|err| CatalogSetError::Decode(tag.into(), err))?;
-            Ok(LocalizedCatalog::new(locale, catalog))
+            Catalog::from_static(locale, bytes)
+                .map_err(|err| CatalogSetError::Decode(tag.into(), err))
         });
         Self::collect(&source_locale, entries)
     }
@@ -89,16 +88,16 @@ impl CatalogSet {
     /// available for subsequent requests, regardless of the first request's locale.
     pub fn new(
         source: &Locale,
-        entries: impl IntoIterator<Item = LocalizedCatalog>,
+        entries: impl IntoIterator<Item = Catalog>,
     ) -> Result<Self, CatalogSetError> {
         Self::collect(source, entries.into_iter().map(Ok))
     }
 
     fn collect(
         source: &Locale,
-        entries: impl Iterator<Item = Result<LocalizedCatalog, CatalogSetError>>,
+        entries: impl Iterator<Item = Result<Catalog, CatalogSetError>>,
     ) -> Result<Self, CatalogSetError> {
-        let mut catalogs: Vec<LocalizedCatalog> = Vec::with_capacity(entries.size_hint().0);
+        let mut catalogs: Vec<Catalog> = Vec::with_capacity(entries.size_hint().0);
         for entry in entries {
             let entry = entry?;
             if catalogs.iter().any(|other| other.locale == entry.locale) {
@@ -124,23 +123,23 @@ impl CatalogSet {
     /// Use this to list available locales or inspect message coverage.
     /// Fallback does not add an entry for `und` or any other locale.
     #[must_use]
-    pub fn catalogs(&self) -> &[LocalizedCatalog] {
+    pub fn catalogs(&self) -> &[Catalog] {
         &self.catalogs
     }
 
-    /// Borrow the [`LocalizedCatalog`] for an exact locale without fallback.
+    /// Borrow the [`Catalog`] for an exact locale without fallback.
     #[cfg_attr(
         feature = "icu",
         doc = "Use with [`Formatter::from_lookup`] for application-specific aliases."
     )]
     #[must_use]
-    pub fn get(&self, locale: &Locale) -> Option<&LocalizedCatalog> {
+    pub fn get(&self, locale: &Locale) -> Option<&Catalog> {
         self.catalogs.iter().find(|entry| entry.locale == *locale)
     }
 
     /// The catalog used when the requested locales lack a message.
     #[must_use]
-    pub fn source(&self) -> &LocalizedCatalog {
+    pub fn source(&self) -> &Catalog {
         &self.catalogs[self.source]
     }
 
@@ -203,10 +202,10 @@ mod tests {
         };
         assert_eq!(first.locale, "fr".parse::<Locale>().unwrap());
         assert!(core::ptr::eq(second, set.source()));
-        assert!(set.source().catalog.contains("price"));
-        assert!(!set.source().catalog.contains("missing"));
+        assert!(set.source().contains("price"));
+        assert!(!set.source().contains("missing"));
         assert_eq!(
-            set.source().catalog.message_ids().collect::<Vec<_>>(),
+            set.source().message_ids().collect::<Vec<_>>(),
             ["greeting", "price"]
         );
         assert!(set.get(&"und".parse().unwrap()).is_none());

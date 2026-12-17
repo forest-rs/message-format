@@ -124,11 +124,14 @@ pub struct MultiMessageHandle {
 
 // Keep the translation tag with the same index used for message execution.
 // A raw catalog has no authored locale, even when its host has one.
-pub(crate) struct IndexedCatalog<'a, I> {
+pub(crate) struct IndexedCatalog<'a, I, T> {
     pub(crate) catalog: &'a Catalog,
     pub(crate) index: I,
-    #[cfg(feature = "icu")]
-    pub(crate) translation_locale: Option<&'a icu_locale_core::Locale>,
+    #[cfg_attr(
+        not(feature = "icu"),
+        expect(dead_code, reason = "raw execution has no translation metadata")
+    )]
+    pub(crate) translation: T,
 }
 
 /// Formatter that can operate on multiple catalogs while sharing a single
@@ -137,13 +140,13 @@ pub(crate) struct IndexedCatalog<'a, I> {
 /// Each catalog gets its own [`Host::CatalogIndex`], computed at construction time.
 /// The catalog list is fixed after construction — messages are resolved by
 /// searching catalogs in the order they were provided.
-pub struct MultiFormatter<'a, H: Host> {
-    catalogs: Box<[IndexedCatalog<'a, H::CatalogIndex>]>,
+pub struct MultiFormatter<'a, H: Host, L = ()> {
+    catalogs: Box<[IndexedCatalog<'a, H::CatalogIndex, L>]>,
     host: H,
     vm: VmState,
 }
 
-impl<H: Host> fmt::Debug for MultiFormatter<'_, H> {
+impl<H: Host, L> fmt::Debug for MultiFormatter<'_, H, L> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("MultiFormatter")
             .field("catalog_count", &self.catalogs.len())
@@ -172,16 +175,17 @@ impl<'a, H: Host> MultiFormatter<'a, H> {
             Ok(IndexedCatalog {
                 catalog,
                 index: host.index(catalog)?,
-                #[cfg(feature = "icu")]
-                translation_locale: None,
+                translation: (),
             })
         })
     }
+}
 
+impl<'a, H: Host, L> MultiFormatter<'a, H, L> {
     pub(crate) fn new_with_index<T>(
         catalogs: impl IntoIterator<Item = T>,
         mut host: H,
-        mut index: impl FnMut(&mut H, T) -> Result<IndexedCatalog<'a, H::CatalogIndex>, FormatError>,
+        mut index: impl FnMut(&mut H, T) -> Result<IndexedCatalog<'a, H::CatalogIndex, L>, FormatError>,
     ) -> Result<Self, FormatError> {
         #[cfg(feature = "profiling")]
         profiling::function_scope!();
@@ -280,7 +284,7 @@ impl<'a, H: Host> MultiFormatter<'a, H> {
     pub(crate) fn indexed_catalog_for(
         &self,
         handle: MultiMessageHandle,
-    ) -> Result<&IndexedCatalog<'a, H::CatalogIndex>, FormatError> {
+    ) -> Result<&IndexedCatalog<'a, H::CatalogIndex, L>, FormatError> {
         self.catalogs
             .get(handle.catalog_idx as usize)
             .ok_or(FormatError::Trap(Trap::InvalidCatalogIndex))

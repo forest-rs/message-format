@@ -20,7 +20,7 @@ fn facade_format(
     value: impl Into<message_format::OwnedValue>,
     locale: &str,
 ) -> String {
-    let catalog = Catalog::compile_str(source).expect("compile");
+    let catalog = Catalog::compile_str(locale.parse().unwrap(), source).expect("compile");
     let locale = locale.parse::<Locale>().expect("locale");
     let mut formatter = catalog.formatter(&locale).expect("facade formatter");
     let mut args = MessageArgs::new();
@@ -33,7 +33,7 @@ fn runtime_format(
     value: impl Into<message_format::runtime::OwnedValue>,
     locale: &str,
 ) -> String {
-    let catalog = Catalog::compile_str(source).expect("compile");
+    let catalog = message_format::runtime::Catalog::compile_str(source).expect("compile");
     let locale = locale.parse::<Locale>().expect("locale");
     let host = BuiltinHost::new(&locale).expect("host");
     let mut formatter = Formatter::new(&catalog, host).expect("runtime formatter");
@@ -50,7 +50,11 @@ fn runtime_format(
 #[test]
 fn collection_lengths_are_exact_numeric_arguments() {
     let items = ["tea", "coffee"];
-    let catalog = Catalog::compile_str("{$count :number useGrouping=never}").unwrap();
+    let catalog = Catalog::compile_str(
+        message_format::locale!("en"),
+        "{$count :number useGrouping=never}",
+    )
+    .unwrap();
     let mut formatter = catalog.formatter(&"en".parse().unwrap()).unwrap();
     assert_eq!(
         formatter.format("main", [("count", items.len())]).unwrap(),

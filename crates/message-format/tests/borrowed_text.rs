@@ -24,7 +24,7 @@ fn assert_borrowed(value: &runtime::Value<'_>, expected: &str) {
 
 #[test]
 fn host_receives_original_operand_and_dynamic_option() {
-    let catalog = Catalog::compile_str("{$name :custom title=$title}").unwrap();
+    let catalog = runtime::Catalog::compile_str("{$name :custom title=$title}").unwrap();
     let name = String::from("Ada");
     let title = String::from("Countess");
     let title_id = catalog.string_id("title").unwrap();
@@ -48,6 +48,7 @@ fn host_receives_original_operand_and_dynamic_option() {
 #[test]
 fn input_and_formatter_lifetimes_are_independent() {
     let catalog = Catalog::compile_str(
+        message_format::locale!("en"),
         ".input {$kind :string} .match $kind formal {{Hello {$name}}} * {{Hi {$name}}}",
     )
     .unwrap();
@@ -88,7 +89,7 @@ fn retaining_text_copies_only_when_borrowed() {
 
 #[test]
 fn owned_values_can_share_a_buffer_with_short_lived_input() {
-    let catalog = Catalog::compile_str("{$name} {$number}").unwrap();
+    let catalog = Catalog::compile_str(message_format::locale!("en"), "{$name} {$number}").unwrap();
     let mut fmt = catalog.formatter(&"en".parse().unwrap()).unwrap();
     for number in [1, 2] {
         let text = String::from("Ada");

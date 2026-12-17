@@ -83,21 +83,11 @@ impl StringPool {
     }
 }
 
-/// A verified collection of messages, independent of the formatting locale.
+/// A verified program for a custom [`crate::runtime::Host`].
 ///
-/// Use [`Self::from_static`] for embedded bytes, [`Self::from_vec`] to take
-/// ownership or [`Self::from_bytes`] to copy a temporary buffer.
-#[cfg_attr(
-    feature = "compile",
-    doc = "Use [`Self::compile_str`] to compile a single message."
-)]
-///
-/// Reuse the catalog across requests or combine translations in a [`crate::CatalogSet`].
-#[cfg_attr(
-    feature = "icu",
-    doc = "Call [`Self::formatter`] to format messages from this catalog."
-)]
-/// [`Self::message_ids`] and [`Self::contains`] inspect coverage without formatting.
+/// Load embedded bytes with [`Self::from_static`] or owned bytes with
+/// [`Self::from_vec`]. The host controls locale selection. For translations
+/// with an authored language, load the same bytes as a [`crate::Catalog`].
 #[derive(Debug, Clone)]
 pub struct Catalog {
     bytes: Cow<'static, [u8]>,
@@ -149,7 +139,7 @@ impl Catalog {
     /// allocates its lookup tables.
     ///
     /// ```no_run
-    /// use message_format::Catalog;
+    /// use message_format::runtime::Catalog;
     ///
     /// let bytes = std::fs::read("messages.mfcat")?;
     /// let catalog = Catalog::from_vec(bytes)?;
@@ -1448,7 +1438,7 @@ mod tests {
         // Independent wire fixture. Do not regenerate with the reader under test.
         // {"greeting":"Hello {$name}!","price":"Total {$n :number minimumFractionDigits=2}"}
         let bytes = include_bytes!("testdata/catalog-v1.mfcat");
-        let catalog = Catalog::from_bytes(bytes).expect("version 1.0");
+        let catalog = crate::Catalog::from_bytes(crate::locale!("en"), bytes).expect("version 1.0");
         let mut formatter = catalog.formatter(&"en-US".parse().unwrap()).unwrap();
         let mut args = crate::MessageArgs::new();
         args.insert("name", "Ada");

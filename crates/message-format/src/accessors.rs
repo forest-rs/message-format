@@ -28,7 +28,7 @@
 ///     }
 /// }
 ///
-/// let catalog = Catalog::compile_str("Hello { $name }!").unwrap();
+/// let catalog = Catalog::compile_str(message_format::locale!("en"), "Hello { $name }!").unwrap();
 /// let mut labels = Labels::new(catalog.formatter(&"en".parse().unwrap()).unwrap());
 /// assert_eq!(labels.welcome("Ada").unwrap(), "Hello \u{2068}Ada\u{2069}!");
 /// let mut text = String::new();
@@ -165,7 +165,8 @@ mod tests {
             }
         }
 
-        let catalog = Catalog::compile_str("{#b}{$unit-price :number}{/b}").unwrap();
+        let catalog =
+            Catalog::compile_str(crate::locale!("en"), "{#b}{$unit-price :number}{/b}").unwrap();
         let mut labels = Labels::new(catalog.formatter(&"en".parse().unwrap()).unwrap());
         let mut parts = Parts::default();
         let mut errors = Vec::new();
