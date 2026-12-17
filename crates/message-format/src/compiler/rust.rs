@@ -9,6 +9,9 @@ use crate::common::text::normalized_name;
 
 /// Generate a `messages!` declaration from a source catalog in `build.rs`.
 ///
+/// Generation needs only `compile`. Enable `icu` in the application that
+/// includes the generated code.
+///
 /// Generate once from the complete source locale. A translation can reorder
 /// or omit inputs without changing the Rust API. Check translations with
 /// [`CatalogBuilder::unexpected_arguments`] or [`CatalogBuilder::check_inputs`].

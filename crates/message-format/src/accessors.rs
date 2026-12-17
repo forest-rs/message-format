@@ -50,11 +50,15 @@
 /// The declaration chooses the Rust types and parameter order. Parameter
 /// names default to the Rust spelling. Use `user_id as "user-id": &str` to
 /// bind a different MF2 spelling without the `$`. Method names `new`,
-/// `set_fuel`, `INPUTS` and `__formatter` are reserved. To check names at build
-/// time, include the same declaration in `build.rs` and call
-/// `builder.check_inputs(Labels::INPUTS)?` on the complete source catalog.
-/// The macro itself does no I/O. To generate this declaration in `build.rs`,
-/// use `message_format::compiler::RustMessages` with the `compile` feature.
+/// `set_fuel`, `INPUTS` and `__formatter` are reserved.
+///
+/// To keep `build.rs` compiler-only, enable `compile` and generate this
+/// declaration with `message_format::compiler::RustMessages`. Expand the
+/// generated code in the application with `icu` enabled.
+///
+/// If you share a handwritten declaration with `build.rs` to call
+/// `builder.check_inputs(Labels::INPUTS)?`, enable both `compile` and `icu`
+/// on the build dependency. Expanding this macro creates formatter methods.
 /// See the [embedded example](https://github.com/forest-rs/message-format/tree/main/examples/embedded-catalog).
 #[macro_export]
 macro_rules! messages {
