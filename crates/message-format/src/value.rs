@@ -21,6 +21,10 @@ use crate::runtime;
 ///
 /// A `&str` borrows the caller's text. A [`String`] transfers ownership.
 /// [`Decimal`] and `&Decimal` preserve the sign, precision and trailing zeros.
+/// Pass collection lengths such as `items.len()` directly. Both `usize` and
+/// `u64` remain exact, including values above `i64::MAX`.
+/// Locale grouping applies even to a bare variable. Pass identifiers as
+/// strings when their digits must appear unchanged.
 /// Use [`Self::into_owned`] to retain an argument after its input expires.
 ///
 /// The low-level [`runtime::Value`] used by hosts can also contain
@@ -88,5 +92,17 @@ impl From<i32> for Value<'_> {
 impl From<u32> for Value<'_> {
     fn from(value: u32) -> Self {
         Self::from(i64::from(value))
+    }
+}
+
+impl From<u64> for Value<'_> {
+    fn from(value: u64) -> Self {
+        Self(runtime::Value::unsigned(value))
+    }
+}
+
+impl From<usize> for Value<'_> {
+    fn from(value: usize) -> Self {
+        Self::from(value as u64)
     }
 }

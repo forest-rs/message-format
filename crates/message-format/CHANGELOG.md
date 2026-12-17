@@ -14,6 +14,9 @@ The latest release notes for `message-format` are for [0.1.0](#010-2026-12-14).
 
 ### Added
 
+- Pass `u64` directly to application formatters. Values above `i64::MAX`
+  stay exact and follow locale grouping. Pass identifiers as strings for
+  ungrouped text.
 - Check the active catalogs for missing function names before rendering
   with `Formatter::unsupported_functions`.
 

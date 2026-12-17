@@ -413,6 +413,9 @@ pub struct ResolvedNumber {
     pub(crate) selection: NumberSelection,
     /// Whether a `select` option was explicitly resolved for this value.
     pub(crate) has_explicit_select: bool,
+    // Bare integers use automatic bidi isolation even when their magnitude
+    // requires decimal storage. Applying a numeric annotation resolves it.
+    pub(crate) is_integer_input: bool,
 }
 
 /// Exact numeric payload retained by [`ResolvedNumber`].
@@ -497,6 +500,15 @@ pub(crate) enum NumberSelection {
 }
 
 impl ResolvedNumber {
+    fn decimal_input(value: Decimal) -> Self {
+        Self::new(
+            NumberValue::Decimal(Box::new(value)),
+            NumberFormatOptions::DEFAULT,
+            NumberSelection::None,
+            false,
+        )
+    }
+
     pub(crate) fn new(
         value: NumberValue,
         format: NumberFormatOptions,
@@ -508,6 +520,7 @@ impl ResolvedNumber {
             format,
             selection,
             has_explicit_select,
+            is_integer_input: false,
             direction: ValueDirection::Unspecified,
         }
     }
@@ -757,14 +770,20 @@ impl From<f64> for Value<'_> {
     }
 }
 
+impl Value<'_> {
+    pub(crate) fn unsigned(value: u64) -> Self {
+        if let Ok(value) = i64::try_from(value) {
+            return Self::Int(value);
+        }
+        let mut number = ResolvedNumber::decimal_input(Decimal::from(value));
+        number.is_integer_input = true;
+        Self::Number(number)
+    }
+}
+
 impl From<Decimal> for Value<'_> {
     fn from(value: Decimal) -> Self {
-        Self::Number(ResolvedNumber::new(
-            NumberValue::Decimal(Box::new(value)),
-            NumberFormatOptions::DEFAULT,
-            NumberSelection::None,
-            false,
-        ))
+        Self::Number(ResolvedNumber::decimal_input(value))
     }
 }
 

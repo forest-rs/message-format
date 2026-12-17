@@ -2751,7 +2751,9 @@ fn emit_output_value<H: Host, S: FormatSink + ?Sized>(
     // Explicit isolation is emitted along with the formatted value.
     let direction = if !isolate || value.direction() != ValueDirection::Unspecified {
         ValueDirection::Unspecified
-    } else if matches!(value, Value::Number(_) | Value::Formatted(_)) {
+    } else if matches!(value, Value::Formatted(_))
+        || matches!(value, Value::Number(n) if !n.is_integer_input)
+    {
         ValueDirection::for_locale(host.locale_direction())
     } else {
         ValueDirection::Auto

@@ -48,6 +48,46 @@ fn runtime_format(
 }
 
 #[test]
+fn collection_lengths_are_exact_numeric_arguments() {
+    let items = ["tea", "coffee"];
+    let catalog = Catalog::compile_str("{$count :number useGrouping=never}").unwrap();
+    let mut formatter = catalog.formatter(&"en".parse().unwrap()).unwrap();
+    assert_eq!(
+        formatter.format("main", [("count", items.len())]).unwrap(),
+        "2"
+    );
+
+    let mut args = MessageArgs::new();
+    args.insert("count", usize::MAX);
+    assert_eq!(
+        formatter.format_args("main", &args).unwrap(),
+        usize::MAX.to_string()
+    );
+}
+
+#[test]
+fn unsigned_arguments_keep_every_digit_across_the_signed_boundary() {
+    for (value, expected) in [
+        (0, "0"),
+        (1_u64 << 63, "9,223,372,036,854,775,808"),
+        ((1_u64 << 63) - 1, "9,223,372,036,854,775,807"),
+        (u64::MAX, "18,446,744,073,709,551,615"),
+    ] {
+        assert_eq!(
+            facade_format("{$amount}", value, "en"),
+            format!("\u{2068}{expected}\u{2069}")
+        );
+        assert_eq!(facade_format("{$amount :number}", value, "en"), expected);
+    }
+    let source = ".input {$amount :number select=exact} .match $amount
+                  18446744073709551614 {{previous}}
+                  18446744073709551615 {{maximum}}
+                  * {{other}}";
+    assert_eq!(facade_format(source, u64::MAX - 1, "en"), "previous");
+    assert_eq!(facade_format(source, u64::MAX, "en"), "maximum");
+}
+
+#[test]
 fn facade_args_accept_owned_and_borrowed_decimals_exactly() {
     let borrowed = decimal("1.00");
     assert_eq!(facade_format("{ $amount }", &borrowed, "en"), "1.00");
