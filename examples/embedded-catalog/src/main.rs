@@ -7,23 +7,8 @@ include!(concat!(env!("OUT_DIR"), "/messages.rs"));
 
 use std::error::Error;
 
-use message_format::{CatalogSet, CatalogSetError};
-
-fn load() -> Result<CatalogSet, CatalogSetError> {
-    CatalogSet::from_static(
-        "fr",
-        &[
-            ("fr", include_bytes!(concat!(env!("OUT_DIR"), "/fr.mfcat"))),
-            (
-                "fr-CA",
-                include_bytes!(concat!(env!("OUT_DIR"), "/fr-CA.mfcat")),
-            ),
-        ],
-    )
-}
-
 fn main() -> Result<(), Box<dyn Error>> {
-    let catalogs = load()?;
+    let catalogs = message_format::include_catalogs!("cart")?;
     let mut messages = Messages::new(catalogs.formatter(&"fr-CA".parse()?)?);
     println!("{}", messages.welcome("Ada")?);
     println!("{}", messages.help()?);
@@ -35,7 +20,7 @@ fn main() -> Result<(), Box<dyn Error>> {
 
 #[test]
 fn regional_catalog_overrides_only_its_own_messages() -> Result<(), Box<dyn Error>> {
-    let catalogs = load()?;
+    let catalogs = message_format::include_catalogs!("cart")?;
     for (locale, welcome) in [
         ("fr", "Bonjour \u{2068}Ada\u{2069} !"),
         ("fr-CA", "Allô \u{2068}Ada\u{2069} !"),
@@ -55,7 +40,7 @@ fn regional_catalog_overrides_only_its_own_messages() -> Result<(), Box<dyn Erro
 
 #[test]
 fn messages_reuse_bindings_across_calls_and_recover_after_errors() -> Result<(), Box<dyn Error>> {
-    let catalogs = load()?;
+    let catalogs = message_format::include_catalogs!("cart")?;
     let mut messages = Messages::new(catalogs.formatter(&"fr".parse()?)?);
     assert!(Messages::INPUTS.contains(&("welcome", &["name"][..])));
     messages.set_fuel(Some(0));

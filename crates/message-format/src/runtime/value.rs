@@ -3,6 +3,13 @@
 
 //! Runtime value and argument model.
 
+// The VM can consume the same value model with any host. Only the built-in
+// host constructs every selection, direction and presentation variant.
+#![cfg_attr(
+    not(feature = "icu"),
+    allow(dead_code, reason = "shared host value model")
+)]
+
 use alloc::{
     borrow::Cow,
     boxed::Box,
@@ -10,19 +17,29 @@ use alloc::{
     string::{String, ToString},
     vec::Vec,
 };
-use core::{error::Error, fmt, num::NonZeroU8, ops::Range};
+use core::{error::Error, fmt, num::NonZeroU8};
 
 use crate::common::text::normalized_name;
 use crate::runtime::Catalog;
 
-use fixed_decimal::{Decimal, Sign, SignDisplay};
+#[cfg(any(feature = "datetime", feature = "currency"))]
+use core::ops::Range;
+#[cfg(feature = "currency")]
+use fixed_decimal::Sign;
+use fixed_decimal::{Decimal, SignDisplay};
+#[cfg(feature = "datetime")]
 use icu_calendar::Iso;
+#[cfg(feature = "datetime")]
 use icu_datetime::input::{DateTime, UtcOffset};
-use icu_decimal::preferences::NumberingSystem;
+#[cfg(feature = "currency")]
 use icu_experimental::dimension::currency::CurrencyType;
+use icu_locale_core::preferences::extensions::unicode::keywords::NumberingSystem;
 use icu_normalizer::ComposingNormalizer;
 
-/// String-pool identifier.
+/// String identifier local to a [`Catalog`].
+///
+/// Look it up with [`Catalog::string_id`] for [`MessageArgs::insert_id`],
+/// or recover its text with [`Catalog::string`].
 pub type StrId = u32;
 
 /// A result independent of the caller's input buffers.
@@ -32,7 +49,10 @@ pub type StrId = u32;
 /// catalog that supplied them.
 pub type OwnedValue = Value<'static>;
 
-/// Runtime value model used by the VM.
+/// A message argument or the result of evaluating an expression.
+///
+/// Use this type with custom hosts and runtime arguments. Application
+/// formatters take catalog-independent [`crate::Value`] inputs.
 ///
 /// [`Value::from`] borrows a `&str` and takes ownership of a `String`.
 /// Use [`Self::into_owned`] to keep a value beyond its input's lifetime.
@@ -90,7 +110,10 @@ pub enum Value<'a> {
     ResolvedSelect(Box<ResolvedSelect>),
 }
 
-/// Output of a built-in formatter with its source value intact.
+/// Stored presentation carried by [`Value::Formatted`].
+///
+/// When a host receives this operand, [`Self::text`] gives the localized
+/// text. For parts during rendering see [`crate::FormattedValue`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct ResolvedFormatted {
     pub(crate) source: OwnedValue,
@@ -105,10 +128,12 @@ pub(crate) enum ResolvedPresentation {
         selection: ResolvedNumber,
         layout: NumberLayout,
     },
+    #[cfg(feature = "currency")]
     Currency {
         options: ResolvedCurrencyOptions,
         layout: CurrencyLayout,
     },
+    #[cfg(feature = "datetime")]
     DateTime {
         operand: (DateTime<Iso>, UtcOffset),
         parts: Vec<DateTimePart>,
@@ -125,6 +150,7 @@ pub(crate) enum NumberLayout {
 
 /// Byte range of a semantic field within the stored text. Gaps are literals.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg(feature = "datetime")]
 pub(crate) struct DateTimePart {
     pub(crate) kind: super::vm::FormatFieldKind<'static>,
     pub(crate) range: Range<usize>,
@@ -133,6 +159,7 @@ pub(crate) struct DateTimePart {
 /// Byte ranges within the stored presentation, after ICU rounds the amount.
 /// The sign surrounds the entire pattern, including its currency affixes.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[cfg(feature = "currency")]
 pub(crate) struct CurrencyLayout {
     pub(crate) integer: Range<usize>,
     pub(crate) fraction: Range<usize>,
@@ -143,6 +170,7 @@ pub(crate) struct CurrencyLayout {
 
 /// Currency options retained across annotations of a resolved currency value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg(feature = "currency")]
 pub(crate) struct ResolvedCurrencyOptions {
     pub(crate) code: CurrencyType,
     pub(crate) display: CurrencyDisplay,
@@ -151,6 +179,7 @@ pub(crate) struct ResolvedCurrencyOptions {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg(feature = "currency")]
 pub(crate) enum CurrencyDisplay {
     Symbol,
     NarrowSymbol,
@@ -160,6 +189,7 @@ pub(crate) enum CurrencyDisplay {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg(feature = "currency")]
 pub(crate) enum CurrencySign {
     Standard,
     Accounting,
@@ -182,9 +212,10 @@ impl ResolvedFormatted {
     pub(crate) fn kind(&self) -> super::vm::FormattedValueKind {
         use super::vm::FormattedValueKind;
         match self.presentation {
-            ResolvedPresentation::Percent { .. } | ResolvedPresentation::Currency { .. } => {
-                FormattedValueKind::Number
-            }
+            ResolvedPresentation::Percent { .. } => FormattedValueKind::Number,
+            #[cfg(feature = "currency")]
+            ResolvedPresentation::Currency { .. } => FormattedValueKind::Number,
+            #[cfg(feature = "datetime")]
             ResolvedPresentation::DateTime { .. } => FormattedValueKind::DateTime,
         }
     }
@@ -192,6 +223,7 @@ impl ResolvedFormatted {
     pub(crate) fn selection(&self) -> Option<&ResolvedNumber> {
         match &self.presentation {
             ResolvedPresentation::Percent { selection, .. } => Some(selection),
+            #[cfg(any(feature = "datetime", feature = "currency"))]
             _ => None,
         }
     }
@@ -239,7 +271,8 @@ impl Value<'_> {
     }
 }
 
-/// String payload resolved by the `:string` function.
+/// String payload of [`Value::String`] after a `:string` annotation.
+/// Read the original spelling with [`Self::text`].
 ///
 /// Selection compares strings in Unicode Normalization Form C (NFC).
 /// Formatting and [`Self::text`] preserve the original sequence of code points.
@@ -355,7 +388,7 @@ impl PartialEq for ResolvedString {
 impl Eq for ResolvedString {}
 
 #[cfg(any(test, feature = "conformance"))]
-/// Value produced by the test-only `test:select` function.
+/// Inspect [`Value::ResolvedSelect`] with [`Self::text`] in `test:select` conformance tests.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolvedSelect {
     text: String,
@@ -374,7 +407,9 @@ impl ResolvedSelect {
     }
 }
 
-/// A numeric value resolved by a built-in numeric function.
+/// The operand in [`Value::Number`] after a numeric annotation or decimal input.
+///
+/// In a custom host, call [`Self::text`] to read the number before localization.
 //
 // The fields stay private so hosts cannot accidentally manufacture a value
 // whose options and numeric payload disagree. The runtime uses this value to
@@ -387,6 +422,9 @@ pub struct ResolvedNumber {
     pub(crate) selection: NumberSelection,
     /// Whether a `select` option was explicitly resolved for this value.
     pub(crate) has_explicit_select: bool,
+    // Bare integers use automatic bidi isolation even when their magnitude
+    // requires decimal storage. Applying a numeric annotation resolves it.
+    pub(crate) is_integer_input: bool,
 }
 
 /// Exact numeric payload retained by [`ResolvedNumber`].
@@ -471,6 +509,15 @@ pub(crate) enum NumberSelection {
 }
 
 impl ResolvedNumber {
+    fn decimal_input(value: Decimal) -> Self {
+        Self::new(
+            NumberValue::Decimal(Box::new(value)),
+            NumberFormatOptions::DEFAULT,
+            NumberSelection::None,
+            false,
+        )
+    }
+
     pub(crate) fn new(
         value: NumberValue,
         format: NumberFormatOptions,
@@ -482,6 +529,7 @@ impl ResolvedNumber {
             format,
             selection,
             has_explicit_select,
+            is_integer_input: false,
             direction: ValueDirection::Unspecified,
         }
     }
@@ -503,8 +551,7 @@ impl ResolvedNumber {
     }
 }
 
-/// Error returned when building [`MessageArgs`] with a name that is not interned
-/// in the catalog string pool.
+/// Error from [`MessageArgs::insert`] or [`MessageArgs::push`] for a name absent from the catalog string pool.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ArgNameError {
     name: String,
@@ -731,14 +778,20 @@ impl From<f64> for Value<'_> {
     }
 }
 
+impl Value<'_> {
+    pub(crate) fn unsigned(value: u64) -> Self {
+        if let Ok(value) = i64::try_from(value) {
+            return Self::Int(value);
+        }
+        let mut number = ResolvedNumber::decimal_input(Decimal::from(value));
+        number.is_integer_input = true;
+        Self::Number(number)
+    }
+}
+
 impl From<Decimal> for Value<'_> {
     fn from(value: Decimal) -> Self {
-        Self::Number(ResolvedNumber::new(
-            NumberValue::Decimal(Box::new(value)),
-            NumberFormatOptions::DEFAULT,
-            NumberSelection::None,
-            false,
-        ))
+        Self::Number(ResolvedNumber::decimal_input(value))
     }
 }
 

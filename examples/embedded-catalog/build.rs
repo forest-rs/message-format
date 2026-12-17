@@ -5,7 +5,7 @@
 
 use std::{env, error::Error, fs, path::PathBuf, process::ExitCode};
 
-use message_format::compiler::{CatalogBuilder, RustMessages};
+use message_format::compiler::{CatalogBuilder, RustMessages, write_catalogs};
 use message_format_resource_json::parse_flat_json_resource;
 
 fn main() -> ExitCode {
@@ -33,8 +33,7 @@ fn compile_catalogs() -> Result<(), Box<dyn Error>> {
     }
 
     fs::write(out.join("messages.rs"), helpers)?;
-    fs::write(out.join("fr.mfcat"), parent.compile_bytes()?)?;
-    fs::write(out.join("fr-CA.mfcat"), regional.compile_bytes()?)?;
+    write_catalogs(&out, "cart", "fr", [("fr", parent), ("fr-CA", regional)])?;
     Ok(())
 }
 

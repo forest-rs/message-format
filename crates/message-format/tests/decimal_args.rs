@@ -3,7 +3,7 @@
 
 //! Integration coverage for exact fixed-decimal arguments.
 
-#![cfg(feature = "compile")]
+#![cfg(all(feature = "compile", feature = "icu"))]
 
 use core::str::FromStr;
 
@@ -17,19 +17,15 @@ fn decimal(text: &str) -> Decimal {
 
 fn facade_format(
     source: &str,
-    value: impl Into<message_format::runtime::OwnedValue>,
+    value: impl Into<message_format::OwnedValue>,
     locale: &str,
 ) -> String {
     let catalog = Catalog::compile_str(source).expect("compile");
     let locale = locale.parse::<Locale>().expect("locale");
-    let mut formatter = catalog
-        .formatter_for_locale(&locale)
-        .expect("facade formatter");
+    let mut formatter = catalog.formatter(&locale).expect("facade formatter");
     let mut args = MessageArgs::new();
     args.insert("amount", value.into());
-    formatter
-        .format_by_id("main", &args)
-        .expect("facade format")
+    formatter.format_args("main", &args).expect("facade format")
 }
 
 fn runtime_format(
@@ -49,6 +45,46 @@ fn runtime_format(
         .format_to(message, &args, &mut output, None)
         .expect("runtime format");
     output
+}
+
+#[test]
+fn collection_lengths_are_exact_numeric_arguments() {
+    let items = ["tea", "coffee"];
+    let catalog = Catalog::compile_str("{$count :number useGrouping=never}").unwrap();
+    let mut formatter = catalog.formatter(&"en".parse().unwrap()).unwrap();
+    assert_eq!(
+        formatter.format("main", [("count", items.len())]).unwrap(),
+        "2"
+    );
+
+    let mut args = MessageArgs::new();
+    args.insert("count", usize::MAX);
+    assert_eq!(
+        formatter.format_args("main", &args).unwrap(),
+        usize::MAX.to_string()
+    );
+}
+
+#[test]
+fn unsigned_arguments_keep_every_digit_across_the_signed_boundary() {
+    for (value, expected) in [
+        (0, "0"),
+        (1_u64 << 63, "9,223,372,036,854,775,808"),
+        ((1_u64 << 63) - 1, "9,223,372,036,854,775,807"),
+        (u64::MAX, "18,446,744,073,709,551,615"),
+    ] {
+        assert_eq!(
+            facade_format("{$amount}", value, "en"),
+            format!("\u{2068}{expected}\u{2069}")
+        );
+        assert_eq!(facade_format("{$amount :number}", value, "en"), expected);
+    }
+    let source = ".input {$amount :number select=exact} .match $amount
+                  18446744073709551614 {{previous}}
+                  18446744073709551615 {{maximum}}
+                  * {{other}}";
+    assert_eq!(facade_format(source, u64::MAX - 1, "en"), "previous");
+    assert_eq!(facade_format(source, u64::MAX, "en"), "maximum");
 }
 
 #[test]
@@ -119,6 +155,7 @@ fn decimal_parameters_honor_number_precision_and_numbering_options() {
 
 #[test]
 fn decimal_parameters_work_with_percent_currency_and_offset() {
+    #[cfg(feature = "percent")]
     assert_eq!(
         runtime_format(
             "{ $amount :percent maximumFractionDigits=19 }",
@@ -127,6 +164,7 @@ fn decimal_parameters_work_with_percent_currency_and_offset() {
         ),
         "12.34567890123456789%"
     );
+    #[cfg(feature = "currency")]
     assert_eq!(
         runtime_format(
             "{ $amount :currency currency=USD }",
@@ -225,6 +263,7 @@ fn numeric_transformations_match_the_canonical_transformed_payload() {
             decimal("2.00"),
             "offset",
         ),
+        #[cfg(feature = "percent")]
         (
             ".input {$amount :percent select=exact} .match $amount 1.0 {{noncanonical}} 1 {{percent}} * {{other}}",
             decimal("0.0100"),

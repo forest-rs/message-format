@@ -1726,17 +1726,17 @@ fn plural_rules_load_only_for_the_requested_selection() {
     let stored = host.call(0, args, opts).unwrap();
     let exact = host.call_select(1, args, opts).unwrap();
     assert!(matches!(exact, Value::Number(_)));
-    assert!(host.host.cardinal_rules.is_none());
-    assert!(host.host.ordinal_rules.is_none());
+    assert!(host.host.plurals.cardinal.is_none());
+    assert!(host.host.plurals.ordinal.is_none());
 
     let ordinal = host.call_select(2, args, opts).unwrap();
     assert_selector_result(&host.catalog, ordinal, "two");
-    assert!(host.host.ordinal_rules.is_some());
-    assert!(host.host.cardinal_rules.is_none());
+    assert!(host.host.plurals.ordinal.is_some());
+    assert!(host.host.plurals.cardinal.is_none());
 
     let cardinal = host.project_select(0, &stored).unwrap();
     assert_selector_result(&host.catalog, cardinal, "other");
-    assert!(host.host.cardinal_rules.is_some());
+    assert!(host.host.plurals.cardinal.is_some());
     let direct = host.call_select(0, args, opts).unwrap();
     assert_selector_result(&host.catalog, direct, "other");
 }

@@ -13,10 +13,10 @@ description = "Embed MessageFormat catalogs in a Rust application with locale fa
 publish = false
 
 [dependencies]
-message-format.workspace = true
+message-format = { features = ["icu"], workspace = true }
 
 [build-dependencies]
-message-format = { features = ["compile"], workspace = true }
+message-format = { features = ["compile", "std"], workspace = true }
 message-format-resource-json.workspace = true
 
 [lints]

@@ -12,6 +12,8 @@ use alloc::{
 use core::fmt;
 use core::str;
 
+#[cfg(feature = "icu")]
+use super::FormattedNumber;
 use fixed_decimal::{Decimal, Sign};
 use icu_normalizer::ComposingNormalizer;
 
@@ -19,7 +21,6 @@ use crate::common::text::parse_number_literal_parts;
 pub use crate::runtime::schema::{Decoded, FlowKind, Opcode, decode};
 use crate::runtime::value::{NumberSelection, NumberValue, ResolvedNumber};
 use crate::runtime::{
-    FormattedNumber,
     catalog::{Catalog, read_i32},
     error::{FormatError, HostCallError, MessageFunctionError, Trap},
     schema::{CaseTable, decode_opcode_and_next_pc},
@@ -131,6 +132,9 @@ fn stored_value<'a>(
 
 /// Resolved message handle for repeated formatting.
 ///
+/// Get one from [`Catalog::resolve`] or [`crate::runtime::Formatter::resolve`].
+/// Pass it to [`crate::runtime::Formatter::format_to`] with the same catalog.
+///
 /// A handle identifies executable code within its catalog. Different message
 /// IDs can resolve to equal handles when they share a program. Keep the
 /// original message ID for diagnostics or source lookup.
@@ -139,7 +143,10 @@ pub struct MessageHandle {
     pub(crate) entry_pc: u32,
 }
 
-/// Resolved function options. Fallback-valued options are retained privately
+/// Options passed to [`Host::call`] for a single function invocation.
+///
+/// Use [`Catalog::string_id`] to find the key for [`Self::get`].
+/// Fallback-valued options are retained privately
 /// for provenance but are omitted from [`Self::iter`] and [`Self::get`].
 #[derive(Clone, Copy)]
 pub struct FunctionOptions<'a>(OptionSource<'a>);
@@ -151,6 +158,7 @@ enum OptionSource<'a> {
         options: &'a [(u32, usize)],
         values: &'a [StoredValue],
         args: &'a dyn Args,
+        #[cfg(feature = "datetime")]
         structured: bool,
     },
 }
@@ -170,18 +178,20 @@ impl<'a> FunctionOptions<'a> {
         options: &'a [(u32, usize)],
         values: &'a [StoredValue],
         args: &'a dyn Args,
-        structured: bool,
+        _structured: bool,
     ) -> Self {
         Self(OptionSource::Stored {
             options,
             values,
             args,
-            structured,
+            #[cfg(feature = "datetime")]
+            structured: _structured,
         })
     }
 
     // Only the VM knows when a call is exclusively for plain text. Direct
     // callers can send the resolved value to a structured sink later.
+    #[cfg(feature = "datetime")]
     pub(crate) fn needs_fields(self) -> bool {
         !matches!(
             self.0,
@@ -259,6 +269,7 @@ impl<'a> FunctionOptions<'a> {
             .any(|(candidate, value)| candidate == key && value.is_fallback())
     }
 
+    #[cfg(feature = "icu")]
     pub(crate) fn has_raw_options(self) -> bool {
         self.raw_len() != 0
     }
@@ -270,7 +281,7 @@ impl fmt::Debug for FunctionOptions<'_> {
     }
 }
 
-/// Iterator over resolved function options.
+/// Key and value pairs returned by [`FunctionOptions::iter`].
 #[derive(Debug)]
 pub struct FunctionOptionsIter<'a> {
     options: FunctionOptions<'a>,
@@ -590,7 +601,9 @@ impl<H: Host + ?Sized> Host for Box<H> {
     }
 }
 
-/// Host implementation that always fails unknown functions.
+/// Pass to [`crate::runtime::Formatter::new`] to render text, arguments and
+/// markup without registering functions. Function calls report
+/// [`FormatError::UnknownFunction`].
 #[derive(Debug, Default)]
 pub struct NoopHost;
 
@@ -625,7 +638,7 @@ impl Host for NoopHost {
 
 /// Wrapper that turns a closure into a [`Host`] with no catalog index.
 ///
-/// Useful for tests and simple hosts that only need `call`.
+/// Pass to [`crate::runtime::Formatter::new`] for a host that only needs [`Host::call`].
 #[expect(missing_debug_implementations, reason = "Can't Debug an FnMut")]
 pub struct HostFn<F>(pub F)
 where
@@ -654,7 +667,9 @@ where
     }
 }
 
-/// A complete expression that can write its presentation into a sink.
+/// A complete expression passed to [`FormatSink::expression_write`].
+///
+/// Call [`Self::write_to`] to append it directly to a text buffer.
 ///
 /// This object-safe interface lets a host supply an existing formatter without
 /// routing it through [`fmt::Arguments`]. Writers must produce identical text
@@ -676,10 +691,15 @@ pub trait ExpressionWriter {
 
 /// Sink for structured formatting output.
 ///
-/// Implement this trait to receive rich formatting events instead of flat string output.
-/// Use [`MessageFormatter::format_to`](crate::MessageFormatter::format_to)
-/// with named arguments or [`Formatter::format_to`](crate::runtime::Formatter::format_to)
-/// with a custom host.
+#[cfg_attr(
+    feature = "icu",
+    doc = "Pass a sink to [`crate::Formatter::stream_to`] with named arguments or [`crate::PreparedMessage::stream_to`] with positional values."
+)]
+/// With a custom host, use [`crate::runtime::Formatter::format_to`].
+///
+/// Return `true` from [`Self::wants_structured_output`] and override
+/// [`Self::formatted_value`] to inspect localized fields. See [`FormatField`]
+/// for a working example.
 ///
 /// Event ordering matches message execution order. String-oriented sinks usually
 /// concatenate [`Self::literal`] and [`Self::expression`] and either ignore or
@@ -775,18 +795,22 @@ pub trait FormatSink {
     ///
     /// By default, calls [`Self::formatted_value`] once, including individual
     /// fields unless [`Self::wants_number_fields`] returns `false`.
+    #[cfg(feature = "icu")]
     fn formatted_number(&mut self, number: &FormattedNumber<'_>) {
         number.present(self.wants_number_fields(), |value| {
             self.formatted_value(value);
         });
     }
 
-    /// A semantically typed formatted value.
+    /// Receive one [`FormattedValue`] when [`Self::wants_structured_output`] is enabled.
+    ///
+    /// The default forwards [`FormattedValue::value`] to [`Self::expression`].
+    /// Override this to inspect [`FormattedValue::fields`] or [`FormattedValue::id`].
     fn formatted_value(&mut self, value: &FormattedValue<'_>) {
         self.expression(&value.value);
     }
 
-    /// One bidi isolation control surrounding a formatted value.
+    /// One bidi isolation control surrounding a [`FormattedValue`].
     fn bidi_isolation(&mut self, value: &str) {
         self.expression(value);
     }
@@ -815,7 +839,10 @@ pub trait FormatSink {
     }
 }
 
-/// Semantic kind of a formatted expression value.
+/// The type of expression output in [`FormattedValue::kind`].
+///
+/// Match it in [`FormatSink::formatted_value`] to style a whole number or
+/// date. To distinguish parts within that value, use [`FormatFieldKind`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FormattedValueKind {
     /// A string value.
@@ -826,7 +853,10 @@ pub enum FormattedValueKind {
     DateTime,
 }
 
-/// Direction metadata attached to a formatted value.
+/// Text direction reported in [`FormattedValue::direction`].
+///
+/// Use it when laying out an expression in a bidirectional paragraph.
+/// The surrounding controls arrive through [`FormatSink::bidi_isolation`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FormatDirection {
     /// Left-to-right text.
@@ -835,14 +865,14 @@ pub enum FormatDirection {
     RightToLeft,
 }
 
-/// A borrowed field name in [`FormattedValue::fields`].
+/// The label in [`FormatField::kind`] for a part of a [`FormattedValue`].
 ///
 /// Match the constants to style individual pieces of a localized value.
 /// The set of names is open. Custom hosts and future ICU versions can supply
 /// other names, preserved exactly by [`Self::as_str`].
 ///
 /// ```
-/// use message_format::runtime::{FormatField, FormatFieldKind};
+/// use message_format::{FormatField, FormatFieldKind};
 ///
 /// fn emphasize(field: &FormatField<'_>) -> bool {
 ///     matches!(field.kind, FormatFieldKind::INTEGER | FormatFieldKind::FRACTION)
@@ -877,17 +907,17 @@ impl<'a> FormatFieldKind<'a> {
     pub const LITERAL: Self = Self("literal");
 
     /// Integer digits between grouping separators.
-    pub const INTEGER: Self = Self(icu_decimal::parts::INTEGER.value);
+    pub const INTEGER: Self = Self("integer");
     /// Fraction digits after the decimal separator.
-    pub const FRACTION: Self = Self(icu_decimal::parts::FRACTION.value);
+    pub const FRACTION: Self = Self("fraction");
     /// Decimal separator.
-    pub const DECIMAL: Self = Self(icu_decimal::parts::DECIMAL.value);
+    pub const DECIMAL: Self = Self("decimal");
     /// Digit grouping separator.
-    pub const GROUP: Self = Self(icu_decimal::parts::GROUP.value);
+    pub const GROUP: Self = Self("group");
     /// Positive sign.
-    pub const PLUS_SIGN: Self = Self(icu_decimal::parts::PLUS_SIGN.value);
+    pub const PLUS_SIGN: Self = Self("plusSign");
     /// Negative sign.
-    pub const MINUS_SIGN: Self = Self(icu_decimal::parts::MINUS_SIGN.value);
+    pub const MINUS_SIGN: Self = Self("minusSign");
     /// Currency symbol, code or name.
     pub const CURRENCY: Self = Self("currency");
     /// Percent sign.
@@ -906,35 +936,35 @@ impl<'a> FormatFieldKind<'a> {
     pub const INFINITY: Self = Self("infinity");
 
     /// Calendar era.
-    pub const ERA: Self = Self(icu_datetime::parts::ERA.value);
+    pub const ERA: Self = Self("era");
     /// Calendar year.
-    pub const YEAR: Self = Self(icu_datetime::parts::YEAR.value);
+    pub const YEAR: Self = Self("year");
     /// Gregorian year associated with a non-Gregorian calendar year.
-    pub const RELATED_YEAR: Self = Self(icu_datetime::parts::RELATED_YEAR.value);
+    pub const RELATED_YEAR: Self = Self("relatedYear");
     /// Name of a year in a cyclic calendar.
-    pub const YEAR_NAME: Self = Self(icu_datetime::parts::YEAR_NAME.value);
+    pub const YEAR_NAME: Self = Self("yearName");
     /// Year counted across era boundaries.
-    pub const EXTENDED_YEAR: Self = Self(icu_datetime::parts::EXTENDED_YEAR.value);
+    pub const EXTENDED_YEAR: Self = Self("extendedYear");
     /// Month name or number.
-    pub const MONTH: Self = Self(icu_datetime::parts::MONTH.value);
+    pub const MONTH: Self = Self("month");
     /// Day of the month.
-    pub const DAY: Self = Self(icu_datetime::parts::DAY.value);
+    pub const DAY: Self = Self("day");
     /// Julian day number.
-    pub const JULIAN_DAY: Self = Self(icu_datetime::parts::JULIAN_DAY.value);
+    pub const JULIAN_DAY: Self = Self("julianDay");
     /// Day of the week.
-    pub const WEEKDAY: Self = Self(icu_datetime::parts::WEEKDAY.value);
+    pub const WEEKDAY: Self = Self("weekday");
     /// Day period, such as AM or PM.
-    pub const DAY_PERIOD: Self = Self(icu_datetime::parts::DAY_PERIOD.value);
+    pub const DAY_PERIOD: Self = Self("dayPeriod");
     /// Hour of the day.
-    pub const HOUR: Self = Self(icu_datetime::parts::HOUR.value);
+    pub const HOUR: Self = Self("hour");
     /// Minute of the hour.
-    pub const MINUTE: Self = Self(icu_datetime::parts::MINUTE.value);
+    pub const MINUTE: Self = Self("minute");
     /// Whole seconds.
-    pub const SECOND: Self = Self(icu_datetime::parts::SECOND.value);
+    pub const SECOND: Self = Self("second");
     /// Digits of a fractional second.
     pub const FRACTIONAL_SECOND: Self = Self("fractionalSecond");
     /// Time zone name or offset.
-    pub const TIME_ZONE_NAME: Self = Self(icu_datetime::parts::TIME_ZONE_NAME.value);
+    pub const TIME_ZONE_NAME: Self = Self("timeZoneName");
 }
 
 impl fmt::Display for FormatFieldKind<'_> {
@@ -943,7 +973,54 @@ impl fmt::Display for FormatFieldKind<'_> {
     }
 }
 
-/// One semantic field within a formatted value.
+/// One part of a [`FormattedValue`], such as a currency symbol or a month.
+///
+/// In [`FormatSink::formatted_value`], iterate over [`FormattedValue::fields`]
+/// in display order. Match [`Self::kind`] to style a part without parsing
+/// localized text. A kind can repeat, as in the two groups of digits in
+/// `1,234`. If there are no fields, use [`FormattedValue::value`] directly.
+///
+/// Return `true` from [`FormatSink::wants_structured_output`] and keep the
+/// default [`FormatSink::wants_number_fields`] to receive numeric fields.
+///
+/// This example uses `compile` and `icu` to collect integer digits as the
+/// formatter streams them to a [`FormatSink`].
+///
+/// ```
+/// # #[cfg(all(feature = "icu", feature = "compile"))]
+/// # {
+/// use message_format::{
+///     Catalog, FormatFieldKind, FormatOption, FormatSink, FormattedValue, MessageArgs,
+/// };
+///
+/// struct Digits(Vec<String>);
+///
+/// impl FormatSink for Digits {
+///     fn wants_structured_output(&self) -> bool { true }
+///     fn formatted_value(&mut self, value: &FormattedValue<'_>) {
+///         for field in value.fields {
+///             if field.kind == FormatFieldKind::INTEGER {
+///                 self.0.push(field.value.to_string());
+///             }
+///         }
+///     }
+///     fn literal(&mut self, _: &str) {}
+///     fn expression(&mut self, _: &str) {}
+///     fn markup_open(&mut self, _: &str, _: &[FormatOption<'_>]) {}
+///     fn markup_close(&mut self, _: &str, _: &[FormatOption<'_>]) {}
+/// }
+///
+/// let catalog = Catalog::compile_str("{$n :number}")?;
+/// let mut formatter = catalog.formatter(&"en".parse()?)?;
+/// let message = formatter.resolve("main")?;
+/// let mut args = MessageArgs::new();
+/// args.insert("n", 1234);
+/// let mut digits = Digits(Vec::new());
+/// formatter.stream_to(message, &args, &mut digits, None)?;
+/// assert_eq!(digits.0, ["1", "234"]);
+/// # }
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FormatField<'a> {
     /// Semantic role, such as [`FormatFieldKind::INTEGER`].
@@ -953,7 +1030,15 @@ pub struct FormatField<'a> {
     pub value: Cow<'a, str>,
 }
 
-/// Metadata for one formatted expression value.
+/// One rendered expression delivered to [`FormatSink::formatted_value`].
+///
+/// Enable [`FormatSink::wants_structured_output`] to receive it. Use
+/// [`Self::value`] for the complete text or [`Self::fields`] for individual
+/// parts. Data can borrow temporary storage for the duration of the callback.
+#[cfg_attr(
+    feature = "icu",
+    doc = "The default [`FormatSink::formatted_number`] forwards numbers here."
+)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FormattedValue<'a> {
     /// Semantic value kind.
@@ -970,12 +1055,15 @@ pub struct FormattedValue<'a> {
     /// Resolved direction, when known from an explicit option or locale.
     /// An explicit `u:dir=auto` leaves the direction unknown.
     pub direction: Option<FormatDirection>,
-    /// Semantic subfields of the formatted value. A structured sink can skip
+    /// Parts in display order. See [`FormatField`] for an example. A sink can skip
     /// numeric fields with [`FormatSink::wants_number_fields`].
     pub fields: &'a [FormatField<'a>],
 }
 
-/// Kind of markup boundary in structured output.
+/// Identifies the tag passed to [`FormatSink::markup`].
+///
+/// Match [`Self::Standalone`] to handle a self-closing tag as a single event.
+/// The default handler emits an opening and a closing tag for it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MarkupKind {
     /// Opening markup.
@@ -1080,6 +1168,7 @@ impl<S: FormatSink + ?Sized> FormatSink for SinkForward<'_, S> {
         self.sink.markup_close(name, options);
     }
 
+    #[cfg(feature = "icu")]
     fn formatted_number(&mut self, number: &FormattedNumber<'_>) {
         if let Some(id) = self.id {
             self.sink.formatted_number(&number.with_id(id));
@@ -1127,7 +1216,10 @@ impl<S: FormatSink + ?Sized> FormatSink for SinkForward<'_, S> {
     }
 }
 
-/// One resolved markup option key/value pair delivered to [`FormatSink`].
+/// A resolved option on a markup tag, such as the target of a link.
+///
+/// Read the options slice in [`FormatSink::markup`], [`FormatSink::markup_open`]
+/// or [`FormatSink::markup_close`]. Match [`Self::key`] to find an option.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FormatOption<'a> {
     /// Option key.
@@ -1141,8 +1233,13 @@ pub struct FormatOption<'a> {
 
 /// Sink for runtime error diagnostics.
 ///
-/// Implement this trait to receive [`FormatError`] events. \
-/// Already implemented for `Vec<FormatError>`.
+/// Pass `Some(&mut errors)` with a `Vec<FormatError>` to collect recoverable
+/// [`FormatError`] events alongside the output of a [`FormatSink`]. Implement
+/// [`Self::record`] to process each diagnostic as it arrives.
+#[cfg_attr(
+    feature = "icu",
+    doc = "See [`crate::Formatter::stream_to`] for an example."
+)]
 pub trait DiagnosticsSink {
     /// Record an error into the diagnostics sink.
     fn record(&mut self, error: FormatError);
@@ -2138,7 +2235,7 @@ fn handle_call_instruction<H: Host>(
         expr_state.report_operands(catalog, diagnostics);
         if diagnostics.is_some() {
             if host.function_is_known(catalog, index, fn_id) == Some(false) {
-                record_diagnostic(diagnostics, FormatError::UnknownFunction { fn_id });
+                record_diagnostic(diagnostics, unknown_function(catalog, fn_id));
             } else if let Some(error) = host.unresolved_operand_error(catalog, index, fn_id) {
                 record_diagnostic(diagnostics, FormatError::Function(error));
             }
@@ -2270,7 +2367,7 @@ fn handle_resolved_call<H: Host>(
         }
         Err(err) => {
             let err = match err {
-                HostCallError::UnknownFunction { fn_id } => FormatError::UnknownFunction { fn_id },
+                HostCallError::UnknownFunction { .. } => unknown_function(catalog, fn_id),
                 HostCallError::Function(error) => FormatError::Function(error),
             };
             if opcode == Opcode::CallSelect {
@@ -2286,6 +2383,21 @@ fn handle_resolved_call<H: Host>(
                 Err(err)
             }
         }
+    }
+}
+
+// Resolve the instruction's ID in the catalog that supplied the message.
+// Host callbacks only need to signal that the function is unavailable.
+fn unknown_function(catalog: &Catalog, fn_id: u16) -> FormatError {
+    let Some(entry) = catalog.func(fn_id) else {
+        return FormatError::Trap(Trap::InvalidFunctionIndex);
+    };
+    let Ok(name) = catalog.string(entry.name_str_id) else {
+        return FormatError::Trap(Trap::InvalidFunctionNameStringId);
+    };
+    FormatError::UnknownFunction {
+        name: name.into(),
+        fn_id,
     }
 }
 
@@ -2460,7 +2572,7 @@ impl<'a> ValueView<'a> {
 
 fn emit_string_expression<S: FormatSink + ?Sized>(sink: &mut S, value: &str, host: &impl Host) {
     if sink.wants_structured_output() {
-        let mut tag = super::builtin::InlineText::new();
+        let mut tag = super::inline::InlineText::new();
         sink.formatted_value(&FormattedValue {
             kind: FormattedValueKind::String,
             value: Cow::Borrowed(value),
@@ -2729,7 +2841,9 @@ fn emit_output_value<H: Host, S: FormatSink + ?Sized>(
     // Explicit isolation is emitted along with the formatted value.
     let direction = if !isolate || value.direction() != ValueDirection::Unspecified {
         ValueDirection::Unspecified
-    } else if matches!(value, Value::Number(_) | Value::Formatted(_)) {
+    } else if matches!(value, Value::Formatted(_))
+        || matches!(value, Value::Number(n) if !n.is_integer_input)
+    {
         ValueDirection::for_locale(host.locale_direction())
     } else {
         ValueDirection::Auto
@@ -3531,7 +3645,10 @@ mod tests {
             errors,
             vec![
                 FormatError::MissingArg("name".to_string()),
-                FormatError::UnknownFunction { fn_id: 9 },
+                FormatError::UnknownFunction {
+                    name: "main".into(),
+                    fn_id: 9
+                },
             ]
         );
     }
@@ -3558,12 +3675,16 @@ mod tests {
             vec![
                 FormatError::MissingArg("a".to_string()),
                 FormatError::MissingArg("b".to_string()),
-                FormatError::UnknownFunction { fn_id: 9 },
+                FormatError::UnknownFunction {
+                    name: "main".into(),
+                    fn_id: 9
+                },
             ]
         );
     }
 
     #[cfg(feature = "compile")]
+    #[cfg(feature = "icu")]
     #[test]
     fn failed_operand_suppresses_only_its_own_option_diagnostics() {
         use crate::runtime::BuiltinHost;
@@ -3886,7 +4007,13 @@ mod tests {
         let err = formatter
             .format_by_id_for_test("main", &[])
             .expect_err("must fail");
-        assert_eq!(err, FormatError::UnknownFunction { fn_id: 7 });
+        assert_eq!(
+            err,
+            FormatError::UnknownFunction {
+                name: "main".into(),
+                fn_id: 7
+            }
+        );
     }
 
     #[test]

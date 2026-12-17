@@ -7,7 +7,10 @@ use core::fmt::{self, Write};
 use super::CatalogBuilder;
 use crate::common::text::normalized_name;
 
-/// Generate a [`messages!`](crate::messages) declaration from a source catalog in `build.rs`.
+/// Generate a `messages!` declaration from a source catalog in `build.rs`.
+///
+/// Generation needs only `compile`. Enable `icu` in the application that
+/// includes the generated code.
 ///
 /// Generate once from the complete source locale. A translation can reorder
 /// or omit inputs without changing the Rust API. Check translations with
@@ -76,7 +79,7 @@ impl<'a> RustMessages<'a> {
     /// Inputs default to `&str`. An annotation like `:number` can accept several
     /// Rust types, so the generator never guesses. Supply trusted Rust type
     /// syntax such as `i64` or `fixed_decimal::Decimal` from your build script.
-    /// Rust checks that the type converts into [`Value`](crate::runtime::Value).
+    /// Rust checks that the type converts into [`Value`](crate::Value).
     pub fn argument_type(mut self, name: &str, ty: &'a str) -> Self {
         self.types
             .insert(normalized_name(name).into_owned(), (ty, false));
@@ -177,6 +180,8 @@ impl<'a> RustMessages<'a> {
 }
 
 /// A catalog or naming problem preventing Rust helper generation.
+///
+/// Returned by [`RustMessages::generate`].
 #[derive(Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum RustMessageError {

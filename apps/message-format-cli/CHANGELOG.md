@@ -12,6 +12,10 @@ The latest release notes for `message-format-cli` are for [0.1.0](#010-2026-12-1
 
 ## [Unreleased]
 
+### Changed
+
+- Compile resources without pulling in ICU formatting data.
+
 ## [0.1.0][] (2026-12-14)
 
 This release has an [MSRV][] of 1.88.

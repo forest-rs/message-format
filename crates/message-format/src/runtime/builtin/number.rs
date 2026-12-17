@@ -25,9 +25,11 @@ use fixed_decimal::{Decimal, Sign, SignDisplay, SignedRoundingMode, UnsignedRoun
 use icu_decimal::options::{DecimalFormatterOptions, GroupingStrategy};
 use icu_decimal::preferences::NumberingSystem;
 use icu_decimal::{DecimalFormatter, DecimalFormatterPreferences};
+#[cfg(feature = "percent")]
 use icu_experimental::dimension::percent::formatter::{
     PercentFormatter, PercentFormatterPreferences,
 };
+#[cfg(feature = "percent")]
 use icu_experimental::dimension::percent::options::{
     Display as PercentDisplay, PercentFormatterOptions,
 };
@@ -43,6 +45,7 @@ pub(super) struct CachedDecimalFormatter {
     formatter: DecimalFormatter,
 }
 
+#[cfg(feature = "percent")]
 #[derive(Debug)]
 pub(super) struct CachedPercentFormatter {
     grouping: NumberGrouping,
@@ -77,6 +80,7 @@ impl BuiltinHost {
     }
 
     #[inline]
+    #[cfg(feature = "percent")]
     pub(super) fn write_integer_percent(
         &mut self,
         amount: i64,
@@ -373,7 +377,8 @@ fn resolve_number_format_options(
     let style = match options.get(BuiltinOptionKey::Style).as_deref() {
         None => inherited.style,
         Some("decimal") => NumberStyle::Decimal,
-        Some("percent") => NumberStyle::Percent,
+        Some("percent") if cfg!(feature = "percent") => NumberStyle::Percent,
+        Some("percent") => return Err(unsupported_operation(UnsupportedOperation::PercentStyle)),
         Some(_) => return Err(bad_option()),
     };
     Ok(NumberFormatOptions {
@@ -435,13 +440,17 @@ fn render_number_text(
 
 /// A number borrowed for one [`FormatSink::formatted_number`] callback.
 ///
+/// Enable [`FormatSink::wants_structured_output`] and override that callback
+/// to handle numbers individually. The default sends a [`FormattedValue`] to
+/// [`FormatSink::formatted_value`].
+///
 /// Read the metadata without requesting text, call [`Self::write_to`] to
 /// append the whole amount, or use [`Self::for_each_field`] for text and fields
 /// together. Each request renders independently. Values such as stored
 /// currencies and percentages may already have text from resolution.
 ///
 /// ```
-/// use message_format::runtime::{FormatFieldKind, FormatOption, FormatSink, FormattedNumber};
+/// use message_format::{FormatFieldKind, FormatOption, FormatSink, FormattedNumber};
 ///
 /// struct Totals(String);
 ///
@@ -685,6 +694,7 @@ fn prepare_number<'a>(
     {
         decimal.pad_start(i16::from(minimum));
     }
+    #[cfg(feature = "percent")]
     if style == NumberStyle::Percent {
         let display = if decimal.sign() == Sign::Positive {
             // The localized percent pattern supplies the plus sign.
@@ -725,7 +735,7 @@ pub(super) fn cached_decimal_formatter<'a>(
             NumberGrouping::Min2 => GroupingStrategy::Min2,
         };
         let mut preferences = DecimalFormatterPreferences::from(locale);
-        preferences.numbering_system = numbering_system;
+        preferences.numbering_system = numbering_system.or(preferences.numbering_system);
         let formatter = DecimalFormatter::try_new(
             preferences,
             DecimalFormatterOptions::from(grouping_strategy),
@@ -744,6 +754,7 @@ pub(super) fn cached_decimal_formatter<'a>(
         .formatter)
 }
 
+#[cfg(feature = "percent")]
 fn cached_percent_formatter<'a>(
     locale: &Locale,
     cache: &'a mut IcuFormatterCache,
@@ -763,14 +774,16 @@ fn cached_percent_formatter<'a>(
             NumberGrouping::Min2 => GroupingStrategy::Min2,
         };
         let mut decimal_preferences = DecimalFormatterPreferences::from(locale);
-        decimal_preferences.numbering_system = numbering_system;
+        decimal_preferences.numbering_system =
+            numbering_system.or(decimal_preferences.numbering_system);
         let decimal_formatter = DecimalFormatter::try_new(
             decimal_preferences,
             DecimalFormatterOptions::from(grouping_strategy),
         )
         .map_err(|_| implementation_failure(ImplementationFailure::Host))?;
         let mut percent_preferences = PercentFormatterPreferences::from(locale);
-        percent_preferences.numbering_system = numbering_system;
+        percent_preferences.numbering_system =
+            numbering_system.or(percent_preferences.numbering_system);
         let formatter = PercentFormatter::try_new_with_decimal_formatter(
             percent_preferences,
             decimal_formatter,
@@ -1008,7 +1021,7 @@ pub(super) fn project_resolved_number(
             } else {
                 PluralRuleType::Cardinal
             };
-            let rules = host.plural_rules(kind)?;
+            let rules = host.plural_rules(index, kind)?;
             Ok(index.category_value(resolved_plural_category(number, rules)?))
         }
         NumberSelection::Invalid => Ok(Value::Null),
@@ -1205,6 +1218,7 @@ fn decimal_scaled_integer(value: &Decimal) -> Result<(i128, u32), FormatError> {
 mod tests {
     use super::*;
     #[test]
+    #[cfg(feature = "percent")]
     fn structured_percent_uses_locale_decimal_separator() {
         let locale = Locale::from_str("de-DE").expect("locale");
         let mut format = NumberFormatOptions::DEFAULT;

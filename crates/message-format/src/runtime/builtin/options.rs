@@ -159,6 +159,7 @@ impl<'a> EffectiveOptions<'a> {
     }
 }
 
+#[cfg(feature = "datetime")]
 pub(super) fn has_datetime_field_options(options: &EffectiveOptions<'_>) -> bool {
     DATETIME_FIELDS
         .iter()

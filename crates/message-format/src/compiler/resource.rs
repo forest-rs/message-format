@@ -15,6 +15,8 @@ use crate::compiler::semantic::{DetachedSourceSpan, SourceKind};
 use crate::compiler::syntax::span::SourceContext;
 
 /// One named MF2 message body extracted from a resource container.
+///
+/// Attach a [`ResourceSpan`] with [`Self::origin`] before adding the message to [`ResourceInput::resource`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MessageResource {
     /// Stable message id assigned by the container format.
@@ -96,6 +98,9 @@ impl ResourceSpan {
 }
 
 /// One logical resource/container source contributing named MF2 message bodies.
+///
+/// Group [`MessageResource`] entries with [`Self::resource`], then pass the input
+/// to [`crate::compiler::CatalogBuilder::add_resource_input`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResourceInput {
     /// Human-facing display name or path for the container source.

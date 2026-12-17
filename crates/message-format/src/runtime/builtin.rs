@@ -3,7 +3,14 @@
 
 //! ICU4X-backed built-in function host.
 
-use alloc::{borrow::Cow, boxed::Box, format, string::String, string::ToString, vec::Vec};
+#[cfg(any(
+    feature = "datetime",
+    feature = "currency",
+    test,
+    feature = "conformance"
+))]
+use alloc::boxed::Box;
+use alloc::{borrow::Cow, format, string::String, string::ToString, vec::Vec};
 use core::fmt::Write as _;
 use core::{fmt, num::NonZeroU32, ops::Range};
 
@@ -12,6 +19,7 @@ use icu_locale_core::Locale;
 use icu_plurals::{PluralRuleType, PluralRules};
 use writeable::{Part, PartsWrite, Writeable};
 
+use super::inline::InlineText;
 use crate::common::text::{is_bidi_control, strip_bidi_controls};
 use crate::runtime::{
     catalog::Catalog,
@@ -32,16 +40,18 @@ use crate::runtime::{
 
 #[cfg(any(test, feature = "conformance"))]
 mod conformance;
+#[cfg(feature = "currency")]
 mod currency;
 mod number;
 mod options;
+#[cfg(feature = "datetime")]
 mod temporal;
 
 pub use number::FormattedNumber;
 use number::{
-    CATEGORY_NAMES, CachedDecimalFormatter, CachedPercentFormatter, emit_number_parts,
-    emit_resolved_number, project_resolved_number, render_resolved_number, resolve_number,
-    resolve_offset, resolve_percent,
+    CATEGORY_NAMES, CachedDecimalFormatter, emit_number_parts, emit_resolved_number,
+    project_resolved_number, render_resolved_number, resolve_number, resolve_offset,
+    resolve_percent,
 };
 use options::{BuiltinOptionKey, EffectiveOptions};
 
@@ -51,6 +61,7 @@ use number::MAX_EXACT_I64_IN_F64;
 #[derive(Clone, Copy)]
 enum PartCategory {
     Decimal,
+    #[cfg(feature = "datetime")]
     DateTime,
 }
 
@@ -118,9 +129,12 @@ impl<F: FieldWriter> PartsWrite for PartCollector<F> {
         let previous = (self.semantic, self.decimal);
         let kind = FormatFieldKind::new(part.value);
         match (self.category, part.category) {
-            (PartCategory::Decimal, "decimal") | (PartCategory::DateTime, "datetime") => {
+            (PartCategory::Decimal, "decimal") => self.semantic = kind,
+            #[cfg(feature = "datetime")]
+            (PartCategory::DateTime, "datetime") => {
                 self.semantic = kind;
             }
+            #[cfg(feature = "datetime")]
             (PartCategory::DateTime, "decimal") => self.decimal = Some(kind),
             _ => {}
         }
@@ -139,49 +153,6 @@ fn collect_icu_parts(
         .write_to_parts(&mut collector)
         .map_err(|_| implementation_failure(ImplementationFailure::Host))?;
     Ok(collector.finish())
-}
-
-// Scratch text borrowed only for the duration of a structured sink callback.
-// Callers can retry with owned storage before emitting any part.
-pub(super) struct InlineText {
-    bytes: [u8; 128],
-    len: usize,
-}
-
-impl InlineText {
-    pub(super) fn new() -> Self {
-        Self {
-            bytes: [0; 128],
-            len: 0,
-        }
-    }
-
-    pub(super) fn locale<'a>(&'a mut self, locale: &'a Locale) -> Cow<'a, str> {
-        if let Some(tag) = locale.writeable_borrow() {
-            return Cow::Borrowed(tag);
-        }
-        self.len = 0;
-        if locale.write_to(self).is_ok() {
-            return Cow::Borrowed(self.as_str());
-        }
-        locale.write_to_string()
-    }
-
-    fn as_str(&self) -> &str {
-        core::str::from_utf8(&self.bytes[..self.len]).expect("wrote complete strings")
-    }
-}
-
-impl fmt::Write for InlineText {
-    fn write_str(&mut self, value: &str) -> fmt::Result {
-        let end = self.len + value.len();
-        self.bytes
-            .get_mut(self.len..end)
-            .ok_or(fmt::Error)?
-            .copy_from_slice(value.as_bytes());
-        self.len = end;
-        Ok(())
-    }
 }
 
 // ICU writes individual digits. Buffer just the current run, so the
@@ -291,7 +262,7 @@ fn into_host_call_error(error: FormatError) -> HostCallError {
     );
     match error {
         FormatError::Function(error) => HostCallError::Function(error),
-        FormatError::UnknownFunction { fn_id } => HostCallError::UnknownFunction { fn_id },
+        FormatError::UnknownFunction { fn_id, .. } => HostCallError::UnknownFunction { fn_id },
         // Keep a defensive fallback in release builds until the helper return
         // types are narrowed enough to make this structurally impossible.
         _ => HostCallError::Function(MessageFunctionError::Implementation(
@@ -334,10 +305,15 @@ struct BuiltinEntry {
 #[derive(Debug, Default)]
 struct IcuFormatterCache {
     decimal: Option<CachedDecimalFormatter>,
-    percent: Option<CachedPercentFormatter>,
+    #[cfg(feature = "percent")]
+    percent: Option<number::CachedPercentFormatter>,
+    #[cfg(feature = "currency")]
     currency: Option<currency::CachedCurrencyFormatter>,
+    #[cfg(feature = "datetime")]
     date: temporal::DateFormatterCache,
+    #[cfg(feature = "datetime")]
     time: temporal::TimeFormatterCache,
+    #[cfg(feature = "datetime")]
     datetime: temporal::DateTimeFormatterCache,
 }
 
@@ -373,10 +349,16 @@ impl PresentationOutput for DirectOutput<'_> {
     }
 }
 
-/// Pre-parsed catalog data needed by the built-in host.
+/// Catalog data returned by [`BuiltinHost`]'s [`Host::index`] implementation.
+///
+/// If your host delegates calls to [`BuiltinHost`], keep this index alongside
+/// your own and pass it back for calls from the same catalog.
 #[derive(Debug)]
 pub struct BuiltinHostCatalogIndex {
     by_id: Vec<Option<BuiltinEntry>>,
+    // Untagged catalogs use the host locale. Tagged translations can have
+    // different grammar while sharing all presentation formatters.
+    translation: Option<usize>,
     // Each entry indexes its own contiguous slice of the catalog's options.
     static_options: Vec<StaticOption>,
     // Store one-based IDs so a missing category takes no extra space.
@@ -454,6 +436,7 @@ impl BuiltinHostCatalogIndex {
 
         Ok(Self {
             by_id,
+            translation: None,
             static_options,
             category_pool_ids: if has_numeric_selector {
                 CATEGORY_NAMES.map(|name| NonZeroU32::new(catalog.string_id(name)? + 1))
@@ -465,6 +448,12 @@ impl BuiltinHostCatalogIndex {
 }
 
 /// Built-in host implementation for a subset of MF2 default functions.
+///
+/// Pass [`Self::new`]'s result to [`crate::runtime::Formatter::new`] to use
+/// these functions with runtime arguments. The host locale controls both
+/// plural selection and presentation, even when [`crate::runtime::MultiFormatter::new`]
+/// searches several catalogs. For translations in different languages use
+/// [`crate::CatalogSet::formatter`] to select plurals in each message's language.
 ///
 /// # Direction and isolation
 ///
@@ -552,11 +541,17 @@ impl BuiltinHostCatalogIndex {
 pub struct BuiltinHost {
     locale: Locale,
     direction: Option<FormatDirection>,
-    cardinal_rules: Option<PluralRules>,
-    ordinal_rules: Option<PluralRules>,
+    plurals: PluralCache,
+    translations: Vec<(Locale, PluralCache)>,
     icu_formatters: IcuFormatterCache,
     #[cfg(any(test, feature = "conformance"))]
     conformance: bool,
+}
+
+#[derive(Debug, Default)]
+struct PluralCache {
+    cardinal: Option<PluralRules>,
+    ordinal: Option<PluralRules>,
 }
 
 impl BuiltinHost {
@@ -582,8 +577,8 @@ impl BuiltinHost {
         Ok(Self {
             locale: locale.clone(),
             direction,
-            cardinal_rules: None,
-            ordinal_rules: None,
+            plurals: PluralCache::default(),
+            translations: Vec::new(),
             icu_formatters: IcuFormatterCache::default(),
             #[cfg(any(test, feature = "conformance"))]
             conformance: false,
@@ -602,17 +597,42 @@ impl BuiltinHost {
         Ok(host)
     }
 
+    pub(crate) fn index_translation(
+        &mut self,
+        catalog: &Catalog,
+        locale: &Locale,
+    ) -> Result<BuiltinHostCatalogIndex, FormatError> {
+        let mut index = self.index(catalog)?;
+        if locale.id != self.locale.id {
+            index.translation = Some(self.translations.len());
+            self.translations
+                .push((locale.clone(), PluralCache::default()));
+        }
+        Ok(index)
+    }
+
     #[inline]
-    fn plural_rules(&mut self, kind: PluralRuleType) -> Result<&PluralRules, FormatError> {
+    fn plural_rules(
+        &mut self,
+        index: &BuiltinHostCatalogIndex,
+        kind: PluralRuleType,
+    ) -> Result<&PluralRules, FormatError> {
+        let (locale, cache) = match index.translation {
+            Some(slot) => {
+                let (locale, cache) = &mut self.translations[slot];
+                (&*locale, cache)
+            }
+            None => (&self.locale, &mut self.plurals),
+        };
         let slot = if kind == PluralRuleType::Ordinal {
-            &mut self.ordinal_rules
+            &mut cache.ordinal
         } else {
-            &mut self.cardinal_rules
+            &mut cache.cardinal
         };
         match slot {
             Some(rules) => Ok(rules),
             None => {
-                let rules = PluralRules::try_new((&self.locale).into(), kind.into())
+                let rules = PluralRules::try_new(locale.into(), kind.into())
                     .map_err(|_| implementation_failure(ImplementationFailure::Host))?;
                 Ok(slot.insert(rules))
             }
@@ -624,12 +644,12 @@ impl BuiltinHost {
             "string" => Some(BuiltinFn::String),
             "number" => Some(BuiltinFn::Number),
             "integer" => Some(BuiltinFn::Integer),
-            "percent" => Some(BuiltinFn::Percent),
-            "currency" => Some(BuiltinFn::Currency),
+            "percent" if cfg!(feature = "percent") => Some(BuiltinFn::Percent),
+            "currency" if cfg!(feature = "currency") => Some(BuiltinFn::Currency),
             "offset" => Some(BuiltinFn::Offset),
-            "date" => Some(BuiltinFn::Date),
-            "time" => Some(BuiltinFn::Time),
-            "datetime" => Some(BuiltinFn::DateTime),
+            "date" if cfg!(feature = "datetime") => Some(BuiltinFn::Date),
+            "time" if cfg!(feature = "datetime") => Some(BuiltinFn::Time),
+            "datetime" if cfg!(feature = "datetime") => Some(BuiltinFn::DateTime),
             #[cfg(any(test, feature = "conformance"))]
             _ if self.conformance => conformance::TestFn::parse(name).map(BuiltinFn::Test),
             _ => None,
@@ -715,10 +735,18 @@ impl BuiltinHost {
                 Value::Number(resolved)
             }
             BuiltinFn::Percent => self.format_percent(raw_arg, &options, on_error)?,
+            #[cfg(feature = "currency")]
             BuiltinFn::Currency => currency::resolve(self, raw_arg, &options, on_error)?,
+            #[cfg(not(feature = "currency"))]
+            BuiltinFn::Currency => unreachable!("currency is not registered"),
+            #[cfg(not(feature = "datetime"))]
+            BuiltinFn::Date | BuiltinFn::Time | BuiltinFn::DateTime => {
+                unreachable!("datetime is not registered")
+            }
             BuiltinFn::Offset => Value::Number(resolve_offset(raw_arg, &options, on_error)?),
             #[cfg(any(test, feature = "conformance"))]
             BuiltinFn::Test(function) => function.apply(raw_arg, &options, selecting)?,
+            #[cfg(feature = "datetime")]
             BuiltinFn::Date | BuiltinFn::Time | BuiltinFn::DateTime => {
                 temporal::resolve(self, entry.func, raw_arg, &options, opts.needs_fields())?
             }
@@ -832,39 +860,48 @@ impl Host for BuiltinHost {
             && let Some(direction) = entry.direction
             && let Some(Value::Int(amount)) = args.first()
         {
-            if matches!(entry.func, BuiltinFn::Number | BuiltinFn::Integer) {
-                self.write_integer(*amount, sink, direction, false)
-                    .map_err(into_host_call_error)?;
-                return Ok(None);
-            }
-            if entry.func == BuiltinFn::Percent {
-                self.write_integer_percent(*amount, sink, direction)
-                    .map_err(into_host_call_error)?;
-                return Ok(None);
+            match entry.func {
+                BuiltinFn::Number | BuiltinFn::Integer => {
+                    self.write_integer(*amount, sink, direction, false)
+                        .map_err(into_host_call_error)?;
+                    return Ok(None);
+                }
+                #[cfg(feature = "percent")]
+                BuiltinFn::Percent => {
+                    self.write_integer_percent(*amount, sink, direction)
+                        .map_err(into_host_call_error)?;
+                    return Ok(None);
+                }
+                _ => {}
             }
         }
-        if !matches!(
+        #[cfg(any(feature = "currency", feature = "datetime"))]
+        if matches!(
             entry.func,
             BuiltinFn::Currency | BuiltinFn::Date | BuiltinFn::Time | BuiltinFn::DateTime
         ) {
-            return self
-                .resolve(catalog, index, entry, args, opts, on_error)
-                .map(Some);
-        }
-        let raw_arg = operand(args).map_err(into_host_call_error)?;
-        let options = EffectiveOptions::new(entry, opts, catalog, index, on_error);
-        let direction = options
-            .validate_and_resolve_direction(entry, raw_arg, on_error)
+            let raw_arg = operand(args).map_err(into_host_call_error)?;
+            let options = EffectiveOptions::new(entry, opts, catalog, index, on_error);
+            let direction = options
+                .validate_and_resolve_direction(entry, raw_arg, on_error)
+                .map_err(into_host_call_error)?;
+            let mut output = DirectOutput(sink, direction);
+            match entry.func {
+                #[cfg(feature = "currency")]
+                BuiltinFn::Currency => {
+                    currency::render(self, raw_arg, &options, &mut output, on_error).map(|_| ())
+                }
+                #[cfg(feature = "datetime")]
+                BuiltinFn::Date | BuiltinFn::Time | BuiltinFn::DateTime => {
+                    temporal::render(self, entry.func, raw_arg, &options, &mut output).map(|_| ())
+                }
+                _ => unreachable!("direct presentation function"),
+            }
             .map_err(into_host_call_error)?;
-        let mut output = DirectOutput(sink, direction);
-        if entry.func == BuiltinFn::Currency {
-            currency::render(self, raw_arg, &options, &mut output, on_error)
-                .map_err(into_host_call_error)?;
-        } else {
-            temporal::render(self, entry.func, raw_arg, &options, &mut output)
-                .map_err(into_host_call_error)?;
+            return Ok(None);
         }
-        Ok(None)
+        self.resolve(catalog, index, entry, args, opts, on_error)
+            .map(Some)
     }
 
     fn call_select(
@@ -882,7 +919,9 @@ impl Host for BuiltinHost {
             && !opts.has_raw_options()
             && let Some(Value::Int(value)) = args.first()
         {
-            let rules = self.plural_rules(kind).map_err(into_host_call_error)?;
+            let rules = self
+                .plural_rules(index, kind)
+                .map_err(into_host_call_error)?;
             return Ok(index.category_value(rules.category_for(*value)));
         }
         if reject_dynamic_select(catalog, opts, on_error) {
@@ -1181,6 +1220,7 @@ fn operand<'a>(args: &'a [Value<'a>]) -> Result<&'a Value<'a>, FormatError> {
 }
 
 /// Retain the original operand when reannotating a stored presentation.
+#[cfg(any(feature = "datetime", feature = "currency"))]
 fn formatted(value: &Value<'_>, text: String, presentation: ResolvedPresentation) -> OwnedValue {
     let source = match value {
         Value::Formatted(value) => &value.source,
@@ -1217,6 +1257,7 @@ fn reject_dynamic_select(
 
 fn emit_resolved_parts(value: &ResolvedFormatted, emit: impl FnOnce(&[FormatField<'_>])) {
     match &value.presentation {
+        #[cfg(feature = "datetime")]
         ResolvedPresentation::DateTime { parts, .. } => {
             let mut fields = BorrowedFields::new();
             let mut start = 0;
@@ -1231,6 +1272,7 @@ fn emit_resolved_parts(value: &ResolvedFormatted, emit: impl FnOnce(&[FormatFiel
             fields.push(FormatFieldKind::LITERAL, &value.text()[start..]);
             emit(fields.as_slice());
         }
+        #[cfg(feature = "currency")]
         ResolvedPresentation::Currency { options, layout } => {
             emit(currency::parts(value.text(), options.display, layout).as_slice());
         }
@@ -1327,4 +1369,5 @@ fn numeric_source<'a>(mut value: &'a Value<'a>) -> &'a Value<'a> {
 }
 
 #[cfg(test)]
+#[cfg(all(feature = "datetime", feature = "currency", feature = "percent"))]
 mod tests;

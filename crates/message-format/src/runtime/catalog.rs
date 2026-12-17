@@ -83,13 +83,21 @@ impl StringPool {
     }
 }
 
-/// Runtime representation of a loaded and verified catalog.
+/// A verified collection of messages, independent of the formatting locale.
 ///
-/// The `STRL` chunk stores a little-endian `u32` count, a sequence of byte
-/// lengths, then the concatenated UTF-8 text. Lengths of 255 bytes or more
-/// use a `0xff` marker followed by the full little-endian `u32` length.
-/// Loading stores one `u32` per boundary, shared by adjacent strings.
-/// [`Self::string`] borrows a string by its zero-based ID in constant time.
+/// Use [`Self::from_static`] for embedded bytes, [`Self::from_vec`] to take
+/// ownership or [`Self::from_bytes`] to copy a temporary buffer.
+#[cfg_attr(
+    feature = "compile",
+    doc = "Use [`Self::compile_str`] to compile a single message."
+)]
+///
+/// Reuse the catalog across requests or combine translations in a [`crate::CatalogSet`].
+#[cfg_attr(
+    feature = "icu",
+    doc = "Call [`Self::formatter`] to format messages from this catalog."
+)]
+/// [`Self::message_ids`] and [`Self::contains`] inspect coverage without formatting.
 #[derive(Debug, Clone)]
 pub struct Catalog {
     bytes: Cow<'static, [u8]>,
@@ -1435,23 +1443,22 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "icu")]
     fn loads_fixed_catalog_with_compact_strings() {
         // Independent wire fixture. Do not regenerate with the reader under test.
         // {"greeting":"Hello {$name}!","price":"Total {$n :number minimumFractionDigits=2}"}
         let bytes = include_bytes!("testdata/catalog-v1.mfcat");
         let catalog = Catalog::from_bytes(bytes).expect("version 1.0");
-        let mut formatter = catalog
-            .formatter_for_locale(&"en-US".parse().unwrap())
-            .unwrap();
+        let mut formatter = catalog.formatter(&"en-US".parse().unwrap()).unwrap();
         let mut args = crate::MessageArgs::new();
         args.insert("name", "Ada");
         args.insert("n", 42_i64);
         assert_eq!(
-            formatter.format_by_id("greeting", &args).unwrap(),
+            formatter.format_args("greeting", &args).unwrap(),
             "Hello Ada!"
         );
         assert_eq!(
-            formatter.format_by_id("price", &args).unwrap(),
+            formatter.format_args("price", &args).unwrap(),
             "Total 42.00"
         );
     }

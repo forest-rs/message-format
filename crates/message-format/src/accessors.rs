@@ -3,16 +3,16 @@
 
 /// Declare typed methods for a group of messages.
 ///
-/// Each text method calls [`PreparedMessage::format_strict`](crate::PreparedMessage::format_strict).
+/// Each text method calls [`PreparedMessage::format`](crate::PreparedMessage::format).
 /// The first call resolves the ID and argument names. Later calls reuse that
 /// binding, stored inline in the generated struct. Use a small group for
-/// messages that are often rendered together. Values must convert into [`Value`](crate::runtime::Value), so
+/// messages that are often rendered together. Values must convert into [`Value`](crate::Value), so
 /// borrowed strings need only live for one call.
 ///
 /// Optionally add a second method name after a comma to stream to a
-/// [sink](crate::runtime::FormatSink). Both methods reuse the same binding.
+/// [sink](crate::FormatSink). Both methods reuse the same binding.
 /// The streaming method takes the same arguments followed by the sink and
-/// optional diagnostics. Like [`PreparedMessage::format_to`](crate::PreparedMessage::format_to),
+/// optional diagnostics. Like [`PreparedMessage::stream_to`](crate::PreparedMessage::stream_to),
 /// it preserves markup and metadata for structured sinks and can produce
 /// partial output on error. Recoverable errors are reported through diagnostics.
 ///
@@ -29,7 +29,7 @@
 /// }
 ///
 /// let catalog = Catalog::compile_str("Hello { $name }!").unwrap();
-/// let mut labels = Labels::new(catalog.formatter_for_locale(&"en".parse().unwrap()).unwrap());
+/// let mut labels = Labels::new(catalog.formatter(&"en".parse().unwrap()).unwrap());
 /// assert_eq!(labels.welcome("Ada").unwrap(), "Hello \u{2068}Ada\u{2069}!");
 /// let mut text = String::new();
 /// labels.welcome_to("Ada", &mut text, None).unwrap();
@@ -50,11 +50,15 @@
 /// The declaration chooses the Rust types and parameter order. Parameter
 /// names default to the Rust spelling. Use `user_id as "user-id": &str` to
 /// bind a different MF2 spelling without the `$`. Method names `new`,
-/// `set_fuel`, `INPUTS` and `__formatter` are reserved. To check names at build
-/// time, include the same declaration in `build.rs` and call
-/// `builder.check_inputs(Labels::INPUTS)?` on the complete source catalog.
-/// The macro itself does no I/O. To generate this declaration in `build.rs`,
-/// use `message_format::compiler::RustMessages` with the `compile` feature.
+/// `set_fuel`, `INPUTS` and `__formatter` are reserved.
+///
+/// To keep `build.rs` compiler-only, enable `compile` and generate this
+/// declaration with `message_format::compiler::RustMessages`. Expand the
+/// generated code in the application with `icu` enabled.
+///
+/// If you share a handwritten declaration with `build.rs` to call
+/// `builder.check_inputs(Labels::INPUTS)?`, enable both `compile` and `icu`
+/// on the build dependency. Expanding this macro creates formatter methods.
 /// See the [embedded example](https://github.com/forest-rs/message-format/tree/main/examples/embedded-catalog).
 #[macro_export]
 macro_rules! messages {
@@ -63,7 +67,7 @@ macro_rules! messages {
     }) => {
         /// Typed messages sharing one formatter and its locale fallback chain.
         $vis struct $name<'a> {
-            __formatter: $crate::MessageFormatter<'a>,
+            __formatter: $crate::Formatter<'a>,
             $($method: ::core::option::Option<$crate::PreparedMessage<'a,
                 { <[&str]>::len(&[$($crate::messages!(@key $arg $(as $key)?)),*]) }>>,)*
         }
@@ -74,7 +78,7 @@ macro_rules! messages {
                 &[$(($id, &[$($crate::messages!(@key $arg $(as $key)?)),*]),)*];
 
             /// Wrap a formatter, resolving each message on first use.
-            pub fn new(formatter: $crate::MessageFormatter<'a>) -> Self {
+            pub fn new(formatter: $crate::Formatter<'a>) -> Self {
                 Self { __formatter: formatter, $($method: ::core::option::Option::None,)* }
             }
 
@@ -86,10 +90,10 @@ macro_rules! messages {
             $(
                 #[doc = ::core::concat!("Format `", $id, "`, rejecting incomplete output.")]
                 pub fn $method(&mut self, $($arg: $ty),*)
-                    -> ::core::result::Result<$crate::__String, $crate::runtime::FormatError>
+                    -> ::core::result::Result<$crate::__String, $crate::FormatError>
                 {
                     let binding = $crate::messages!(@bind self, $method, $id, $($arg $(as $key)?),*);
-                    binding.format_strict(&mut self.__formatter, &[$($arg.into()),*])
+                    binding.format(&mut self.__formatter, &[$($arg.into()),*])
                 }
 
                 $crate::messages!(@stream [$($to)?] $method, $id, $($arg $(as $key)?: $ty),*);
@@ -112,11 +116,11 @@ macro_rules! messages {
         pub fn $to(
             &mut self,
             $($arg: $ty,)*
-            sink: &mut (impl $crate::runtime::FormatSink + ?Sized),
-            diagnostics: ::core::option::Option<&mut dyn $crate::runtime::DiagnosticsSink>,
-        ) -> ::core::result::Result<(), $crate::runtime::FormatError> {
+            sink: &mut (impl $crate::FormatSink + ?Sized),
+            diagnostics: ::core::option::Option<&mut dyn $crate::DiagnosticsSink>,
+        ) -> ::core::result::Result<(), $crate::FormatError> {
             let binding = $crate::messages!(@bind self, $method, $id, $($arg $(as $key)?),*);
-            binding.format_to(&mut self.__formatter, &[$($arg.into()),*], sink, diagnostics)
+            binding.stream_to(&mut self.__formatter, &[$($arg.into()),*], sink, diagnostics)
         }
     };
 }
@@ -162,11 +166,7 @@ mod tests {
         }
 
         let catalog = Catalog::compile_str("{#b}{$unit-price :number}{/b}").unwrap();
-        let mut labels = Labels::new(
-            catalog
-                .formatter_for_locale(&"en".parse().unwrap())
-                .unwrap(),
-        );
+        let mut labels = Labels::new(catalog.formatter(&"en".parse().unwrap()).unwrap());
         let mut parts = Parts::default();
         let mut errors = Vec::new();
         labels

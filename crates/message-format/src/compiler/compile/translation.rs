@@ -13,6 +13,7 @@ pub use inputs::InputMismatch;
 
 /// A caller argument read by a translation but absent from the reference message.
 ///
+/// Returned by [`CatalogBuilder::unexpected_arguments`].
 /// Locations identify the whole message in its container. Each source ID
 /// belongs to the catalog that supplied it.
 #[derive(Debug, PartialEq, Eq)]
@@ -175,7 +176,7 @@ impl CatalogBuilder {
     /// opt-in and borrows the parsed messages. It inspects every branch,
     /// including function and markup options, and excludes local bindings.
     /// Names are case-sensitive and compared in Unicode Normalization Form C
-    /// (NFC), just like [named arguments](crate::MessageArgs). Reports use
+    /// (NFC), just like named arguments. Reports use
     /// one original spelling per name, in lexical order by normalized name.
     ///
     /// A regional catalog may omit messages or use fewer arguments. IDs

@@ -3,15 +3,15 @@
 
 //! Internal compiler semantic model used between frontend analysis and lowering.
 //!
-//! This module is intentionally compiler-shaped. It is the compiler's current
-//! internal meaning/lowering model, not a stable resource authoring schema.
-//! External producers may use it when they already have structured message
-//! data, but should treat it as a low-level compiler input boundary rather than
-//! a long-term calm public IR.
+//! For structured input, start with [`Message::builder`](crate::compiler::semantic::Message::builder). These types follow
+//! the compiler's internal representation and may change with it. For MF2
+//! text in resource files, use [`crate::compiler::ResourceInput`].
 
 use alloc::{boxed::Box, string::String, vec::Vec};
 
 /// Parsed catalog message definition.
+///
+/// Construct with [`Self::builder`] and pass to [`crate::compiler::CatalogBuilder::add_message`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Message {
     /// Stable message id.
@@ -32,24 +32,17 @@ pub struct Message {
 impl Message {
     /// Start building one structured semantic message.
     ///
-    /// This is the lowest-level public entry point for non-text producers that
-    /// want to compile directly into a catalog without going through `.mf2`
-    /// text.
-    ///
-    /// It builds the compiler's current internal semantic model. Prefer
-    /// resource adapters or higher-level container APIs when you have a real
-    /// resource format rather than compiler-shaped message parts.
+    /// Use this for generated messages whose parts are already known.
+    /// To parse MF2 text, use [`crate::compiler::CatalogBuilder::add_input`].
     #[must_use]
     pub fn builder(id: impl Into<String>) -> MessageBuilder {
         MessageBuilder::new(id)
     }
 }
 
-/// Builder for one compiler-semantic [`Message`].
+/// Assemble a [`Message`] from structured parts.
 ///
-/// This is a fluent constructor for the compiler's current internal semantic
-/// model. It is useful for generated or already-structured inputs, but it is
-/// not intended to define a stable end-user message authoring format.
+/// Start with [`Message::builder`] and finish with [`Self::build`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MessageBuilder {
     id: String,
@@ -163,11 +156,9 @@ impl MessageBuilder {
     }
 }
 
-/// One compiler-semantic message part.
+/// Text, an interpolation, a function call, a selection or markup in [`Message::parts`].
 ///
-/// [`Part`] deliberately mixes the body forms the compiler currently needs to
-/// lower: text, interpolation, calls, selects, and markup. It is an internal
-/// compiler model, not a polished long-term HIR.
+/// Add to a message with [`MessageBuilder::part`] or a variant with [`SelectExprBuilder::arm`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Part {
     /// Literal text bytes copied to literal blob.
@@ -279,6 +270,8 @@ impl Part {
 }
 
 /// Selector expression used by `.match` lowering.
+///
+/// Pass to [`SelectExpr::builder`] to choose among variants.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SelectorExpr {
     /// Variable selector.
@@ -330,6 +323,8 @@ impl SelectorExpr {
 }
 
 /// Operand used by call and selector expressions.
+///
+/// Pass a variable or literal to [`CallExpr::new`] or [`SelectorExpr::call`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Operand {
     /// Variable operand.
@@ -352,6 +347,8 @@ pub enum Operand {
 }
 
 /// Literal classification for function/select operands.
+///
+/// Read with [`Operand::literal_kind`] to distinguish text from numeric literals.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OperandLiteralKind {
     /// A quoted/string-like literal operand.
@@ -405,6 +402,8 @@ impl Operand {
 }
 
 /// Function call expression in the semantic model.
+///
+/// Combine an [`Operand`] and [`FunctionSpec`] with [`Self::new`] and pass to [`MessageBuilder::call`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CallExpr {
     /// Call operand.
@@ -435,6 +434,8 @@ impl CallExpr {
 }
 
 /// Select expression in the semantic model.
+///
+/// Construct with [`Self::builder`] and insert with [`MessageBuilder::select`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SelectExpr {
     /// Selector expression.
@@ -457,6 +458,8 @@ impl SelectExpr {
 }
 
 /// Builder for one semantic [`SelectExpr`].
+///
+/// Start with [`SelectExpr::builder`], add variants with [`Self::arm`] and finish with [`Self::build`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SelectExprBuilder {
     selector: SelectorExpr,
@@ -525,6 +528,8 @@ impl SelectExprBuilder {
 }
 
 /// Function name + options carried by call parts.
+///
+/// Use [`Self::new`] to name the function in [`CallExpr::new`] or [`SelectorExpr::call`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FunctionSpec {
     /// Function identifier.
@@ -574,6 +579,8 @@ impl FunctionSpec {
 }
 
 /// One function option token.
+///
+/// Use [`Self::literal`] or [`Self::var`] to supply an option to [`FunctionSpec::option`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FunctionOption {
     /// Option key.
@@ -603,6 +610,8 @@ impl FunctionOption {
 }
 
 /// Option value kind.
+///
+/// Match [`FunctionOption::value`] to distinguish a literal from a variable reference.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FunctionOptionValue {
     /// Static literal value.
@@ -631,6 +640,8 @@ pub enum FunctionOptionValue {
 }
 
 /// One select case arm.
+///
+/// Inspect [`SelectExpr::arms`] or add a variant with [`SelectExprBuilder::arm`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SelectArm {
     /// Case match key.
@@ -661,10 +672,14 @@ impl SelectArm {
 }
 
 /// Stable source-table id for compiler provenance.
+///
+/// Use the ID from [`crate::compiler::CatalogBuilder::register_source`] in [`SourceSpan::source_id`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct SourceId(pub u32);
 
 /// Logical kind of source material contributing to a compiled catalog.
+///
+/// Pass to [`crate::compiler::ResourceInput::new`] to label the source in diagnostics.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SourceKind {
     /// `MessageFormat` source text.
@@ -680,6 +695,8 @@ pub enum SourceKind {
 }
 
 /// One registered source in a compiler source table.
+///
+/// Find the entry in [`crate::compiler::SourceMap::sources`] matching [`SourceSpan::source_id`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SourceInfo {
     /// Stable source id used by spans.
@@ -691,6 +708,8 @@ pub struct SourceInfo {
 }
 
 /// Optional source provenance for one semantic message.
+///
+/// Attach with [`MessageBuilder::origin`] or read from [`crate::compiler::MessageSource::origin`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SourceSpan {
     /// Source-table entry containing this span.
@@ -706,6 +725,8 @@ pub struct SourceSpan {
 }
 
 /// Optional upstream/original provenance not tied to the compiler source table.
+///
+/// Use [`MessageBuilder::upstream_origin`] when generated text comes from an external file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DetachedSourceSpan {
     /// Human-facing source label or path.

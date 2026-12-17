@@ -76,7 +76,7 @@ fn absent_ids<T, U>(rows: &[(&str, T)], other: &[(&str, U)]) -> Vec<String> {
 }
 
 impl CatalogBuilder {
-    /// Check that the catalog exactly matches a [`messages!`](crate::messages)
+    /// Check that the catalog exactly matches a `messages!`
     /// declaration or the inputs of a complete reference catalog.
     ///
     /// Message IDs must be unique and match exactly. Argument names are
@@ -92,13 +92,10 @@ impl CatalogBuilder {
     ///
     /// ```
     /// use message_format::compiler::{CatalogBuilder, ResourceInput, SourceKind};
-    /// message_format::messages! {
-    ///     struct Labels { greet(name: &str) => "hello" }
-    /// }
     /// let mut source = CatalogBuilder::new();
     /// source.add_resource_input(ResourceInput::new("en", SourceKind::Generated)
     ///     .message("hello", "Hello, {$name}!"))?;
-    /// source.check_inputs(Labels::INPUTS)?;
+    /// source.check_inputs(&[("hello", ["name"])])?;
     /// let mut translation = CatalogBuilder::new();
     /// translation.add_resource_input(ResourceInput::new("fr", SourceKind::Generated)
     ///     .message("hello", "Bonjour, {$name} !"))?;

@@ -12,101 +12,25 @@
 // END LINEBENDER LINT SET
 #![cfg_attr(docsrs, feature(doc_cfg))]
 #![no_std]
-#![doc = "Message-format runtime and optional compiler APIs."]
+//! Compile Unicode `MessageFormat` 2 (MF2) translations into catalogs and format them in Rust.
+//!
+#![cfg_attr(feature = "icu", doc = include_str!("formatting.md"))]
 
-//! # Embed translations at build time
+//! # Features
 //!
-//! For translations shipped with an application, enable `compile` on the
-//! `message-format` build dependency. A build script can compile one catalog per
-//! locale into Cargo's `OUT_DIR`. In the application, load the embedded bytes with
-//! [`CatalogSet::from_static`] once. Call [`CatalogSet::formatter`] for each
-//! request. For a single embedded catalog use [`Catalog::from_static`].
-//! The application needs only the runtime, available with the default features.
+//! Default builds include `std`, `icu` (localized formatting, plural rules and
+//! locale fallback), `percent`, `currency` and `datetime`. Disable defaults for a
+//! `no_std` catalog loader and VM with custom hosts. The `compile` feature
+//! can emit catalogs independently of the formatting functions installed
+//! in the target application. Locale identifiers and NFC normalization
+//! remain available in every build.
 //!
-//! The [embedded catalog example](https://github.com/forest-rs/message-format/tree/main/examples/embedded-catalog)
-//! uses `compiler::RustMessages` to generate a [`messages!`] declaration from
-//! the source locale. Use `messages.welcome("Ada")` for strict text and
-//! `messages.welcome_to("Ada", &mut sink, None)` to stream structured output.
-//! You can also write the declaration yourself to control argument order.
-//!
-//! # Compile a message at runtime
-//!
-//! Enable the `compile` feature on the application dependency for this example.
-//!
-//! ```rust
-//! # #[cfg(feature = "compile")]
-//! # {
-//! use message_format::Catalog;
-//!
-//! let catalog = Catalog::compile_str("Hello, {$name}!").unwrap();
-//! let mut formatter = catalog.formatter_for_locale(&"en".parse().unwrap()).unwrap();
-//! let greeting = formatter.format_named_strict("main", [("name", "Ada")]).unwrap();
-//! assert_eq!(greeting, "Hello, \u{2068}Ada\u{2069}!");
-//! # }
-//! ```
-//!
-//! `Catalog::compile_str` assigns the ID `main` to the single message.
-//! [`MessageFormatter::format_named_strict`]
-//! borrows the input and returns an error if the message needs a missing argument.
-//! Use [`MessageFormatter::format_named`] for best-effort output instead.
-//!
-//! By default the compiler isolates placeholders for bidirectional display.
-//! The two controls in the greeting are invisible. If your rendering system
-//! handles direction itself, set `default_bidi_isolation: false` in
-//! `CompileOptions` or pass `--no-bidi-isolation` to the CLI when compiling.
-//! Explicit `u:dir` annotations still apply.
-//!
-//! # Fall back across locales
-//!
-//! A [`CatalogBundle`] creates a multi-catalog formatter with message-level
-//! fallback. All catalogs whose locale appears in the CLDR fallback chain for
-//! the requested locale are searched in order, so a message missing from a
-//! more-specific catalog can still be found in a less-specific one.
-//!
-//! ```rust
-//! # #[cfg(feature = "compile")]
-//! # {
-//! use message_format::{Catalog, CatalogBundle, LocalizedCatalog, Locale, MessageArgs, compiler::CompileOptions};
-//!
-//! let fr: Locale = "fr".parse().unwrap();
-//! let en: Locale = "en".parse().unwrap();
-//! let fr_catalog = Catalog::compile("Salut { $name }", CompileOptions::default()).unwrap();
-//! let en_catalog = Catalog::compile("Hello { $name }", CompileOptions::default()).unwrap();
-//!
-//! let requested: Locale = "fr-CA".parse().unwrap();
-//! let bundle = CatalogBundle::new(
-//!     [LocalizedCatalog::new(fr, fr_catalog), LocalizedCatalog::new(en, en_catalog)],
-//!     &requested,
-//! ).unwrap();
-//! let mut formatter = bundle.formatter().unwrap();
-//! let mut args = MessageArgs::new();
-//! args.insert("name", "Ada");
-//! assert_eq!(formatter.format_by_id("main", &args).unwrap(), "Salut \u{2068}Ada\u{2069}");
-//! # }
-//! ```
-//!
-//! # Threads
-//!
-//! [`Catalog`] is always `Send + Sync`. Enable `sync` to move a
-//! [`MessageFormatter`] between threads or keep one in a shared pool.
-//! This opts into ICU4X's atomic reference counting and works without `std`
-//! on targets with pointer-sized atomics. Formatting requires mutable access,
-//! so use one formatter per worker for concurrent requests.
-//!
-//! # Choosing a formatting method
-//!
-//! Pass an array or iterator of pairs to [`MessageFormatter::format_named`]
-//! or [`MessageFormatter::format_named_strict`] for one-off calls. With a
-//! reusable [`MessageArgs`] buffer, use [`MessageFormatter::format_by_id`] for best-effort text or
-//! [`MessageFormatter::format_by_id_strict`] when a formatting diagnostic
-//! should trigger your own fallback. For repeated calls, resolve the message
-//! once with [`MessageFormatter::resolve`]. If the argument names are also
-//! fixed, [`MessageFormatter::prepare`] lets you supply just the values.
-//! [`MessageFormatter::format_to`] accepts a reusable string or a custom
-//! [`runtime::FormatSink`] for markup. Supply a [`runtime::DiagnosticsSink`]
-//! to distinguish clean output from successful fallback rendering.
-//! See the [recovery example](MessageFormatter::format_to) for a retry
-//! after a missing argument.
+//! The three optional function features each enable `icu`. Without a function,
+//! strict formatting reports [`FormatError::UnknownFunction`] and best-effort
+//! formatting uses the expression fallback. The `percent` feature also enables
+//! `:number style=percent`. Without it, that option reports
+//! [`UnsupportedOperation::PercentStyle`] during rendering. Use `sync` to
+//! move formatters between threads.
 
 extern crate alloc;
 #[cfg(feature = "std")]
@@ -123,29 +47,44 @@ pub mod runtime;
 #[cfg_attr(docsrs, doc(cfg(feature = "compile")))]
 pub mod compiler;
 
+#[cfg(feature = "icu")]
 mod accessors;
 #[doc(hidden)]
 pub use alloc::string::String as __String;
+#[cfg(feature = "icu")]
 mod args;
 mod catalog;
 #[cfg(feature = "compile")]
 mod catalog_compile;
 mod common;
+mod value;
+pub use value::{OwnedValue, Value};
+#[cfg(feature = "icu")]
 mod formatter;
-pub use args::MessageArgs;
-pub use catalog::{CatalogBundle, CatalogSet, CatalogSetError, LocalizedCatalog, LookupError};
-pub use formatter::{MessageFormatter, PreparedMessage};
-pub use runtime::Catalog;
+#[cfg(feature = "icu")]
+pub use args::{MessageArgs, NO_ARGS};
+pub use catalog::{CatalogSet, CatalogSetError, LocalizedCatalog};
+#[cfg(feature = "icu")]
+pub use formatter::{Formatter, PreparedMessage, ResolvedMessage};
+#[doc(inline)]
+pub use runtime::{
+    Catalog, CatalogError, DiagnosticsSink, FormatDirection, FormatError, FormatField,
+    FormatFieldKind, FormatOption, FormatSink, FormattedValue, FormattedValueKind, MarkupKind,
+    MessageFunctionError, UnsupportedOperation,
+};
+#[cfg(feature = "icu")]
+#[doc(inline)]
+pub use runtime::{FormattedNumber, locale_fallback_candidates};
 
 #[cfg(all(test, feature = "sync"))]
 #[test]
 fn sync_enables_thread_safe_formatters() {
     fn assert_send_sync<T: Send + Sync>() {}
     assert_send_sync::<runtime::BuiltinHost>();
-    assert_send_sync::<MessageFormatter<'static>>();
+    assert_send_sync::<Formatter<'static>>();
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "icu"))]
 mod tests {
     #[cfg(feature = "compile")]
     use super::runtime::{FormatError, Trap};
@@ -196,23 +135,17 @@ mod tests {
         let catalog_file = Catalog::compile_file(&path).expect("compile_file");
         std::fs::remove_file(&path).expect("remove temp source");
 
-        let mut fmt_direct = catalog_direct
-            .formatter_for_locale(&locale("en-US"))
-            .expect("fmt");
-        let mut fmt_str = catalog_str
-            .formatter_for_locale(&locale("en-US"))
-            .expect("fmt");
-        let mut fmt_file = catalog_file
-            .formatter_for_locale(&locale("en-US"))
-            .expect("fmt");
+        let mut fmt_direct = catalog_direct.formatter(&locale("en-US")).expect("fmt");
+        let mut fmt_str = catalog_str.formatter(&locale("en-US")).expect("fmt");
+        let mut fmt_file = catalog_file.formatter(&locale("en-US")).expect("fmt");
         let args = MessageArgs::new();
         let out_direct = fmt_direct
-            .format_by_id("main", &args)
+            .format_args("main", &args)
             .expect("format direct");
         let out_str = fmt_str
-            .format_by_id("main", &args)
+            .format_args("main", &args)
             .expect("format compile_str");
-        let out_file = fmt_file.format_by_id("main", &args).expect("format file");
+        let out_file = fmt_file.format_args("main", &args).expect("format file");
 
         assert_eq!(out_direct, "  hello  ");
         assert_eq!(out_str, "  hello  ");
@@ -276,102 +209,104 @@ mod tests {
 
     #[cfg(feature = "compile")]
     #[test]
-    fn bundle_lookup_falls_back_to_parent_locale_catalog() {
-        let bundle = CatalogBundle::new(
+    fn set_lookup_falls_back_to_parent_locale_catalog() {
+        let catalogs = CatalogSet::new(
+            &locale("en"),
             [
                 localized("fr", "Salut { $name }"),
                 localized("en", "Hello { $name }"),
             ],
-            &locale("fr-CA"),
         )
-        .expect("bundle");
-
-        let mut formatter = bundle.formatter().expect("lookup formatter");
+        .expect("catalog set");
+        let mut formatter = catalogs
+            .formatter(&locale("fr-CA"))
+            .expect("lookup formatter");
 
         let mut args = MessageArgs::new();
         args.insert("name", "Ada");
         assert_eq!(
-            formatter.format_by_id("main", &args).expect("format"),
+            formatter.format_args("main", &args).expect("format"),
             "Salut \u{2068}Ada\u{2069}"
         );
     }
 
     #[cfg(feature = "compile")]
     #[test]
-    fn bundle_returns_exact_match_when_available() {
-        let bundle = CatalogBundle::new(
+    fn set_returns_exact_match_when_available() {
+        let catalogs = CatalogSet::new(
+            &locale("en"),
             [localized("en", "Hello"), localized("fr", "Bonjour")],
-            &locale("fr"),
         )
-        .expect("bundle");
-
-        let mut formatter = bundle.formatter().expect("formatter");
+        .expect("catalog set");
+        let mut formatter = catalogs.formatter(&locale("fr")).expect("formatter");
         let args = MessageArgs::new();
         assert_eq!(
-            formatter.format_by_id("main", &args).expect("format"),
+            formatter.format_args("main", &args).expect("format"),
             "Bonjour"
         );
     }
 
     #[cfg(feature = "compile")]
     #[test]
-    fn bundle_formatter_resolves_named_args_against_active_catalog() {
-        let bundle = CatalogBundle::new(
+    fn set_formatter_resolves_named_args_against_active_catalog() {
+        let catalogs = CatalogSet::new(
+            &locale("en"),
             [
                 localized("en", "Hello { $name }"),
                 localized("fr", "Salut { $given } { $name }"),
             ],
-            &locale("en-AU"),
         )
-        .expect("bundle");
-
-        let mut formatter = bundle.formatter().expect("lookup formatter");
+        .expect("catalog set");
+        let mut formatter = catalogs
+            .formatter(&locale("en-AU"))
+            .expect("lookup formatter");
 
         let mut args = MessageArgs::new();
         args.insert("name", "Ada");
 
         assert_eq!(
-            formatter.format_by_id("main", &args).expect("format"),
+            formatter.format_args("main", &args).expect("format"),
             "Hello \u{2068}Ada\u{2069}"
         );
     }
 
     #[cfg(feature = "compile")]
     #[test]
-    fn empty_bundle_reports_missing_locale_catalog() {
-        let err = CatalogBundle::new([], &locale("en")).expect_err("must fail");
-        assert_eq!(err, FormatError::Trap(Trap::MissingLocaleCatalog));
+    fn empty_set_reports_missing_source() {
+        let err = CatalogSet::new(&locale("en"), []).expect_err("must fail");
+        assert_eq!(err, CatalogSetError::MissingSource("en".into()));
     }
 
     #[cfg(feature = "compile")]
     #[test]
-    fn bundle_lookup_uses_cldr_parent_locale() {
+    fn set_lookup_uses_cldr_parent_locale() {
         // pt-MZ has CLDR parent pt-PT, not pt (naive truncation would skip pt-PT)
-        let bundle = CatalogBundle::new(
+        let catalogs = CatalogSet::new(
+            &locale("pt"),
             [
                 localized("pt-PT", "Olá { $name }"),
                 localized("pt", "Oi { $name }"),
             ],
-            &locale("pt-MZ"),
         )
-        .expect("bundle");
-
-        let mut formatter = bundle.formatter().expect("lookup formatter");
+        .expect("catalog set");
+        let mut formatter = catalogs
+            .formatter(&locale("pt-MZ"))
+            .expect("lookup formatter");
 
         let mut args = MessageArgs::new();
         args.insert("name", "Ada");
         assert_eq!(
-            formatter.format_by_id("main", &args).expect("format"),
+            formatter.format_args("main", &args).expect("format"),
             "Olá \u{2068}Ada\u{2069}"
         );
     }
 
     #[cfg(feature = "compile")]
     #[test]
-    fn bundle_lookup_reports_missing_locale_when_no_catalog_matches() {
-        let err = CatalogBundle::new([localized("fr", "Bonjour")], &locale("en-US"))
-            .expect_err("must fail");
-        assert_eq!(err, FormatError::Trap(Trap::MissingLocaleCatalog));
+    fn set_requires_an_authored_source() {
+        let err =
+            CatalogSet::new(&locale("en-US"), [localized("fr", "Bonjour")]).expect_err("must fail");
+        assert_eq!(err, CatalogSetError::MissingSource("en-US".into()));
     }
 
     #[cfg(feature = "compile")]
@@ -397,13 +332,15 @@ mod tests {
         let source = compile_messages(&[("help", "Fallback"), ("bye", "Bye {$who}")]);
         let requested = locale("pt-MZ");
         let root = locale("und");
+        let und = LocalizedCatalog::new(root.clone(), und);
+        let source = LocalizedCatalog::new(locale("en"), source);
         let mut visited = alloc::vec::Vec::new();
-        let mut fmt = MessageFormatter::from_lookup(
+        let mut fmt = Formatter::from_lookup(
             &requested,
             |tag| {
                 visited.push(tag.clone());
                 if *tag == pt.locale {
-                    Some(&pt.catalog)
+                    Some(&pt)
                 } else {
                     (*tag == root).then_some(&und)
                 }
@@ -411,61 +348,195 @@ mod tests {
             Some(&source),
         )
         .unwrap();
-        assert_eq!(visited, runtime::locale_fallback_candidates(&requested));
+        assert_eq!(visited, locale_fallback_candidates(&requested));
+        for (id, expected) in [
+            ("main", &pt.locale),
+            ("help", &und.locale),
+            ("bye", &source.locale),
+        ] {
+            let message = fmt.resolve(id).unwrap();
+            assert_eq!(message.translation_locale(), Some(expected));
+        }
         let mut args = MessageArgs::new();
-        assert_eq!(fmt.format_by_id("main", &args).unwrap(), "Olá");
-        assert_eq!(fmt.format_by_id("help", &args).unwrap(), "Help");
+        assert_eq!(fmt.format_args("main", &args).unwrap(), "Olá");
+        assert_eq!(fmt.format_args("help", &args).unwrap(), "Help");
         args.insert("who", "Ada");
         assert_eq!(
-            fmt.format_by_id("bye", &args).unwrap(),
+            fmt.format_args("bye", &args).unwrap(),
             "Bye \u{2068}Ada\u{2069}"
         );
     }
 
     #[cfg(feature = "compile")]
     #[test]
-    fn source_fallback_uses_requested_plural_rules() {
-        let source =
-            Catalog::compile_str(".input {$n :number} .match $n one {{singular}} * {{other}}")
-                .unwrap();
-        let mut args = MessageArgs::new();
-        args.insert("n", 1);
-        for (tag, expected) in [
-            ("en-US", "singular"),
-            ("ja-JP", "other"),
-            ("und", "other"),
-            ("qaa", "other"),
+    fn source_fallback_uses_english_grammar_and_requested_presentation() {
+        let source = localized(
+            "en",
+            ".input {$n :number} .match $n one {{{$n} item}} * {{{$n} items}}",
+        );
+        let set = CatalogSet::new(&locale("en"), [source]).unwrap();
+        for (tag, n, expected) in [
+            ("en", 1, "1 item"),
+            ("ja-JP", 1, "1 item"),
+            ("fr", 0, "0 items"),
+            ("de", 1234, "1.234 items"),
         ] {
-            let mut fmt = MessageFormatter::from_lookup(&locale(tag), |_| None, Some(&source))
-                .expect("formatter");
-            assert_eq!(
-                fmt.format_by_id_strict("main", &args).unwrap(),
-                expected,
-                "{tag}"
-            );
+            let mut fmt = set.formatter(&locale(tag)).unwrap();
+            assert_eq!(fmt.format("main", [("n", n)]).unwrap(), expected, "{tag}");
         }
     }
 
     #[cfg(feature = "compile")]
     #[test]
+    fn alias_uses_the_returned_translation_language() {
+        let english = localized(
+            "en",
+            ".input {$n :number} .match $n one {{one}} * {{other}}",
+        );
+        let requested = locale("ja");
+        let mut fmt = Formatter::from_lookup(
+            &requested,
+            |tag| (*tag == requested).then_some(&english),
+            None,
+        )
+        .unwrap();
+        assert_eq!(fmt.format("main", [("n", 1)]).unwrap(), "one");
+        assert_eq!(
+            fmt.resolve("main").unwrap().translation_locale(),
+            Some(&english.locale)
+        );
+        let mut direct = english.formatter(&requested).unwrap();
+        assert_eq!(direct.format("main", [("n", 1)]).unwrap(), "one");
+    }
+
+    #[cfg(feature = "compile")]
+    #[test]
+    fn translation_locale_borrows_the_authored_tag_even_when_it_matches_the_request() {
+        let english = localized("en", "Help");
+        let message = english
+            .formatter(&english.locale)
+            .unwrap()
+            .resolve("main")
+            .unwrap();
+        assert!(core::ptr::eq(
+            message.translation_locale().unwrap(),
+            &english.locale
+        ));
+
+        let untagged = english.catalog.formatter(&english.locale).unwrap();
+        assert_eq!(untagged.resolve("main").unwrap().translation_locale(), None);
+    }
+
+    #[cfg(feature = "compile")]
+    #[test]
+    fn plural_rules_follow_each_message_in_the_same_formatter() {
+        let cardinal = ".input {$n :number} .match $n one {{one}} * {{other}}";
+        let ordinal = ".input {$n :number select=ordinal} .match $n two {{two}} * {{other}}";
+        let set = CatalogSet::new(
+            &locale("en"),
+            [
+                LocalizedCatalog::new(
+                    locale("en"),
+                    compile_messages(&[("source", cardinal), ("rank", ordinal)]),
+                ),
+                LocalizedCatalog::new(
+                    locale("fr"),
+                    compile_messages(&[("local", cardinal), ("rang", ordinal)]),
+                ),
+            ],
+        )
+        .unwrap();
+        let mut fmt = set.formatter(&locale("fr-CA")).unwrap();
+        let source = fmt.prepare("source", ["n"]).unwrap();
+        let rank = fmt.resolve("rank").unwrap();
+        let mut args = MessageArgs::new();
+        args.insert("n", 2);
+        for _ in 0..2 {
+            assert_eq!(fmt.format("local", [("n", 0)]).unwrap(), "one");
+            assert_eq!(source.format(&mut fmt, &[0.into()]).unwrap(), "other");
+            assert_eq!(fmt.format("rang", [("n", 2)]).unwrap(), "other");
+            assert_eq!(fmt.format_resolved(rank, &args).unwrap(), "two");
+        }
+    }
+
+    #[cfg(feature = "compile")]
+    #[test]
+    fn locale_extensions_control_number_presentation_across_fallback() {
+        let set = CatalogSet::new(&locale("en"), [localized("en", "{$n :number}")]).unwrap();
+        for (tag, expected) in [("en-u-nu-arab", "١,٢٣٤"), ("ar-EG-u-nu-latn", "1,234")] {
+            let locale = locale(tag);
+            for mut fmt in [
+                set.formatter(&locale).unwrap(),
+                set.source().catalog.formatter(&locale).unwrap(),
+            ] {
+                let text = fmt.format("main", [("n", 1234)]).unwrap();
+                assert_eq!(
+                    text.trim_matches(['\u{2067}', '\u{2069}']),
+                    expected,
+                    "{tag}"
+                );
+            }
+        }
+    }
+
+    #[cfg(feature = "compile")]
+    #[test]
+    fn explicit_options_override_locale_preferences_for_one_expression() {
+        let catalog =
+            Catalog::compile_str("{$n :number} {$n :number numberingSystem=latn} {$n :number}")
+                .unwrap();
+        let mut fmt = catalog.formatter(&locale("en-u-nu-arab")).unwrap();
+        assert_eq!(
+            fmt.format("main", [("n", 1234)]).unwrap(),
+            "١,٢٣٤ 1,234 ١,٢٣٤"
+        );
+    }
+
+    #[cfg(all(feature = "compile", feature = "percent"))]
+    #[test]
+    fn percent_keeps_locale_numbering_system() {
+        let catalog = Catalog::compile_str("{$n :percent} {$n :number style=percent}").unwrap();
+        let mut fmt = catalog.formatter(&locale("en-u-nu-arab")).unwrap();
+        assert_eq!(
+            fmt.format("main", [("n", 1)])
+                .unwrap()
+                .matches("١٠٠")
+                .count(),
+            2
+        );
+    }
+
+    #[cfg(all(feature = "compile", feature = "datetime"))]
+    #[test]
+    fn datetime_fields_keep_locale_hour_cycle_unless_overridden() {
+        let catalog = Catalog::compile_str(
+            "{$t :datetime hour=2-digit minute=2-digit} {$t :datetime hour=2-digit minute=2-digit hourCycle=h12}"
+        ).unwrap();
+        let mut fmt = catalog.formatter(&locale("en-US-u-hc-h23")).unwrap();
+        let text = fmt.format("main", [("t", "2026-01-01T15:45:00")]).unwrap();
+        assert!(text.starts_with("15:45 ") && text.ends_with("PM"), "{text}");
+    }
+
+    #[cfg(feature = "compile")]
+    #[test]
     fn borrowed_lookup_keeps_requested_number_format_on_source_fallback() {
-        let source = Catalog::compile_str("Price {$amount :number}").unwrap();
-        let mut fmt =
-            MessageFormatter::from_lookup(&locale("de-DE"), |_| None, Some(&source)).unwrap();
+        let source = localized("en", "Price {$amount :number}");
+        let mut fmt = Formatter::from_lookup(&locale("de-DE"), |_| None, Some(&source)).unwrap();
         let mut args = MessageArgs::new();
         args.insert("amount", 12345_i64);
-        assert_eq!(fmt.format_by_id("main", &args).unwrap(), "Price 12.345");
+        assert_eq!(fmt.format_args("main", &args).unwrap(), "Price 12.345");
         assert_eq!(
-            MessageFormatter::from_lookup(&locale("de-DE"), |_| None, None).unwrap_err(),
+            Formatter::from_lookup(&locale("de-DE"), |_| None, None).unwrap_err(),
             FormatError::Trap(Trap::MissingLocaleCatalog)
         );
     }
 
     #[cfg(feature = "compile")]
     #[test]
-    fn bundle_message_level_fallback_across_catalogs() {
+    fn set_message_level_fallback_across_catalogs() {
         // pt-MZ CLDR chain: pt-MZ → pt-PT → pt → und
-        let bundle = CatalogBundle::new(
+        let catalogs = CatalogSet::new(
+            &locale("pt"),
             [
                 // pt-PT only has "greeting"
                 LocalizedCatalog::new(locale("pt-PT"), compile_messages(&[("greeting", "Olá")])),
@@ -475,29 +546,30 @@ mod tests {
                     compile_messages(&[("greeting", "Oi"), ("farewell", "Tchau")]),
                 ),
             ],
-            &locale("pt-MZ"),
         )
-        .expect("bundle");
-
-        let mut formatter = bundle.formatter().expect("lookup formatter");
+        .expect("catalog set");
+        let mut formatter = catalogs
+            .formatter(&locale("pt-MZ"))
+            .expect("lookup formatter");
         let args = MessageArgs::new();
 
         // "greeting" found in pt-PT (first catalog in chain)
         assert_eq!(
-            formatter.format_by_id("greeting", &args).expect("format"),
+            formatter.format_args("greeting", &args).expect("format"),
             "Olá"
         );
         // "farewell" not in pt-PT, falls back to pt (second catalog)
         assert_eq!(
-            formatter.format_by_id("farewell", &args).expect("format"),
+            formatter.format_args("farewell", &args).expect("format"),
             "Tchau"
         );
     }
 
     #[cfg(feature = "compile")]
     #[test]
-    fn bundle_fallback_resolves_args_against_matched_catalog() {
-        let bundle = CatalogBundle::new(
+    fn set_fallback_resolves_args_against_matched_catalog() {
+        let catalogs = CatalogSet::new(
+            &locale("pt"),
             [
                 // pt-PT has "greeting" (literal only — "recipient" is NOT interned)
                 LocalizedCatalog::new(locale("pt-PT"), compile_messages(&[("greeting", "Olá")])),
@@ -507,42 +579,43 @@ mod tests {
                     compile_messages(&[("farewell", "Adeus { $recipient }")]),
                 ),
             ],
-            &locale("pt-MZ"),
         )
-        .expect("bundle");
-
-        let mut formatter = bundle.formatter().expect("lookup formatter");
+        .expect("catalog set");
+        let mut formatter = catalogs
+            .formatter(&locale("pt-MZ"))
+            .expect("lookup formatter");
         let mut args = MessageArgs::new();
         args.insert("recipient", "Ada");
 
         // If args resolved against pt-PT (bug), "recipient" would not be
         // interned and silently dropped, producing fallback "{$recipient}".
         assert_eq!(
-            formatter.format_by_id("farewell", &args).expect("format"),
+            formatter.format_args("farewell", &args).expect("format"),
             "Adeus \u{2068}Ada\u{2069}"
         );
     }
 
     #[cfg(feature = "compile")]
     #[test]
-    fn bundle_streams_markup_and_diagnostics_from_the_matched_catalog() {
+    fn set_streams_markup_and_diagnostics_from_the_matched_catalog() {
         #[derive(Default)]
         struct RichText(String);
-        impl runtime::FormatSink for RichText {
+        impl FormatSink for RichText {
             fn literal(&mut self, text: &str) {
                 self.0.push_str(text);
             }
             fn expression(&mut self, text: &str) {
                 self.0.push_str(text);
             }
-            fn markup_open(&mut self, name: &str, _: &[runtime::FormatOption<'_>]) {
+            fn markup_open(&mut self, name: &str, _: &[FormatOption<'_>]) {
                 self.0.push_str(&alloc::format!("<{name}>"));
             }
-            fn markup_close(&mut self, name: &str, _: &[runtime::FormatOption<'_>]) {
+            fn markup_close(&mut self, name: &str, _: &[FormatOption<'_>]) {
                 self.0.push_str(&alloc::format!("</{name}>"));
             }
         }
-        let bundle = CatalogBundle::new(
+        let catalogs = CatalogSet::new(
+            &locale("fr"),
             [
                 LocalizedCatalog::new(locale("fr-CA"), compile_messages(&[("bye", "Salut")])),
                 LocalizedCatalog::new(
@@ -550,17 +623,16 @@ mod tests {
                     compile_messages(&[("welcome", "Bonjour {#b}{$name}{/b} {$extra}")]),
                 ),
             ],
-            &locale("fr-CA"),
         )
         .unwrap();
-        let mut formatter = bundle.formatter().unwrap();
+        let mut formatter = catalogs.formatter(&locale("fr-CA")).unwrap();
         let welcome = formatter.resolve("welcome").unwrap();
         let mut args = MessageArgs::new();
         args.insert("name", "Ada");
         let mut rich = RichText::default();
         let mut errors = alloc::vec::Vec::new();
         formatter
-            .format_to(welcome, &args, &mut rich, Some(&mut errors))
+            .stream_to(welcome, &args, &mut rich, Some(&mut errors))
             .unwrap();
         assert_eq!(
             rich.0,
@@ -572,19 +644,103 @@ mod tests {
         let mut text = String::from("FR: ");
         errors.clear();
         formatter
-            .format_to(welcome, &args, &mut text, Some(&mut errors))
+            .stream_to(welcome, &args, &mut text, Some(&mut errors))
             .unwrap();
         assert_eq!(text, "FR: Bonjour \u{2068}Ada\u{2069} \u{2068}!\u{2069}");
         assert!(errors.is_empty());
     }
 
     #[cfg(feature = "compile")]
+    #[test]
+    fn target_features_control_builtin_registration() {
+        for (source, name, enabled) in [
+            ("{$v :number}", "number", true),
+            ("{$v :percent}", "percent", cfg!(feature = "percent")),
+            (
+                "{$v :currency currency=USD}",
+                "currency",
+                cfg!(feature = "currency"),
+            ),
+            ("{|2024-05-01| :date}", "date", cfg!(feature = "datetime")),
+            ("{$v :vendor:unknown}", "vendor:unknown", false),
+        ] {
+            let catalog = Catalog::compile_str(source).unwrap();
+            let mut formatter = catalog.formatter(&locale("en")).unwrap();
+            let unsupported = formatter.unsupported_functions();
+            if enabled {
+                assert!(unsupported.is_empty());
+            } else {
+                assert_eq!(unsupported, [name]);
+            }
+            let result = formatter.format("main", [("v", 42_i64)]);
+            if enabled {
+                assert!(result.is_ok(), "{source}: {result:?}");
+            } else {
+                let error = result.unwrap_err();
+                assert_eq!(
+                    error,
+                    FormatError::UnknownFunction {
+                        name: name.into(),
+                        fn_id: 0
+                    }
+                );
+                assert_eq!(
+                    alloc::format!("{error}"),
+                    alloc::format!("unknown function :{name}")
+                );
+                assert!(
+                    formatter
+                        .format_best_effort("main", [("v", 42_i64)])
+                        .unwrap()
+                        .contains('{')
+                );
+            }
+        }
+    }
+
+    #[cfg(feature = "compile")]
+    #[test]
+    fn percent_style_requires_a_feature_even_when_number_is_available() {
+        let catalog = Catalog::compile_str("{$n :number style=percent}").unwrap();
+        let mut formatter = catalog.formatter(&locale("en")).unwrap();
+        assert!(formatter.unsupported_functions().is_empty());
+        let args = [("n", 1250)];
+        let result = formatter.format("main", args);
+        if cfg!(feature = "percent") {
+            assert_eq!(result.unwrap(), "125,000%");
+        } else {
+            let error = result.unwrap_err();
+            assert_eq!(
+                error,
+                FormatError::Function(MessageFunctionError::UnsupportedOperation(
+                    UnsupportedOperation::PercentStyle,
+                ))
+            );
+            assert!(
+                alloc::format!("{error}")
+                    .contains("style=percent requires the `percent` Cargo feature")
+            );
+            assert!(
+                formatter
+                    .format_best_effort("main", args)
+                    .unwrap()
+                    .contains("{$n}")
+            );
+        }
+        let invalid = Catalog::compile_str("{$n :number style=$style}").unwrap();
+        let mut formatter = invalid.formatter(&locale("en")).unwrap();
+        let args = [("n", Value::from(1)), ("style", Value::from("typo"))];
+        assert_eq!(
+            formatter.format("main", args),
+            Err(FormatError::Function(MessageFunctionError::BadOption))
+        );
+    }
+
+    #[cfg(feature = "compile")]
     fn compile_and_format(source: &str, args: &MessageArgs<'_>) -> String {
         let catalog = Catalog::compile_str(source).expect("compile");
-        let mut formatter = catalog
-            .formatter_for_locale(&locale("en-US"))
-            .expect("formatter");
-        formatter.format_by_id("main", args).expect("format")
+        let mut formatter = catalog.formatter(&locale("en-US")).expect("formatter");
+        formatter.format_args("main", args).expect("format")
     }
 
     #[cfg(feature = "compile")]
@@ -650,14 +806,12 @@ mod tests {
         // though the catalog itself has no locale.
         let catalog = Catalog::compile_str("{ $n }").expect("compile");
 
-        let mut formatter = catalog
-            .formatter_for_locale(&locale("fr"))
-            .expect("formatter");
+        let mut formatter = catalog.formatter(&locale("fr")).expect("formatter");
 
         let mut args = MessageArgs::new();
         args.insert("n", 1_000_000.5);
 
-        let result = formatter.format_by_id("main", &args).expect("format");
+        let result = formatter.format_args("main", &args).expect("format");
 
         assert_eq!(result, "\u{2068}1\u{202f}000\u{202f}000,5\u{2069}");
     }
@@ -666,14 +820,12 @@ mod tests {
     #[test]
     fn bare_integer_interpolation_uses_locale_grouping() {
         let catalog = Catalog::compile_str("{ $n }").expect("compile");
-        let mut formatter = catalog
-            .formatter_for_locale(&locale("en-US"))
-            .expect("formatter");
+        let mut formatter = catalog.formatter(&locale("en-US")).expect("formatter");
         let mut args = MessageArgs::new();
         args.insert("n", 1_000_i64);
 
         assert_eq!(
-            formatter.format_by_id("main", &args).expect("format"),
+            formatter.format_args("main", &args).expect("format"),
             "\u{2068}1,000\u{2069}"
         );
     }

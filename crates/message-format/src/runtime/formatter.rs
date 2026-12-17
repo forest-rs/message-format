@@ -15,8 +15,10 @@ use crate::runtime::{
 
 /// Execute catalog messages with caller-provided arguments and host functions.
 ///
-/// Catalogs are expected to come from the compiler or prebuilt assets. This
-/// example assumes a loaded catalog whose `"main"` message invokes a host
+/// Use [`Self::new`] to bind a [`Catalog`] to a [`Host`]. Pass the result
+/// of [`Self::resolve`] to [`Self::format_to`] with [`MessageArgs`].
+///
+/// This example assumes a loaded catalog whose `"main"` message invokes a host
 /// function and formats its result. A [`String`](alloc::string::String) collects
 /// plain text. Implement [`FormatSink`] to receive markup or structured values.
 ///
@@ -112,11 +114,21 @@ impl<'a, H: Host> Formatter<'a, H> {
 
 /// Resolved message handle for a [`MultiFormatter`].
 ///
-/// Carries both the catalog slot and the entry point within that catalog.
+/// Obtain it from [`MultiFormatter::resolve`]. Use [`MultiFormatter::args_for`]
+/// to bind names in the selected catalog, then call [`MultiFormatter::format_to`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MultiMessageHandle {
     catalog_idx: u32,
     entry_pc: u32,
+}
+
+// Keep the translation tag with the same index used for message execution.
+// A raw catalog has no authored locale, even when its host has one.
+pub(crate) struct IndexedCatalog<'a, I> {
+    pub(crate) catalog: &'a Catalog,
+    pub(crate) index: I,
+    #[cfg(feature = "icu")]
+    pub(crate) translation_locale: Option<&'a icu_locale_core::Locale>,
 }
 
 /// Formatter that can operate on multiple catalogs while sharing a single
@@ -126,7 +138,7 @@ pub struct MultiMessageHandle {
 /// The catalog list is fixed after construction — messages are resolved by
 /// searching catalogs in the order they were provided.
 pub struct MultiFormatter<'a, H: Host> {
-    catalogs: Box<[(&'a Catalog, H::CatalogIndex)]>,
+    catalogs: Box<[IndexedCatalog<'a, H::CatalogIndex>]>,
     host: H,
     vm: VmState,
 }
@@ -140,13 +152,36 @@ impl<H: Host> fmt::Debug for MultiFormatter<'_, H> {
 }
 
 impl<'a, H: Host> MultiFormatter<'a, H> {
-    /// Create a multi-catalog formatter.
+    /// Search an ordered list of untagged catalogs with one shared [`Host`].
     ///
     /// Calls [`Host::index`] for each catalog to build its catalog-specific
-    /// index. Catalogs are searched in iterator order during [`Self::resolve`].
+    /// index. [`Self::resolve`] uses the first catalog containing the message ID.
+    /// For example, put application overrides before the default messages.
+    ///
+    /// The host receives no translation tags. This constructor leaves locale
+    /// selection to the host.
+    #[cfg_attr(
+        feature = "icu",
+        doc = "A shared [`crate::runtime::BuiltinHost`] uses its own plural rules for every catalog. For language fallback with per-translation plurals, use [`crate::CatalogSet::formatter`]."
+    )]
     pub fn new(
         catalogs: impl IntoIterator<Item = &'a Catalog>,
+        host: H,
+    ) -> Result<Self, FormatError> {
+        Self::new_with_index(catalogs, host, |host, catalog| {
+            Ok(IndexedCatalog {
+                catalog,
+                index: host.index(catalog)?,
+                #[cfg(feature = "icu")]
+                translation_locale: None,
+            })
+        })
+    }
+
+    pub(crate) fn new_with_index<T>(
+        catalogs: impl IntoIterator<Item = T>,
         mut host: H,
+        mut index: impl FnMut(&mut H, T) -> Result<IndexedCatalog<'a, H::CatalogIndex>, FormatError>,
     ) -> Result<Self, FormatError> {
         #[cfg(feature = "profiling")]
         profiling::function_scope!();
@@ -159,7 +194,7 @@ impl<'a, H: Host> MultiFormatter<'a, H> {
         }
         let mut indexed = Vec::with_capacity(count);
         for catalog in catalogs {
-            indexed.push((catalog, host.index(catalog)?));
+            indexed.push(index(&mut host, catalog)?);
         }
         let catalogs = indexed.into_boxed_slice();
         if catalogs.len() > u32::MAX as usize {
@@ -170,6 +205,29 @@ impl<'a, H: Host> MultiFormatter<'a, H> {
             host,
             vm: VmState::default(),
         })
+    }
+
+    // Query the same per-catalog indexes used by execution. The built-in
+    // host always knows whether a function is registered.
+    #[cfg(feature = "icu")]
+    pub(crate) fn unsupported_functions(&self) -> Vec<&'a str> {
+        let mut missing = Vec::new();
+        for entry in &self.catalogs {
+            let catalog = entry.catalog;
+            for id in (0_u16..=u16::MAX).take(catalog.func_count()) {
+                if self.host.function_is_known(catalog, &entry.index, id) == Some(false) {
+                    let entry = catalog.func(id).expect("in-range function ID");
+                    missing.push(
+                        catalog
+                            .string(entry.name_str_id)
+                            .expect("verified function name"),
+                    );
+                }
+            }
+        }
+        missing.sort_unstable();
+        missing.dedup();
+        missing
     }
 
     /// Set the VM fuel budget per message. Each instruction costs one unit,
@@ -188,8 +246,8 @@ impl<'a, H: Host> MultiFormatter<'a, H> {
     pub fn resolve(&self, message_id: &str) -> Result<MultiMessageHandle, FormatError> {
         #[cfg(feature = "profiling")]
         profiling::function_scope!();
-        for (idx, (catalog, _)) in self.catalogs.iter().enumerate() {
-            if let Some(entry_pc) = catalog.message_pc(message_id) {
+        for (idx, entry) in self.catalogs.iter().enumerate() {
+            if let Some(entry_pc) = entry.catalog.message_pc(message_id) {
                 return Ok(MultiMessageHandle {
                     #[allow(
                         clippy::cast_possible_truncation,
@@ -216,9 +274,15 @@ impl<'a, H: Host> MultiFormatter<'a, H> {
     /// will be accepted — the caller must ensure handles are used with the
     /// formatter that produced them.
     pub fn catalog_for(&self, handle: MultiMessageHandle) -> Result<&'a Catalog, FormatError> {
+        Ok(self.indexed_catalog_for(handle)?.catalog)
+    }
+
+    pub(crate) fn indexed_catalog_for(
+        &self,
+        handle: MultiMessageHandle,
+    ) -> Result<&IndexedCatalog<'a, H::CatalogIndex>, FormatError> {
         self.catalogs
             .get(handle.catalog_idx as usize)
-            .map(|(catalog, _)| *catalog)
             .ok_or(FormatError::Trap(Trap::InvalidCatalogIndex))
     }
 
@@ -264,14 +328,14 @@ impl<'a, H: Host> MultiFormatter<'a, H> {
     ) -> Result<(), FormatError> {
         #[cfg(feature = "profiling")]
         profiling::function_scope!();
-        let (catalog, index) = self
+        let entry = self
             .catalogs
             .get(message.catalog_idx as usize)
             .ok_or(FormatError::Trap(Trap::InvalidCatalogIndex))?;
         self.vm.run(
-            catalog,
+            entry.catalog,
             &mut self.host,
-            index,
+            &entry.index,
             message.entry_pc,
             args,
             sink,

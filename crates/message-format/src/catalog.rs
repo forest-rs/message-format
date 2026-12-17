@@ -5,15 +5,30 @@ mod set;
 
 pub use set::{CatalogSet, CatalogSetError};
 
-use alloc::vec;
-use alloc::vec::Vec;
-
 use icu_locale_core::Locale;
 
-use crate::{formatter::MessageFormatter, runtime};
+#[cfg(feature = "icu")]
+use crate::Formatter;
+use crate::runtime;
 
 impl runtime::Catalog {
-    /// Resolve a message id to a reusable handle.
+    /// Whether this catalog defines the given message ID.
+    #[must_use]
+    pub fn contains(&self, id: &str) -> bool {
+        self.message_pc(id).is_some()
+    }
+
+    /// Iterate over the authored IDs in catalog order, borrowing the verified strings.
+    pub fn message_ids(&self) -> impl ExactSizeIterator<Item = &str> {
+        self.messages()
+            .iter()
+            .map(|entry| self.string(entry.name_str_id).expect("verified message ID"))
+    }
+
+    /// Resolve an ID for a single-catalog [`runtime::Formatter`] with a custom host.
+    ///
+    /// For application formatting use `formatter.resolve(id)` so the binding
+    /// includes the selected translation.
     pub fn resolve(
         &self,
         message_id: &str,
@@ -21,23 +36,33 @@ impl runtime::Catalog {
         runtime::MessageHandle::from_catalog(self, message_id)
     }
 
-    /// Create a single-catalog formatter bound to one locale.
+    /// Format an untagged catalog using one locale for grammar, numbers and dates.
     ///
-    /// ICU resolves locale data separately for each formatting function.
+    /// Pass the language of the messages. For example, passing `ja` for English
+    /// text applies Japanese plural rules, so a count of 1 can render as
+    /// `1 items`. Use [`LocalizedCatalog::formatter`] to keep English plurals
+    /// while formatting numbers and dates for a Japanese reader.
+    ///
+    /// ICU resolves data for each function using the full locale, including
+    /// Unicode preferences such as `en-u-nu-arab` for Arabic-Indic digits.
     /// For message-level fallback across multiple catalogs,
-    /// use [`MessageFormatter::from_lookup`] or [`CatalogBundle::formatter`].
-    pub fn formatter_for_locale(
-        &self,
-        locale: &Locale,
-    ) -> Result<MessageFormatter<'_>, runtime::FormatError> {
+    /// use [`Formatter::from_lookup`] or [`CatalogSet::formatter`].
+    #[cfg(feature = "icu")]
+    pub fn formatter(&self, locale: &Locale) -> Result<Formatter<'_>, runtime::FormatError> {
         #[cfg(feature = "profiling")]
         profiling::function_scope!();
-        let first = runtime::fallback_locales(locale).next();
-        MessageFormatter::new([self], first.as_ref().unwrap_or(locale))
+        Formatter::new([self], locale)
     }
 }
 
-/// A catalog associated with one locale.
+/// A [`crate::Catalog`] paired with the locale of its translations.
+///
+/// Create entries with [`Self::new`] for [`CatalogSet::new`], or borrow one
+/// from [`CatalogSet::get`] or [`CatalogSet::source`].
+#[cfg_attr(
+    feature = "icu",
+    doc = "Use [`Self::formatter`] to keep this language's plural rules while displaying numbers and dates in another locale."
+)]
 #[derive(Debug, Clone)]
 pub struct LocalizedCatalog {
     /// Locale for this catalog.
@@ -52,107 +77,26 @@ impl LocalizedCatalog {
     pub fn new(locale: Locale, catalog: runtime::Catalog) -> Self {
         Self { locale, catalog }
     }
-}
 
-/// Owned collection of catalogs in locale fallback order.
-///
-/// To reuse catalogs held by an application, borrow them directly with
-/// [`MessageFormatter::from_lookup`]. Cloning a catalog copies its tables
-/// and any owned bytes.
-///
-/// Accepts a set of [`LocalizedCatalog`]s and a target locale at construction,
-/// immediately filtering and ordering catalogs by the CLDR fallback chain.
-/// Messages are resolved by searching catalogs in order, so a message missing
-/// from a more-specific catalog can still be found in a less-specific one.
-#[derive(Debug, Clone)]
-pub struct CatalogBundle {
-    catalogs: Vec<runtime::Catalog>,
-    /// Formatting locale, independent of the available translations.
-    locale: Locale,
-}
-
-impl CatalogBundle {
-    /// Create a bundle targeting `locale` from the given catalogs.
+    /// Format this translation with its own plural rules and the requested
+    /// presentation locale for numbers, dates and times.
     ///
-    /// Computes the CLDR fallback chain for the requested locale and retains
-    /// only catalogs whose locale appears in that chain, ordered from most
-    /// specific to least. Returns an error if no catalog matches any
-    /// candidate in the fallback chain.
-    pub fn new(
-        catalogs: impl IntoIterator<Item = LocalizedCatalog>,
-        locale: &Locale,
-    ) -> Result<Self, runtime::FormatError> {
-        #[cfg(feature = "profiling")]
-        profiling::function_scope!();
-        let candidates = runtime::locale_fallback_candidates(locale);
-        let mut slots: Vec<Option<runtime::Catalog>> = vec![None; candidates.len()];
-        for lc in catalogs {
-            if let Some(pos) = candidates.iter().position(|c| *c == lc.locale) {
-                slots[pos] = Some(lc.catalog);
-            }
-        }
-        let catalogs: Vec<runtime::Catalog> = slots.into_iter().flatten().collect();
-        if catalogs.is_empty() {
-            return Err(runtime::FormatError::Trap(
-                runtime::Trap::MissingLocaleCatalog,
-            ));
-        }
-        Ok(Self {
-            catalogs,
-            locale: candidates.into_iter().next().expect("matched a candidate"),
-        })
-    }
-
-    /// Create a bundle by looking up catalogs for each locale in the fallback
-    /// chain.
+    /// ```
+    /// # #[cfg(feature = "compile")]
+    /// # {
+    /// use message_format::{Catalog, LocalizedCatalog};
     ///
-    /// Calls `fetch` once per candidate locale, from most specific to least.
-    /// The callback returns `Ok(Some(catalog))` when a catalog is available,
-    /// `Ok(None)` when none exists for that locale, or `Err(e)` to abort.
-    /// Returns [`LookupError::MissingLocaleCatalog`] if no candidate produced
-    /// a catalog.
-    pub fn from_lookup<E>(
-        locale: &Locale,
-        mut fetch: impl FnMut(&Locale) -> Result<Option<runtime::Catalog>, E>,
-    ) -> Result<Self, LookupError<E>> {
-        #[cfg(feature = "profiling")]
-        profiling::function_scope!();
-        let mut first = None;
-        let mut catalogs = Vec::new();
-        for candidate in runtime::fallback_locales(locale) {
-            match fetch(&candidate) {
-                Ok(Some(catalog)) => catalogs.push(catalog),
-                Ok(None) => {}
-                Err(e) => return Err(LookupError::Fetch(e)),
-            }
-            first.get_or_insert(candidate);
-        }
-        if catalogs.is_empty() {
-            return Err(LookupError::MissingLocaleCatalog);
-        }
-        Ok(Self {
-            catalogs,
-            locale: first.expect("matched a candidate"),
-        })
+    /// let catalog = Catalog::compile_str(
+    ///     ".input {$n :number} .match $n one {{{$n} item}} * {{{$n} items}}",
+    /// )?;
+    /// let english = LocalizedCatalog::new("en".parse()?, catalog);
+    /// let mut formatter = english.formatter(&"ja".parse()?)?;
+    /// assert_eq!(formatter.format("main", [("n", 1)])?, "1 item");
+    /// # }
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    #[cfg(feature = "icu")]
+    pub fn formatter(&self, presentation: &Locale) -> Result<Formatter<'_>, runtime::FormatError> {
+        Formatter::localized([self], presentation)
     }
-
-    /// Create a multi-catalog formatter with message-level fallback.
-    ///
-    /// Catalogs are searched in fallback order (most specific to least).
-    /// The host locale for number/date formatting is derived from the
-    /// target locale's CLDR fallback chain.
-    pub fn formatter(&self) -> Result<MessageFormatter<'_>, runtime::FormatError> {
-        #[cfg(feature = "profiling")]
-        profiling::function_scope!();
-        MessageFormatter::new(self.catalogs.iter(), &self.locale)
-    }
-}
-
-/// Error returned by [`CatalogBundle::from_lookup`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum LookupError<E> {
-    /// The user-provided callback returned an error.
-    Fetch(E),
-    /// No catalog matched any candidate in the fallback chain.
-    MissingLocaleCatalog,
 }

@@ -86,7 +86,7 @@ fn message_value_from_entry(
     }
 }
 
-/// TOML resource parse failure.
+/// A failure from [`parse_resource_toml`]. Use [`Self::span`] to highlight the source.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ResourceTomlError {
     /// TOML decoding failed.

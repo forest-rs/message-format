@@ -1821,15 +1821,21 @@ fn bench_named_arguments(c: &mut Criterion) {
             pattern.push_str(&format!("{{ $name{index} }}!"));
         }
         let catalog = Catalog::compile_str(&pattern.repeat(repetitions)).unwrap();
-        let mut formatter = catalog.formatter_for_locale(&locale("en-US")).unwrap();
+        let mut formatter = catalog.formatter(&locale("en-US")).unwrap();
         let handle = formatter.resolve("main").unwrap();
         assert_eq!(
-            formatter.format(handle, &args).unwrap(),
+            formatter
+                .format_resolved_best_effort(handle, &args)
+                .unwrap(),
             format!("Hello {}", "\u{2068}Grace\u{2069}!".repeat(count)).repeat(repetitions),
             "all placeholders must resolve for {label}"
         );
         group.bench_function(label, |b| {
-            b.iter(|| formatter.format(handle, black_box(&args)).unwrap());
+            b.iter(|| {
+                formatter
+                    .format_resolved_best_effort(handle, black_box(&args))
+                    .unwrap()
+            });
         });
     }
     group.finish();
@@ -1839,21 +1845,17 @@ fn bench_changing_arguments(c: &mut Criterion) {
     let mut group = c.benchmark_group("changing_arguments");
     let catalog = Catalog::compile_str("{$name} ({$code})").unwrap();
     let en = locale("en");
-    let mut formatter = catalog.formatter_for_locale(&en).unwrap();
+    let mut formatter = catalog.formatter(&en).unwrap();
     let message = formatter.resolve("main").unwrap();
-    let values = || {
-        [
-            Value::from(black_box("Grace")),
-            Value::from(black_box("G7")),
-        ]
-    };
+    let inputs = || [black_box("Grace"), black_box("G7")];
+    let values = || inputs().map(message_format::Value::from);
     let expected = "\u{2068}Grace\u{2069} (\u{2068}G7\u{2069})";
     let mut named = || {
         let mut args = message_format::MessageArgs::with_capacity(2);
         let [name, code] = values();
         args.push("name", name);
         args.push("code", code);
-        formatter.format_strict(message, &args).unwrap()
+        formatter.format_resolved(message, &args).unwrap()
     };
     assert_eq!(named(), expected, "named arguments must render both values");
     group.bench_function("named", |b| b.iter(&mut named));
@@ -1861,7 +1863,7 @@ fn bench_changing_arguments(c: &mut Criterion) {
     let mut pairs = || {
         let [name, code] = values();
         formatter
-            .format_named_strict("main", [("name", name), ("code", code)])
+            .format("main", [("name", name), ("code", code)])
             .unwrap()
     };
     assert_eq!(pairs(), expected, "borrowed pairs must render both values");
@@ -1871,7 +1873,7 @@ fn bench_changing_arguments(c: &mut Criterion) {
     let handle = runtime.resolve("main").unwrap();
     let [name_id, code_id] = ["name", "code"].map(|name| arg_id(&catalog, name));
     let mut manual = || {
-        let [name, code] = values();
+        let [name, code] = inputs().map(Value::from);
         let mut out = String::new();
         let mut diagnostics = Vec::new();
         runtime
@@ -1896,7 +1898,7 @@ fn bench_changing_arguments(c: &mut Criterion) {
     group.bench_function("manual_ids", |b| b.iter(&mut manual));
 
     let heading = formatter.prepare("main", ["name", "code"]).unwrap();
-    let mut prepared = || heading.format_strict(&mut formatter, &values()).unwrap();
+    let mut prepared = || heading.format(&mut formatter, &values()).unwrap();
     assert_eq!(
         prepared(),
         expected,
