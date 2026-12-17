@@ -5,11 +5,11 @@ use alloc::{string::String, vec::Vec};
 use core::{error::Error, fmt};
 
 use crate::{
-    Catalog, Locale, LocalizedCatalog, MessageFormatter,
+    Catalog, Formatter, Locale, LocalizedCatalog,
     runtime::{CatalogError, FormatError},
 };
 
-/// A reusable set of embedded translations with a required source catalog.
+/// A reusable set of translations with a required source catalog.
 ///
 /// Load once and share the set across threads. Each formatter borrows the
 /// catalogs it needs and keeps its own formatting state.
@@ -46,21 +46,49 @@ impl CatalogSet {
                 .map_err(|_| CatalogSetError::InvalidLocale(tag.into()))
         };
         let source_locale = parse(source)?;
-        let mut catalogs: Vec<LocalizedCatalog> = Vec::with_capacity(entries.len());
-        for &(tag, bytes) in entries {
+        let entries = entries.iter().map(|&(tag, bytes)| {
             let locale = parse(tag)?;
-            if catalogs.iter().any(|entry| entry.locale == locale) {
-                return Err(CatalogSetError::DuplicateLocale(tag.into()));
-            }
             let catalog = Catalog::from_static(bytes)
                 .map_err(|err| CatalogSetError::Decode(tag.into(), err))?;
-            catalogs.push(LocalizedCatalog::new(locale, catalog));
+            Ok(LocalizedCatalog::new(locale, catalog))
+        });
+        Self::collect(&source_locale, entries)
+    }
+
+    /// Own decoded translations and use `source` for missing messages.
+    ///
+    /// Each locale must occur once, including the source. All catalogs stay
+    /// available for subsequent requests, regardless of the first request's locale.
+    pub fn new(
+        source: &Locale,
+        entries: impl IntoIterator<Item = LocalizedCatalog>,
+    ) -> Result<Self, CatalogSetError> {
+        Self::collect(source, entries.into_iter().map(Ok))
+    }
+
+    fn collect(
+        source: &Locale,
+        entries: impl Iterator<Item = Result<LocalizedCatalog, CatalogSetError>>,
+    ) -> Result<Self, CatalogSetError> {
+        let mut catalogs: Vec<LocalizedCatalog> = Vec::with_capacity(entries.size_hint().0);
+        for entry in entries {
+            let entry = entry?;
+            if catalogs.iter().any(|other| other.locale == entry.locale) {
+                return Err(CatalogSetError::DuplicateLocale(entry.locale.to_string()));
+            }
+            catalogs.push(entry);
         }
         let source = catalogs
             .iter()
-            .position(|entry| entry.locale == source_locale)
-            .ok_or_else(|| CatalogSetError::MissingSource(source.into()))?;
+            .position(|entry| &entry.locale == source)
+            .ok_or_else(|| CatalogSetError::MissingSource(source.to_string()))?;
         Ok(Self { catalogs, source })
+    }
+
+    /// The authored default locale.
+    #[must_use]
+    pub fn source_locale(&self) -> &Locale {
+        &self.catalogs[self.source].locale
     }
 
     /// The authored translations in input order, including the source once.
@@ -73,7 +101,7 @@ impl CatalogSet {
     }
 
     /// Look up an exact locale without fallback. Use with
-    /// [`MessageFormatter::from_lookup`] for application-specific aliases.
+    /// [`Formatter::from_lookup`] for application-specific aliases.
     #[must_use]
     pub fn get(&self, locale: &Locale) -> Option<&Catalog> {
         self.catalogs
@@ -91,12 +119,12 @@ impl CatalogSet {
     /// Search the CLDR fallback chain for each message, then the source
     /// catalog if it was not already visited. Numbers and dates still use
     /// the requested locale's fallback chain.
-    pub fn formatter(&self, locale: &Locale) -> Result<MessageFormatter<'_>, FormatError> {
-        MessageFormatter::from_lookup(locale, |candidate| self.get(candidate), Some(self.source()))
+    pub fn formatter(&self, locale: &Locale) -> Result<Formatter<'_>, FormatError> {
+        Formatter::from_lookup(locale, |candidate| self.get(candidate), Some(self.source()))
     }
 }
 
-/// An invalid locale table or catalog passed to [`CatalogSet::from_static`].
+/// An invalid source locale, duplicate translation or malformed catalog.
 #[derive(Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum CatalogSetError {
@@ -145,6 +173,12 @@ mod tests {
         };
         assert_eq!(first.locale, "fr".parse::<Locale>().unwrap());
         assert!(core::ptr::eq(&second.catalog, set.source()));
+        assert!(set.source().contains("price"));
+        assert!(!set.source().contains("missing"));
+        assert_eq!(
+            set.source().message_ids().collect::<Vec<_>>(),
+            ["greeting", "price"]
+        );
         assert!(set.get(&"und".parse().unwrap()).is_none());
     }
 
@@ -176,7 +210,7 @@ mod tests {
             (&[("?", BYTES)], InvalidLocale("?".into())),
             (
                 &[("en", BYTES), ("EN", BYTES)],
-                DuplicateLocale("EN".into()),
+                DuplicateLocale("en".into()),
             ),
             (
                 &[("en", BYTES), ("fr", &[])],

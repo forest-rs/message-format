@@ -1821,15 +1821,15 @@ fn bench_named_arguments(c: &mut Criterion) {
             pattern.push_str(&format!("{{ $name{index} }}!"));
         }
         let catalog = Catalog::compile_str(&pattern.repeat(repetitions)).unwrap();
-        let mut formatter = catalog.formatter_for_locale(&locale("en-US")).unwrap();
+        let mut formatter = catalog.formatter(&locale("en-US")).unwrap();
         let handle = formatter.resolve("main").unwrap();
         assert_eq!(
-            formatter.format(handle, &args).unwrap(),
+            formatter.format_resolved(handle, &args).unwrap(),
             format!("Hello {}", "\u{2068}Grace\u{2069}!".repeat(count)).repeat(repetitions),
             "all placeholders must resolve for {label}"
         );
         group.bench_function(label, |b| {
-            b.iter(|| formatter.format(handle, black_box(&args)).unwrap());
+            b.iter(|| formatter.format_resolved(handle, black_box(&args)).unwrap());
         });
     }
     group.finish();
@@ -1839,7 +1839,7 @@ fn bench_changing_arguments(c: &mut Criterion) {
     let mut group = c.benchmark_group("changing_arguments");
     let catalog = Catalog::compile_str("{$name} ({$code})").unwrap();
     let en = locale("en");
-    let mut formatter = catalog.formatter_for_locale(&en).unwrap();
+    let mut formatter = catalog.formatter(&en).unwrap();
     let message = formatter.resolve("main").unwrap();
     let values = || {
         [
@@ -1853,7 +1853,7 @@ fn bench_changing_arguments(c: &mut Criterion) {
         let [name, code] = values();
         args.push("name", name);
         args.push("code", code);
-        formatter.format_strict(message, &args).unwrap()
+        formatter.format_resolved_strict(message, &args).unwrap()
     };
     assert_eq!(named(), expected, "named arguments must render both values");
     group.bench_function("named", |b| b.iter(&mut named));
@@ -1861,7 +1861,7 @@ fn bench_changing_arguments(c: &mut Criterion) {
     let mut pairs = || {
         let [name, code] = values();
         formatter
-            .format_named_strict("main", [("name", name), ("code", code)])
+            .format("main", [("name", name), ("code", code)])
             .unwrap()
     };
     assert_eq!(pairs(), expected, "borrowed pairs must render both values");

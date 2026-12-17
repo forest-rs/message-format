@@ -244,7 +244,7 @@ mod tests {
                 },
             )
             .unwrap();
-            let mut facade = catalog.formatter_for_locale(&locale).unwrap();
+            let mut facade = catalog.formatter(&locale).unwrap();
             let host = runtime::BuiltinHost::new(&locale).unwrap();
             let mut formatter = runtime::Formatter::new(&catalog, host).unwrap();
             let message = formatter.resolve("main").unwrap();

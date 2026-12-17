@@ -1440,9 +1440,7 @@ mod tests {
         // {"greeting":"Hello {$name}!","price":"Total {$n :number minimumFractionDigits=2}"}
         let bytes = include_bytes!("testdata/catalog-v1.mfcat");
         let catalog = Catalog::from_bytes(bytes).expect("version 1.0");
-        let mut formatter = catalog
-            .formatter_for_locale(&"en-US".parse().unwrap())
-            .unwrap();
+        let mut formatter = catalog.formatter(&"en-US".parse().unwrap()).unwrap();
         let mut args = crate::MessageArgs::new();
         args.insert("name", "Ada");
         args.insert("n", 42_i64);

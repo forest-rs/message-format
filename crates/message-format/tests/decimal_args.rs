@@ -22,9 +22,7 @@ fn facade_format(
 ) -> String {
     let catalog = Catalog::compile_str(source).expect("compile");
     let locale = locale.parse::<Locale>().expect("locale");
-    let mut formatter = catalog
-        .formatter_for_locale(&locale)
-        .expect("facade formatter");
+    let mut formatter = catalog.formatter(&locale).expect("facade formatter");
     let mut args = MessageArgs::new();
     args.insert("amount", value.into());
     formatter

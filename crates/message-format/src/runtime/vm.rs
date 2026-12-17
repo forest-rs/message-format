@@ -677,7 +677,7 @@ pub trait ExpressionWriter {
 /// Sink for structured formatting output.
 ///
 /// Implement this trait to receive rich formatting events instead of flat string output.
-/// Use [`MessageFormatter::format_to`](crate::MessageFormatter::format_to)
+/// Use [`Formatter::format_to`](crate::Formatter::format_to)
 /// with named arguments or [`Formatter::format_to`](crate::runtime::Formatter::format_to)
 /// with a custom host.
 ///

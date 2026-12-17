@@ -49,9 +49,7 @@ fn input_and_formatter_lifetimes_are_independent() {
         ".input {$kind :string} .match $kind formal {{Hello {$name}}} * {{Hi {$name}}}",
     )
     .unwrap();
-    let mut fmt = catalog
-        .formatter_for_locale(&"en".parse().unwrap())
-        .unwrap();
+    let mut fmt = catalog.formatter(&"en".parse().unwrap()).unwrap();
     let message = fmt.prepare("main", ["kind", "name"]).unwrap();
     for (kind, expected) in [
         ("formal", "Hello \u{2068}Ada\u{2069}"),
@@ -88,9 +86,7 @@ fn retaining_text_copies_only_when_borrowed() {
 #[test]
 fn owned_values_can_share_a_buffer_with_short_lived_input() {
     let catalog = Catalog::compile_str("{$name} {$number}").unwrap();
-    let mut fmt = catalog
-        .formatter_for_locale(&"en".parse().unwrap())
-        .unwrap();
+    let mut fmt = catalog.formatter(&"en".parse().unwrap()).unwrap();
     for number in [1, 2] {
         let text = String::from("Ada");
         let mut args = MessageArgs::new();

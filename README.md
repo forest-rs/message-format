@@ -15,14 +15,14 @@ message-format = { version = "0.1", features = ["compile"] }
 use message_format::Catalog;
 
 let catalog = Catalog::compile_str("Hello, {$name}!").unwrap();
-let mut formatter = catalog.formatter_for_locale(&"en".parse().unwrap()).unwrap();
-let greeting = formatter.format_named_strict("main", [("name", "Ada")]).unwrap();
+let mut formatter = catalog.formatter(&"en".parse().unwrap()).unwrap();
+let greeting = formatter.format("main", [("name", "Ada")]).unwrap();
 assert_eq!(greeting, "Hello, \u{2068}Ada\u{2069}!");
 ```
 
 `compile_str` names the message `main`. The two invisible Unicode controls
 isolate the name for bidirectional display. Reuse the formatter across calls.
-Use `format_named` for best-effort output if a missing argument should render
+Use `format_best_effort` for best-effort output if a missing argument should render
 as a placeholder.
 
 ## Embed translations in an application

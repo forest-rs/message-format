@@ -12,6 +12,22 @@ The latest release notes for `message-format` are for [0.1.0](#010-2026-12-14).
 
 ## [Unreleased]
 
+### Migrating from 0.1
+
+- Import `Formatter`, `Value`, `OwnedValue`, errors, sinks and
+  `locale_fallback_candidates` from the crate root. `MessageFormatter` is now
+  `Formatter`. Use `catalog.formatter(&locale)` for a single catalog.
+- Use `format(id, pairs)` for the former `format_named_strict` and
+  `format_best_effort(id, pairs)` for `format_named`. Calls with resolved
+  handles move to `format_resolved` and `format_resolved_strict`.
+- Replace `CatalogBundle::new(entries, &requested)` with
+  `CatalogSet::new(&source, entries)?.formatter(&requested)`. Keep the set
+  alive while formatting. It requires a source translation and rejects
+  duplicate locales. For fallible loaders, fetch the catalogs first and use
+  `Formatter::from_lookup` to borrow them without an implicit source.
+  `CatalogBundle::from_lookup` and `LookupError` have been removed.
+- Use `Catalog::message_ids` and `Catalog::contains` for coverage checks.
+
 ## [0.1.0][] (2026-12-14)
 
 This release has an [MSRV][] of 1.88.
