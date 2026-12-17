@@ -510,11 +510,16 @@ mod tests {
     #[cfg(feature = "compile")]
     #[test]
     fn target_features_control_builtin_registration() {
-        for (source, enabled) in [
-            ("{$v :number}", true),
-            ("{$v :percent}", cfg!(feature = "percent")),
-            ("{$v :currency currency=USD}", cfg!(feature = "currency")),
-            ("{|2024-05-01| :date}", cfg!(feature = "datetime")),
+        for (source, name, enabled) in [
+            ("{$v :number}", "number", true),
+            ("{$v :percent}", "percent", cfg!(feature = "percent")),
+            (
+                "{$v :currency currency=USD}",
+                "currency",
+                cfg!(feature = "currency"),
+            ),
+            ("{|2024-05-01| :date}", "date", cfg!(feature = "datetime")),
+            ("{$v :vendor:unknown}", "vendor:unknown", false),
         ] {
             let catalog = Catalog::compile_str(source).unwrap();
             let mut formatter = catalog.formatter(&locale("en")).unwrap();
@@ -522,9 +527,17 @@ mod tests {
             if enabled {
                 assert!(result.is_ok(), "{source}: {result:?}");
             } else {
-                assert!(
-                    matches!(result, Err(FormatError::UnknownFunction { .. })),
-                    "{source}: {result:?}"
+                let error = result.unwrap_err();
+                assert_eq!(
+                    error,
+                    FormatError::UnknownFunction {
+                        name: name.into(),
+                        fn_id: 0
+                    }
+                );
+                assert_eq!(
+                    alloc::format!("{error}"),
+                    alloc::format!("unknown function :{name}")
                 );
                 assert!(
                     formatter

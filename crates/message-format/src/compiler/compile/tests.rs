@@ -3244,7 +3244,10 @@ fn function_fallback_reannotation_reports_cascading_bad_operand() {
     assert_eq!(
         diagnostics,
         vec![
-            crate::runtime::FormatError::UnknownFunction { fn_id: 0 },
+            crate::runtime::FormatError::UnknownFunction {
+                name: "test:undefined".into(),
+                fn_id: 0
+            },
             crate::runtime::FormatError::Function(MessageFunctionError::BadOperand),
         ]
     );
@@ -3458,7 +3461,10 @@ fn optionless_string_reannotation_reports_cascading_bad_operand() {
     assert_eq!(
         diagnostics,
         vec![
-            crate::runtime::FormatError::UnknownFunction { fn_id: 0 },
+            crate::runtime::FormatError::UnknownFunction {
+                name: "test:undefined".into(),
+                fn_id: 0
+            },
             crate::runtime::FormatError::Function(MessageFunctionError::BadOperand),
         ]
     );
@@ -3505,7 +3511,10 @@ fn function_options_allow_grammar_whitespace_around_equals() {
         assert_eq!(output, "\u{2068}{:f}\u{2069}", "source={source}");
         assert_eq!(
             diagnostics,
-            vec![crate::runtime::FormatError::UnknownFunction { fn_id: 0 }],
+            vec![crate::runtime::FormatError::UnknownFunction {
+                name: "f".into(),
+                fn_id: 0
+            }],
             "source={source}"
         );
     }
@@ -3513,7 +3522,7 @@ fn function_options_allow_grammar_whitespace_around_equals() {
 
 #[test]
 fn unresolved_operand_still_reports_an_unknown_function() {
-    for source in ["{$x :f}", "{$x :u:f}"] {
+    for (source, name) in [("{$x :f}", "f"), ("{$x :u:f}", "u:f")] {
         let bytes = compile_str(source).expect("compiled");
         let catalog = Catalog::from_bytes(&bytes).expect("catalog");
         let locale = "en".parse().expect("locale");
@@ -3532,7 +3541,10 @@ fn unresolved_operand_still_reports_an_unknown_function() {
             diagnostics,
             vec![
                 crate::runtime::FormatError::MissingArg("x".to_string()),
-                crate::runtime::FormatError::UnknownFunction { fn_id: 0 },
+                crate::runtime::FormatError::UnknownFunction {
+                    name: name.into(),
+                    fn_id: 0
+                },
             ],
             "source={source}"
         );

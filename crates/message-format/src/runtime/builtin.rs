@@ -262,7 +262,7 @@ fn into_host_call_error(error: FormatError) -> HostCallError {
     );
     match error {
         FormatError::Function(error) => HostCallError::Function(error),
-        FormatError::UnknownFunction { fn_id } => HostCallError::UnknownFunction { fn_id },
+        FormatError::UnknownFunction { fn_id, .. } => HostCallError::UnknownFunction { fn_id },
         // Keep a defensive fallback in release builds until the helper return
         // types are narrowed enough to make this structurally impossible.
         _ => HostCallError::Function(MessageFunctionError::Implementation(

@@ -205,9 +205,11 @@ pub enum FormatError {
     },
     /// VM tried to pop more values than available.
     StackUnderflow,
-    /// A host function id is unknown.
+    /// The active host does not provide a function used by this message.
     UnknownFunction {
-        /// Function id that was not provided by host.
+        /// Authored name without the leading colon, including any namespace.
+        name: String,
+        /// Index in the function table of the catalog supplying this message.
         fn_id: u16,
     },
     /// A message function failed.
@@ -404,7 +406,7 @@ impl fmt::Display for FormatError {
                 }
             }
             Self::StackUnderflow => f.write_str("stack underflow during message formatting"),
-            Self::UnknownFunction { fn_id } => write!(f, "unknown function id {fn_id}"),
+            Self::UnknownFunction { name, .. } => write!(f, "unknown function :{name}"),
             Self::Function(error) => write!(f, "{error}"),
             Self::Trap(trap) => write!(f, "runtime trap: {trap}"),
             Self::BadPc { pc } => write!(f, "invalid execution pc {pc}"),

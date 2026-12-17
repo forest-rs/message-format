@@ -2145,7 +2145,7 @@ fn handle_call_instruction<H: Host>(
         expr_state.report_operands(catalog, diagnostics);
         if diagnostics.is_some() {
             if host.function_is_known(catalog, index, fn_id) == Some(false) {
-                record_diagnostic(diagnostics, FormatError::UnknownFunction { fn_id });
+                record_diagnostic(diagnostics, unknown_function(catalog, fn_id));
             } else if let Some(error) = host.unresolved_operand_error(catalog, index, fn_id) {
                 record_diagnostic(diagnostics, FormatError::Function(error));
             }
@@ -2277,7 +2277,7 @@ fn handle_resolved_call<H: Host>(
         }
         Err(err) => {
             let err = match err {
-                HostCallError::UnknownFunction { fn_id } => FormatError::UnknownFunction { fn_id },
+                HostCallError::UnknownFunction { .. } => unknown_function(catalog, fn_id),
                 HostCallError::Function(error) => FormatError::Function(error),
             };
             if opcode == Opcode::CallSelect {
@@ -2293,6 +2293,21 @@ fn handle_resolved_call<H: Host>(
                 Err(err)
             }
         }
+    }
+}
+
+// Resolve the instruction's ID in the catalog that supplied the message.
+// Host callbacks only need to signal that the function is unavailable.
+fn unknown_function(catalog: &Catalog, fn_id: u16) -> FormatError {
+    let Some(entry) = catalog.func(fn_id) else {
+        return FormatError::Trap(Trap::InvalidFunctionIndex);
+    };
+    let Ok(name) = catalog.string(entry.name_str_id) else {
+        return FormatError::Trap(Trap::InvalidFunctionNameStringId);
+    };
+    FormatError::UnknownFunction {
+        name: name.into(),
+        fn_id,
     }
 }
 
@@ -3538,7 +3553,10 @@ mod tests {
             errors,
             vec![
                 FormatError::MissingArg("name".to_string()),
-                FormatError::UnknownFunction { fn_id: 9 },
+                FormatError::UnknownFunction {
+                    name: "main".into(),
+                    fn_id: 9
+                },
             ]
         );
     }
@@ -3565,7 +3583,10 @@ mod tests {
             vec![
                 FormatError::MissingArg("a".to_string()),
                 FormatError::MissingArg("b".to_string()),
-                FormatError::UnknownFunction { fn_id: 9 },
+                FormatError::UnknownFunction {
+                    name: "main".into(),
+                    fn_id: 9
+                },
             ]
         );
     }
@@ -3894,7 +3915,13 @@ mod tests {
         let err = formatter
             .format_by_id_for_test("main", &[])
             .expect_err("must fail");
-        assert_eq!(err, FormatError::UnknownFunction { fn_id: 7 });
+        assert_eq!(
+            err,
+            FormatError::UnknownFunction {
+                name: "main".into(),
+                fn_id: 7
+            }
+        );
     }
 
     #[test]
