@@ -97,7 +97,7 @@ impl<'a> Formatter<'a> {
     /// ```
     /// # #[cfg(feature = "compile")]
     /// # {
-    /// use message_format::{Catalog, Locale, LocalizedCatalog, MessageArgs, Formatter};
+    /// use message_format::{Catalog, Formatter, Locale, LocalizedCatalog, NO_ARGS};
     ///
     /// let fr: Locale = "fr".parse().unwrap();
     /// let french = LocalizedCatalog::new(fr.clone(), Catalog::compile_str("Bonjour !").unwrap());
@@ -107,7 +107,7 @@ impl<'a> Formatter<'a> {
     ///     |tag| (*tag == fr).then_some(&french),
     ///     Some(&source),
     /// ).unwrap();
-    /// assert_eq!(fmt.format_args("main", &MessageArgs::new()).unwrap(), "Bonjour !");
+    /// assert_eq!(fmt.format("main", NO_ARGS).unwrap(), "Bonjour !");
     /// # }
     /// ```
     pub fn from_lookup(

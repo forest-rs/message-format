@@ -62,7 +62,7 @@ pub use value::{OwnedValue, Value};
 #[cfg(feature = "icu")]
 mod formatter;
 #[cfg(feature = "icu")]
-pub use args::MessageArgs;
+pub use args::{MessageArgs, NO_ARGS};
 pub use catalog::{CatalogSet, CatalogSetError, LocalizedCatalog};
 #[cfg(feature = "icu")]
 pub use formatter::{Formatter, PreparedMessage, ResolvedMessage};

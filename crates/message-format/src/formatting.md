@@ -32,6 +32,8 @@ The same convention applies to buffers, resolved messages and prepared
 messages. Choose the method ending in `_best_effort` to keep fallback text.
 
 Pass strings or numbers directly. For mixed types, use [`Value`].
+For messages without arguments, use [`NO_ARGS`] as in
+`formatter.format("help.title", NO_ARGS)?`.
 
 ```rust
 # #[cfg(feature = "compile")]

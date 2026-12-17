@@ -7,6 +7,23 @@ use icu_normalizer::ComposingNormalizer;
 use crate::common::text::normalized_name;
 use crate::{Value, runtime};
 
+/// Pass to [`Formatter::format`](crate::Formatter::format) or
+/// [`Formatter::format_best_effort`](crate::Formatter::format_best_effort)
+/// when a message needs no arguments.
+///
+/// ```
+/// # #[cfg(feature = "compile")]
+/// # {
+/// use message_format::{Catalog, NO_ARGS};
+///
+/// let catalog = Catalog::compile_str("Help")?;
+/// let mut formatter = catalog.formatter(&"en".parse()?)?;
+/// assert_eq!(formatter.format("main", NO_ARGS)?, "Help");
+/// # }
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+pub const NO_ARGS: [(&str, Value<'static>); 0] = [];
+
 /// Reusable named arguments for application messages.
 ///
 /// Pass a `&str` to borrow its text or move a `String` into the buffer.
