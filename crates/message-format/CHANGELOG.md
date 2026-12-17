@@ -34,6 +34,9 @@ The latest release notes for `message-format` are for [0.1.0](#010-2026-12-14).
 - Import `Formatter`, `Value`, `OwnedValue`, errors, sinks and
   `locale_fallback_candidates` from the crate root. `MessageFormatter` is now
   `Formatter`. Use `catalog.formatter(&locale)` for a single catalog.
+- When `percent` is disabled, `style=percent` reports
+  `UnsupportedOperation::PercentStyle` during rendering. Include this case
+  when matching `UnsupportedOperation`. Invalid styles still report `BadOption`.
 - Use `Value::from(42)` and `Value::from("Ada")` for mixed application
   arguments. Replace matches on `Value::Str` with `value.as_str()`.
   Keep `runtime::Value` for custom hosts and runtime argument buffers.

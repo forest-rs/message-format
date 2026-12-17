@@ -378,6 +378,7 @@ fn resolve_number_format_options(
         None => inherited.style,
         Some("decimal") => NumberStyle::Decimal,
         Some("percent") if cfg!(feature = "percent") => NumberStyle::Percent,
+        Some("percent") => return Err(unsupported_operation(UnsupportedOperation::PercentStyle)),
         Some(_) => return Err(bad_option()),
     };
     Ok(NumberFormatOptions {

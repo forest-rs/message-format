@@ -28,7 +28,9 @@
 //! The three optional function features each enable `icu`. Without a function,
 //! strict formatting reports [`FormatError::UnknownFunction`] and best-effort
 //! formatting uses the expression fallback. The `percent` feature also enables
-//! `:number style=percent`. Use `sync` to move formatters between threads.
+//! `:number style=percent`. Without it, that option reports
+//! [`UnsupportedOperation::PercentStyle`] during rendering. Use `sync` to
+//! move formatters between threads.
 
 extern crate alloc;
 #[cfg(feature = "std")]
@@ -68,6 +70,7 @@ pub use formatter::{Formatter, PreparedMessage, ResolvedMessage};
 pub use runtime::{
     Catalog, CatalogError, DiagnosticsSink, FormatDirection, FormatError, FormatField,
     FormatFieldKind, FormatOption, FormatSink, FormattedValue, FormattedValueKind, MarkupKind,
+    MessageFunctionError, UnsupportedOperation,
 };
 #[cfg(feature = "icu")]
 #[doc(inline)]
@@ -553,6 +556,44 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[cfg(feature = "compile")]
+    #[test]
+    fn percent_style_requires_a_feature_even_when_number_is_available() {
+        let catalog = Catalog::compile_str("{$n :number style=percent}").unwrap();
+        let mut formatter = catalog.formatter(&locale("en")).unwrap();
+        assert!(formatter.unsupported_functions().is_empty());
+        let args = [("n", 1250)];
+        let result = formatter.format("main", args);
+        if cfg!(feature = "percent") {
+            assert_eq!(result.unwrap(), "125,000%");
+        } else {
+            let error = result.unwrap_err();
+            assert_eq!(
+                error,
+                FormatError::Function(MessageFunctionError::UnsupportedOperation(
+                    UnsupportedOperation::PercentStyle,
+                ))
+            );
+            assert!(
+                alloc::format!("{error}")
+                    .contains("style=percent requires the `percent` Cargo feature")
+            );
+            assert!(
+                formatter
+                    .format_best_effort("main", args)
+                    .unwrap()
+                    .contains("{$n}")
+            );
+        }
+        let invalid = Catalog::compile_str("{$n :number style=$style}").unwrap();
+        let mut formatter = invalid.formatter(&locale("en")).unwrap();
+        let args = [("n", Value::from(1)), ("style", Value::from("typo"))];
+        assert_eq!(
+            formatter.format("main", args),
+            Err(FormatError::Function(MessageFunctionError::BadOption))
+        );
     }
 
     #[cfg(feature = "compile")]

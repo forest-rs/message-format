@@ -153,6 +153,8 @@ pub enum MessageFunctionError {
 /// Unsupported message-function operations.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UnsupportedOperation {
+    /// The numeric option `style=percent` needs the `percent` Cargo feature.
+    PercentStyle,
     /// Date formatting is unavailable for the active locale.
     DateFormattingForLocale,
     /// Time formatting is unavailable for the active locale.
@@ -429,6 +431,9 @@ impl fmt::Display for MessageFunctionError {
 impl fmt::Display for UnsupportedOperation {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::PercentStyle => f.write_str(
+                "unsupported operation: style=percent requires the `percent` Cargo feature",
+            ),
             Self::DateFormattingForLocale => f.write_str(
                 "unsupported operation: date formatting is not supported for this locale",
             ),
