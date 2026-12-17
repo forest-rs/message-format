@@ -20,7 +20,8 @@ use core::fmt;
 
 use crate::runtime::{catalog::read_i32, error::CatalogError};
 
-/// Decoded message entry in the `MSGS` chunk.
+/// An entry in [`crate::Catalog::messages`]. Resolve [`Self::name_str_id`]
+/// with [`crate::Catalog::string`] or pass [`Self::entry_pc`] to [`decode`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MessageEntry {
     /// Message name string-pool id.
@@ -29,7 +30,8 @@ pub struct MessageEntry {
     pub entry_pc: u32,
 }
 
-/// Decoded function entry in the `FUNC` chunk.
+/// Function name and static options from [`crate::Catalog::func`].
+/// Use [`crate::Catalog::string`] to read each string-pool ID.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FuncEntry {
     /// Function name string-pool id (e.g. `"number"`).
@@ -38,7 +40,7 @@ pub struct FuncEntry {
     pub static_options: Vec<(u32, u32)>,
 }
 
-/// Bytecode opcode.
+/// Operation in [`Decoded::opcode`]. Match it when inspecting catalog bytecode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 #[repr(u8)]
@@ -230,7 +232,8 @@ impl fmt::Display for Opcode {
     }
 }
 
-/// Decoded instruction metadata.
+/// One instruction from [`decode`] on [`crate::Catalog::code`].
+/// Use [`Self::next_pc`] to read the next instruction in byte order.
 #[derive(Debug, Clone, Copy)]
 pub struct Decoded {
     /// Opcode.
@@ -262,7 +265,7 @@ impl Decoded {
     }
 }
 
-/// High-level control-flow behavior.
+/// The result of [`Decoded::flow_kind`] for tracing possible execution paths.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FlowKind {
     /// Execution stops.

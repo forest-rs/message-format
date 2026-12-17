@@ -132,6 +132,9 @@ fn stored_value<'a>(
 
 /// Resolved message handle for repeated formatting.
 ///
+/// Get one from [`Catalog::resolve`] or [`crate::runtime::Formatter::resolve`].
+/// Pass it to [`crate::runtime::Formatter::format_to`] with the same catalog.
+///
 /// A handle identifies executable code within its catalog. Different message
 /// IDs can resolve to equal handles when they share a program. Keep the
 /// original message ID for diagnostics or source lookup.
@@ -140,7 +143,10 @@ pub struct MessageHandle {
     pub(crate) entry_pc: u32,
 }
 
-/// Resolved function options. Fallback-valued options are retained privately
+/// Options passed to [`Host::call`] for a single function invocation.
+///
+/// Use [`Catalog::string_id`] to find the key for [`Self::get`].
+/// Fallback-valued options are retained privately
 /// for provenance but are omitted from [`Self::iter`] and [`Self::get`].
 #[derive(Clone, Copy)]
 pub struct FunctionOptions<'a>(OptionSource<'a>);
@@ -275,7 +281,7 @@ impl fmt::Debug for FunctionOptions<'_> {
     }
 }
 
-/// Iterator over resolved function options.
+/// Key and value pairs returned by [`FunctionOptions::iter`].
 #[derive(Debug)]
 pub struct FunctionOptionsIter<'a> {
     options: FunctionOptions<'a>,
@@ -595,7 +601,9 @@ impl<H: Host + ?Sized> Host for Box<H> {
     }
 }
 
-/// Host implementation that always fails unknown functions.
+/// Pass to [`crate::runtime::Formatter::new`] to render text, arguments and
+/// markup without registering functions. Function calls report
+/// [`FormatError::UnknownFunction`].
 #[derive(Debug, Default)]
 pub struct NoopHost;
 
@@ -630,7 +638,7 @@ impl Host for NoopHost {
 
 /// Wrapper that turns a closure into a [`Host`] with no catalog index.
 ///
-/// Useful for tests and simple hosts that only need `call`.
+/// Pass to [`crate::runtime::Formatter::new`] for a host that only needs [`Host::call`].
 #[expect(missing_debug_implementations, reason = "Can't Debug an FnMut")]
 pub struct HostFn<F>(pub F)
 where

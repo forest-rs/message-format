@@ -349,7 +349,10 @@ impl PresentationOutput for DirectOutput<'_> {
     }
 }
 
-/// Pre-parsed catalog data needed by the built-in host.
+/// Catalog data returned by [`BuiltinHost`]'s [`Host::index`] implementation.
+///
+/// If your host delegates calls to [`BuiltinHost`], keep this index alongside
+/// your own and pass it back for calls from the same catalog.
 #[derive(Debug)]
 pub struct BuiltinHostCatalogIndex {
     by_id: Vec<Option<BuiltinEntry>>,
@@ -445,6 +448,12 @@ impl BuiltinHostCatalogIndex {
 }
 
 /// Built-in host implementation for a subset of MF2 default functions.
+///
+/// Pass [`Self::new`]'s result to [`crate::runtime::Formatter::new`] to use
+/// these functions with runtime arguments. The host locale controls both
+/// plural selection and presentation, even when [`crate::runtime::MultiFormatter::new`]
+/// searches several catalogs. For translations in different languages use
+/// [`crate::CatalogSet::formatter`] to select plurals in each message's language.
 ///
 /// # Direction and isolation
 ///

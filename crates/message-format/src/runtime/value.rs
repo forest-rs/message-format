@@ -36,7 +36,10 @@ use icu_experimental::dimension::currency::CurrencyType;
 use icu_locale_core::preferences::extensions::unicode::keywords::NumberingSystem;
 use icu_normalizer::ComposingNormalizer;
 
-/// String-pool identifier.
+/// String identifier local to a [`Catalog`].
+///
+/// Look it up with [`Catalog::string_id`] for [`MessageArgs::insert_id`],
+/// or recover its text with [`Catalog::string`].
 pub type StrId = u32;
 
 /// A result independent of the caller's input buffers.
@@ -107,7 +110,10 @@ pub enum Value<'a> {
     ResolvedSelect(Box<ResolvedSelect>),
 }
 
-/// Output of a built-in formatter with its source value intact.
+/// Stored presentation carried by [`Value::Formatted`].
+///
+/// When a host receives this operand, [`Self::text`] gives the localized
+/// text. For parts during rendering see [`crate::FormattedValue`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct ResolvedFormatted {
     pub(crate) source: OwnedValue,
@@ -265,7 +271,8 @@ impl Value<'_> {
     }
 }
 
-/// String payload resolved by the `:string` function.
+/// String payload of [`Value::String`] after a `:string` annotation.
+/// Read the original spelling with [`Self::text`].
 ///
 /// Selection compares strings in Unicode Normalization Form C (NFC).
 /// Formatting and [`Self::text`] preserve the original sequence of code points.
@@ -381,7 +388,7 @@ impl PartialEq for ResolvedString {
 impl Eq for ResolvedString {}
 
 #[cfg(any(test, feature = "conformance"))]
-/// Value produced by the test-only `test:select` function.
+/// Inspect [`Value::ResolvedSelect`] with [`Self::text`] in `test:select` conformance tests.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolvedSelect {
     text: String,
@@ -400,7 +407,9 @@ impl ResolvedSelect {
     }
 }
 
-/// A numeric value resolved by a built-in numeric function.
+/// The operand in [`Value::Number`] after a numeric annotation or decimal input.
+///
+/// In a custom host, call [`Self::text`] to read the number before localization.
 //
 // The fields stay private so hosts cannot accidentally manufacture a value
 // whose options and numeric payload disagree. The runtime uses this value to
@@ -542,8 +551,7 @@ impl ResolvedNumber {
     }
 }
 
-/// Error returned when building [`MessageArgs`] with a name that is not interned
-/// in the catalog string pool.
+/// Error from [`MessageArgs::insert`] or [`MessageArgs::push`] for a name absent from the catalog string pool.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ArgNameError {
     name: String,

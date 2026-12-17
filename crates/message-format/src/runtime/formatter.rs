@@ -15,8 +15,10 @@ use crate::runtime::{
 
 /// Execute catalog messages with caller-provided arguments and host functions.
 ///
-/// Catalogs are expected to come from the compiler or prebuilt assets. This
-/// example assumes a loaded catalog whose `"main"` message invokes a host
+/// Use [`Self::new`] to bind a [`Catalog`] to a [`Host`]. Pass the result
+/// of [`Self::resolve`] to [`Self::format_to`] with [`MessageArgs`].
+///
+/// This example assumes a loaded catalog whose `"main"` message invokes a host
 /// function and formats its result. A [`String`](alloc::string::String) collects
 /// plain text. Implement [`FormatSink`] to receive markup or structured values.
 ///
@@ -112,7 +114,8 @@ impl<'a, H: Host> Formatter<'a, H> {
 
 /// Resolved message handle for a [`MultiFormatter`].
 ///
-/// Carries both the catalog slot and the entry point within that catalog.
+/// Obtain it from [`MultiFormatter::resolve`]. Use [`MultiFormatter::args_for`]
+/// to bind names in the selected catalog, then call [`MultiFormatter::format_to`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MultiMessageHandle {
     catalog_idx: u32,
@@ -140,10 +143,18 @@ impl<H: Host> fmt::Debug for MultiFormatter<'_, H> {
 }
 
 impl<'a, H: Host> MultiFormatter<'a, H> {
-    /// Create a multi-catalog formatter.
+    /// Search an ordered list of untagged catalogs with one shared [`Host`].
     ///
     /// Calls [`Host::index`] for each catalog to build its catalog-specific
-    /// index. Catalogs are searched in iterator order during [`Self::resolve`].
+    /// index. [`Self::resolve`] uses the first catalog containing the message ID.
+    /// For example, put application overrides before the default messages.
+    ///
+    /// The host receives no translation tags. This constructor leaves locale
+    /// selection to the host.
+    #[cfg_attr(
+        feature = "icu",
+        doc = "A shared [`crate::runtime::BuiltinHost`] uses its own plural rules for every catalog. For language fallback with per-translation plurals, use [`crate::CatalogSet::formatter`]."
+    )]
     pub fn new(
         catalogs: impl IntoIterator<Item = &'a Catalog>,
         host: H,
