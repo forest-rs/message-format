@@ -12,6 +12,7 @@ use crate::runtime::schema::Opcode;
 /// or [`crate::Catalog::from_bytes`]. The catalog cannot be used until the
 /// supplied bytes pass verification.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum CatalogError {
     /// Header magic did not match the expected value.
     BadMagic,
@@ -144,6 +145,7 @@ pub enum CatalogError {
 /// A [`crate::runtime::Host`] can report one through its error callback
 /// or return [`HostCallError::Function`] if the function cannot produce a value.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum MessageFunctionError {
     /// A function operand failed validation.
     BadOperand,
@@ -160,6 +162,7 @@ pub enum MessageFunctionError {
 /// Match this when a registered function cannot honor a request. An absent
 /// function instead produces [`FormatError::UnknownFunction`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum UnsupportedOperation {
     /// The numeric option `style=percent` needs the `percent` Cargo feature.
     PercentStyle,
@@ -206,7 +209,24 @@ pub enum HostCallError {
     feature = "icu",
     doc = "Use [`crate::Formatter::format`] to reject incomplete output or [`crate::Formatter::stream_to`] to keep text and diagnostics together."
 )]
+///
+/// Handle the cases that need specific recovery and keep a catch-all arm
+/// for future diagnostics.
+///
+/// ```
+/// use message_format::FormatError;
+///
+/// fn describe(error: &FormatError) -> String {
+///     match error {
+///         FormatError::MissingArg(name) => format!("Supply a value for {name}"),
+///         other => other.to_string(),
+///     }
+/// }
+///
+/// assert_eq!(describe(&FormatError::MissingArg("count".into())), "Supply a value for count");
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum FormatError {
     /// Message id was not found in the catalog.
     UnknownMessageId(String),

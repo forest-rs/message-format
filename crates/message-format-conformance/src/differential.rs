@@ -377,12 +377,7 @@ pub(crate) fn map_compile_error(error: &CompileError) -> &'static str {
         CompileError::InvalidVariantKey { .. } => "bad-variant-key",
         CompileError::MissingSelectorAnnotation { .. } => "missing-selector-annotation",
         CompileError::VariantKeyMismatch { .. } => "variant-key-mismatch",
-        CompileError::IoError { .. }
-        | CompileError::FunctionIdOverflow
-        | CompileError::TooManyStrings
-        | CompileError::SizeOverflow { .. }
-        | CompileError::ResourceInputError { .. }
-        | CompileError::InternalError { .. } => "data-model-error",
+        _ => "data-model-error",
     }
 }
 
@@ -396,25 +391,19 @@ fn map_format_error_chain(error: &FormatError, mapped: &mut Vec<&'static str>) {
     match error {
         FormatError::UnknownFunction { .. } => mapped.push("unknown-function"),
         FormatError::MissingArg(_) => mapped.push("unresolved-variable"),
-        FormatError::UnknownMessageId(_)
-        | FormatError::StackUnderflow
-        | FormatError::BadPc { .. }
-        | FormatError::Decode(_)
-        | FormatError::Trap(_) => mapped.push("data-model-error"),
         FormatError::Function(MessageFunctionError::BadOption) => mapped.push("bad-option"),
         FormatError::Function(MessageFunctionError::BadOperand) => mapped.push("bad-operand"),
         FormatError::Function(MessageFunctionError::UnsupportedOperation(_)) => {
             mapped.push("unsupported-operation");
         }
-        FormatError::Function(MessageFunctionError::Implementation(_)) => {
-            mapped.push("message-function-error");
-        }
+        FormatError::Function(_) => mapped.push("message-function-error"),
         FormatError::BadSelector { source } => {
             mapped.push("bad-selector");
             if let Some(source) = source {
                 map_format_error_chain(source, mapped);
             }
         }
+        _ => mapped.push("data-model-error"),
     }
 }
 

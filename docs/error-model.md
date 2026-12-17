@@ -9,6 +9,10 @@ an invalid catalog and a formatting failure.
 `format_best_effort` for fallback text or `stream_to` with a diagnostics
 sink to keep both. A fatal error takes precedence in all three cases.
 
+Match the errors that require specific handling and preserve the remaining
+diagnostics with a catch-all arm. `CompileError`, `CatalogError`, `FormatError`,
+`MessageFunctionError` and `UnsupportedOperation` can gain new variants.
+
 ## Compiler (`CompileError`)
 
 `CompileError` is structured for diagnostics:
@@ -28,7 +32,7 @@ sink to keep both. A fatal error takes precedence in all three cases.
 `FormatError` separates message/input/host/runtime issues:
 - Message/arg lookup (`UnknownMessageId`, `MissingArg`).
 - VM/runtime invariants (`StackUnderflow`, `BadPc`, `Trap`).
-- Host integration (`UnknownFunction`, `HostError`).
+- Host integration (`UnknownFunction`, `Function`).
 - Catalog decode issues wrapped as `Decode(CatalogError)`.
 
 `From<CatalogError> for FormatError` is implemented so decode/verification failures can surface uniformly at format boundaries.

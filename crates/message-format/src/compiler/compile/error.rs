@@ -12,6 +12,7 @@ use crate::compiler::semantic::SourceSpan;
 /// Handle errors from [`crate::compiler::compile_str`] with [`Self::render_with_source`]
 /// or inspect [`Self::diagnostic_context`] for editor integration.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum CompileError {
     /// Input line is malformed.
     InvalidLine {
