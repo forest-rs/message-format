@@ -12,6 +12,10 @@ The latest release notes for `message-format-resource-toml` are for [0.1.0](#010
 
 ## [Unreleased]
 
+### Changed
+
+- Compile resources without enabling ICU formatting on the compiler dependency.
+
 ## [0.1.0][] (2026-12-14)
 
 This release has an [MSRV][] of 1.88.

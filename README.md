@@ -4,11 +4,11 @@ Compile MessageFormat 2 translations into binary catalogs and format them in Rus
 
 ## Format a single message
 
-Enable the compiler for messages you receive at runtime.
+This example uses the unreleased API. Enable the compiler for messages you receive at runtime.
 
 ```toml
 [dependencies]
-message-format = { version = "0.1", features = ["compile"] }
+message-format = { git = "https://github.com/forest-rs/message-format", features = ["compile"] }
 ```
 
 ```rust
