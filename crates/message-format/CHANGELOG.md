@@ -12,6 +12,11 @@ The latest release notes for `message-format` are for [0.1.0](#010-2026-12-14).
 
 ## [Unreleased]
 
+### Added
+
+- Check the active catalogs for missing function names before rendering
+  with `Formatter::unsupported_functions`.
+
 ### Migrating from 0.1
 
 - `FormatError::UnknownFunction { name, fn_id }` now includes the function

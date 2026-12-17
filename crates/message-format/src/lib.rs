@@ -523,6 +523,12 @@ mod tests {
         ] {
             let catalog = Catalog::compile_str(source).unwrap();
             let mut formatter = catalog.formatter(&locale("en")).unwrap();
+            let unsupported = formatter.unsupported_functions();
+            if enabled {
+                assert!(unsupported.is_empty());
+            } else {
+                assert_eq!(unsupported, [name]);
+            }
             let result = formatter.format("main", [("v", 42_i64)]);
             if enabled {
                 assert!(result.is_ok(), "{source}: {result:?}");

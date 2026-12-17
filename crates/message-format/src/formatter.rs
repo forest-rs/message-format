@@ -141,6 +141,35 @@ impl<'a> Formatter<'a> {
         })
     }
 
+    /// List functions referenced by the bound catalogs but unavailable in this build.
+    ///
+    /// Check this once after loading translations to report all missing functions
+    /// before rendering. Names are sorted, unique and omit the leading colon,
+    /// just like [`FormatError::UnknownFunction`]. An empty list means every
+    /// function name is registered.
+    ///
+    /// This inspects every function table in the locale fallback chain, including
+    /// shadowed messages and unselected variants. It does not evaluate expressions
+    /// or check arguments or options. For example, `:number` is registered even
+    /// when `style=percent` is unavailable. To check a single translation in
+    /// isolation, build the formatter with [`Catalog::formatter`].
+    ///
+    /// ```
+    /// # #[cfg(feature = "compile")]
+    /// # {
+    /// use message_format::Catalog;
+    ///
+    /// let catalog = Catalog::compile_str("{$n :number} {$name :app:initials}")?;
+    /// let formatter = catalog.formatter(&"en".parse()?)?;
+    /// assert_eq!(formatter.unsupported_functions(), ["app:initials"]);
+    /// # }
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    #[must_use]
+    pub fn unsupported_functions(&self) -> Vec<&'a str> {
+        self.inner.unsupported_functions()
+    }
+
     /// Set the VM fuel budget per format operation. Each instruction costs one
     /// unit, plus one per key compared within a literal match table.
     pub fn set_fuel(&mut self, fuel: Option<u64>) {
@@ -342,6 +371,38 @@ impl<'a> Formatter<'a> {
 mod tests {
     use super::*;
     use runtime::Trap;
+
+    #[test]
+    fn check_all_bound_catalogs_without_rendering_or_changing_fallback() {
+        let primary = Catalog::compile_str("{$x :z} {$y :z option=1}").unwrap();
+        let fallback = Catalog::compile_str("{$x :z} {$x :app:missing} {$n :number}").unwrap();
+        let locale = "en".parse().unwrap();
+        let mut formatter = Formatter::from_lookup(
+            &locale,
+            |tag| (*tag == locale).then_some(&primary),
+            Some(&fallback),
+        )
+        .unwrap();
+        let names = formatter.unsupported_functions();
+        assert_eq!(names, ["app:missing", "z"]);
+        let message = formatter.resolve("main").unwrap();
+        let mut args = MessageArgs::new();
+        args.push("x", 1);
+        args.push("y", 2);
+        let mut errors = Vec::new();
+        let mut text = String::new();
+        formatter
+            .format_to(message, &args, &mut text, Some(&mut errors))
+            .unwrap();
+        assert_eq!(errors.len(), 2);
+        assert!(errors.iter().all(
+            |error| matches!(error, FormatError::UnknownFunction { name, .. } if name == names[1])
+        ));
+        assert_eq!(
+            formatter.format_args_best_effort("main", &args).unwrap(),
+            text
+        );
+    }
 
     #[test]
     fn named_pairs_preserve_last_value_across_inline_and_large_inputs() {

@@ -67,6 +67,9 @@ each message in the requested locale, its CLDR parents and finally the
 source translation. A French translation can supply Canadian French text
 while numbers and dates still use Canadian conventions.
 
+When accepting an override catalog, call [`Formatter::unsupported_functions`]
+to check which function names this build cannot resolve before rendering.
+
 Share catalogs across threads and create a formatter per worker. Enable
 `sync` to move a formatter between threads. Each call needs mutable access.
 

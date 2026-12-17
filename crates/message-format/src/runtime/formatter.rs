@@ -172,6 +172,28 @@ impl<'a, H: Host> MultiFormatter<'a, H> {
         })
     }
 
+    // Query the same per-catalog indexes used by execution. The built-in
+    // host always knows whether a function is registered.
+    #[cfg(feature = "icu")]
+    pub(crate) fn unsupported_functions(&self) -> Vec<&'a str> {
+        let mut missing = Vec::new();
+        for &(catalog, ref index) in &self.catalogs {
+            for id in (0_u16..=u16::MAX).take(catalog.func_count()) {
+                if self.host.function_is_known(catalog, index, id) == Some(false) {
+                    let entry = catalog.func(id).expect("in-range function ID");
+                    missing.push(
+                        catalog
+                            .string(entry.name_str_id)
+                            .expect("verified function name"),
+                    );
+                }
+            }
+        }
+        missing.sort_unstable();
+        missing.dedup();
+        missing
+    }
+
     /// Set the VM fuel budget per message. Each instruction costs one unit,
     /// plus one per key compared within a literal match table.
     ///
