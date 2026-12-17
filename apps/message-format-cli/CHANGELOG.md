@@ -8,9 +8,11 @@ Subheadings to categorize changes are `added, changed, deprecated, removed, fixe
 
 # Changelog
 
-The latest release notes for `message-format-cli` are for [0.1.0](#010-2026-12-14).
+The latest release notes for `message-format-cli` are for [0.2.0](#020-2026-12-17).
 
 ## [Unreleased]
+
+## [0.2.0][] (2026-12-17)
 
 ### Changed
 
@@ -35,7 +37,8 @@ This is the initial release.
   `--literal-stats`. Use `--no-bidi-isolation` when the application handles
   bidirectional isolation itself.
 
-[Unreleased]: https://github.com/forest-rs/message-format/compare/message-format-0.1.0...HEAD
+[Unreleased]: https://github.com/forest-rs/message-format/compare/message-format-0.2.0...HEAD
+[0.2.0]: https://github.com/forest-rs/message-format/releases/tag/message-format-0.2.0
 [0.1.0]: https://github.com/forest-rs/message-format/releases/tag/message-format-0.1.0
 
 [MSRV]: https://github.com/forest-rs/message-format#minimum-supported-rust-version

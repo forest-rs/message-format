@@ -299,7 +299,7 @@ checksum = "0e9c71c2167ca323c882b99918929403426e2373ea17242ff5653e0d5e1058be"
 
 [[package]]
 name = "embedded-catalog"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "message-format",
  "message-format-resource-json",
@@ -925,7 +925,7 @@ checksum = "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
 
 [[package]]
 name = "message-format"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bitvec",
  "fixed_decimal",
@@ -947,7 +947,7 @@ dependencies = [
 
 [[package]]
 name = "message-format-cli"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "message-format",
  "message-format-resource-json",
@@ -956,7 +956,7 @@ dependencies = [
 
 [[package]]
 name = "message-format-conformance"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "message-format",
  "serde",
@@ -965,7 +965,7 @@ dependencies = [
 
 [[package]]
 name = "message-format-lsp"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "env_logger",
  "log",
@@ -980,7 +980,7 @@ dependencies = [
 
 [[package]]
 name = "message-format-resource-json"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "json-spanned-value",
  "message-format",
@@ -989,7 +989,7 @@ dependencies = [
 
 [[package]]
 name = "message-format-resource-toml"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "message-format",
  "profiling",
@@ -1540,7 +1540,7 @@ checksum = "712e227841d057c1ee1cd2fb22fa7e5a5461ae8e48fa2ca79ec42cfc1931183f"
 
 [[package]]
 name = "wind_tunnel"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "criterion",
  "icu_locale_core",
