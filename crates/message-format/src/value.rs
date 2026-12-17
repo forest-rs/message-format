@@ -2,9 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 use alloc::string::String;
-use fixed_decimal::Decimal;
 
-use crate::runtime;
+use crate::{Decimal, runtime};
 
 /// A message argument independent of any catalog.
 #[cfg_attr(

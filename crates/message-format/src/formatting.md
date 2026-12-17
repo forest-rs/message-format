@@ -32,6 +32,8 @@ The same convention applies to buffers, resolved messages and prepared
 messages. Choose the method ending in `_best_effort` to keep fallback text.
 
 Pass strings or numbers directly. For mixed types, use [`Value`].
+For exact decimal inputs, parse text such as `"1.00"` into a [`Decimal`]
+to preserve trailing zeros for formatting and plural selection.
 For messages without arguments, use [`NO_ARGS`] as in
 `formatter.format("help.title", NO_ARGS)?`.
 

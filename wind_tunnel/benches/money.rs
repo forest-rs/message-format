@@ -27,8 +27,8 @@
 use std::hint::black_box;
 
 use criterion::{Bencher, BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
-use fixed_decimal::Decimal;
 use icu_locale_core::Locale;
+use message_format::Decimal;
 use message_format::compiler::{CompileOptions, ResourceInput, SourceKind};
 use message_format::host::{BuiltinHost, Executor, MessageHandle, Program, StrId, Value};
 

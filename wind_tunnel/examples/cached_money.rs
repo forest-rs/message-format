@@ -4,7 +4,7 @@
 //! Run with `cargo run -p wind_tunnel --example cached_money`.
 //! Cache this binding alongside a pooled formatter, once per catalog chain.
 
-use fixed_decimal::Decimal;
+use message_format::Decimal;
 use message_format::compiler::{CompileOptions, ResourceInput, SourceKind};
 use message_format::host::{BuiltinHost, Executor, MessageHandle, Program, StrId, Value};
 

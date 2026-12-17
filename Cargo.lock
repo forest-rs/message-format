@@ -1543,7 +1543,6 @@ name = "wind_tunnel"
 version = "0.1.0"
 dependencies = [
  "criterion",
- "fixed_decimal",
  "icu_locale_core",
  "message-format",
  "message-format-resource-json",

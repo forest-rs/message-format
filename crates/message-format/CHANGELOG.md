@@ -14,6 +14,8 @@ The latest release notes for `message-format` are for [0.1.0](#010-2026-12-14).
 
 ### Added
 
+- Import `message_format::Decimal` for exact decimal arguments without
+  selecting a matching version of `fixed_decimal` yourself.
 - Pass `usize` and `u64` directly to application formatters, including
   `items.len()`. Values above `i64::MAX` stay exact and follow locale
   grouping. Pass identifiers as strings for ungrouped text.

@@ -9,8 +9,8 @@
 use core::hint::black_box;
 use core::str::FromStr;
 use criterion::{BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
-use fixed_decimal::Decimal;
 use icu_locale_core::Locale;
+use message_format::Decimal;
 use message_format::compiler::compile_str;
 use message_format::host::{
     Args, BuiltinHost, Executor, Host, HostFn, MessageArgs, MessageHandle, NoopHost, Program,

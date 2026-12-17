@@ -52,7 +52,7 @@ pub const NO_ARGS: [(&str, Value<'static>); 0] = [];
 /// Extra names are ignored. Missing inputs produce a diagnostic when the
 /// message uses them.
 ///
-/// [`fixed_decimal::Decimal`] arguments may be inserted by value or by
+/// [`crate::Decimal`] arguments may be inserted by value or by
 /// reference. Their scale and sign are preserved, including trailing zeros,
 /// for formatting, [`crate::host::ResolvedNumber::text`], and plural operands.
 /// Numeric exact selection instead compares against the value's canonical
@@ -60,8 +60,7 @@ pub const NO_ARGS: [(&str, Value<'static>); 0] = [];
 ///
 /// ```rust
 /// use core::str::FromStr;
-/// use fixed_decimal::Decimal;
-/// use message_format::MessageArgs;
+/// use message_format::{Decimal, MessageArgs};
 ///
 /// let decimal = Decimal::from_str("1.00").unwrap();
 /// let mut args = MessageArgs::new();
@@ -75,8 +74,7 @@ pub const NO_ARGS: [(&str, Value<'static>); 0] = [];
 ///
 /// ```rust
 /// use core::str::FromStr;
-/// use fixed_decimal::Decimal;
-/// use message_format::MessageArgs;
+/// use message_format::{Decimal, MessageArgs};
 ///
 /// let mut decimal = Decimal::from_str("1.00").unwrap();
 /// decimal.trim_end();

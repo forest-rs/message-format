@@ -61,7 +61,7 @@ pub type OwnedValue = Value<'static>;
 ///
 /// `Value::Float` is used for locale-aware default interpolation paths.
 /// [`Value::Number`] can also originate directly from an owned or borrowed
-/// [`fixed_decimal::Decimal`] parameter. Direct decimal parameters retain
+/// [`crate::Decimal`] parameter. Direct decimal parameters retain
 /// their sign, magnitude, and trailing zeros.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
@@ -99,7 +99,7 @@ pub enum Value<'a> {
         len: u32,
     },
     /// A number resolved by a built-in numeric function or created from a
-    /// direct [`fixed_decimal::Decimal`] parameter.
+    /// direct [`crate::Decimal`] parameter.
     Number(ResolvedNumber),
     /// A resolved formatter value that retains its semantic source for a
     /// subsequent annotation while exposing its formatted presentation.

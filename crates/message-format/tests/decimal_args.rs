@@ -7,9 +7,8 @@
 
 use core::str::FromStr;
 
-use fixed_decimal::Decimal;
 use message_format::host::{BuiltinHost, Executor, MessageArgs as RuntimeMessageArgs};
-use message_format::{Catalog, Locale, MessageArgs};
+use message_format::{Catalog, Decimal, Locale, MessageArgs};
 
 fn decimal(text: &str) -> Decimal {
     Decimal::from_str(text).expect("valid fixed decimal")
