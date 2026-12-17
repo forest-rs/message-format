@@ -146,7 +146,17 @@ impl<'a, H: Host> MultiFormatter<'a, H> {
     /// index. Catalogs are searched in iterator order during [`Self::resolve`].
     pub fn new(
         catalogs: impl IntoIterator<Item = &'a Catalog>,
+        host: H,
+    ) -> Result<Self, FormatError> {
+        Self::new_with_index(catalogs, host, |host, catalog| {
+            Ok((catalog, host.index(catalog)?))
+        })
+    }
+
+    pub(crate) fn new_with_index<T>(
+        catalogs: impl IntoIterator<Item = T>,
         mut host: H,
+        mut index: impl FnMut(&mut H, T) -> Result<(&'a Catalog, H::CatalogIndex), FormatError>,
     ) -> Result<Self, FormatError> {
         #[cfg(feature = "profiling")]
         profiling::function_scope!();
@@ -159,7 +169,7 @@ impl<'a, H: Host> MultiFormatter<'a, H> {
         }
         let mut indexed = Vec::with_capacity(count);
         for catalog in catalogs {
-            indexed.push((catalog, host.index(catalog)?));
+            indexed.push(index(&mut host, catalog)?);
         }
         let catalogs = indexed.into_boxed_slice();
         if catalogs.len() > u32::MAX as usize {

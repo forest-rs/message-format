@@ -64,8 +64,10 @@ let greeting = formatter.format("welcome", [("name", "Ada")])?;
 
 Load the [`CatalogSet`] once. Each [`CatalogSet::formatter`] searches for
 each message in the requested locale, its CLDR parents and finally the
-source translation. A French translation can supply Canadian French text
-while numbers and dates still use Canadian conventions.
+source translation. Plural rules follow the translation that supplied each
+message. Numbers and dates use the full requested locale. For example,
+an English fallback shown in German can say `1.234 items`, and the same
+fallback shown in Japanese still says `1 item`.
 
 When accepting an override catalog, call [`Formatter::unsupported_functions`]
 to check which function names this build cannot resolve before rendering.

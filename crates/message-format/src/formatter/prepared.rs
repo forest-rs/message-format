@@ -141,7 +141,9 @@ mod tests {
         .unwrap()
         .0;
         let source = Catalog::compile_str("{$name} ({$code})").unwrap();
-        let fr = "fr".parse().unwrap();
+        let fr: crate::Locale = "fr".parse().unwrap();
+        let regional = crate::LocalizedCatalog::new(fr.clone(), regional);
+        let source = crate::LocalizedCatalog::new("en".parse().unwrap(), source);
         let mut fmt = Formatter::from_lookup(
             &fr,
             |locale| (*locale == fr).then_some(&regional),

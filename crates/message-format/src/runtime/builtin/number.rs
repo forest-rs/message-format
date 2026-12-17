@@ -1017,7 +1017,7 @@ pub(super) fn project_resolved_number(
             } else {
                 PluralRuleType::Cardinal
             };
-            let rules = host.plural_rules(kind)?;
+            let rules = host.plural_rules(index, kind)?;
             Ok(index.category_value(resolved_plural_category(number, rules)?))
         }
         NumberSelection::Invalid => Ok(Value::Null),

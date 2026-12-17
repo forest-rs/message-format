@@ -353,6 +353,9 @@ impl PresentationOutput for DirectOutput<'_> {
 #[derive(Debug)]
 pub struct BuiltinHostCatalogIndex {
     by_id: Vec<Option<BuiltinEntry>>,
+    // Untagged catalogs use the host locale. Tagged translations can have
+    // different grammar while sharing all presentation formatters.
+    translation: Option<usize>,
     // Each entry indexes its own contiguous slice of the catalog's options.
     static_options: Vec<StaticOption>,
     // Store one-based IDs so a missing category takes no extra space.
@@ -430,6 +433,7 @@ impl BuiltinHostCatalogIndex {
 
         Ok(Self {
             by_id,
+            translation: None,
             static_options,
             category_pool_ids: if has_numeric_selector {
                 CATEGORY_NAMES.map(|name| NonZeroU32::new(catalog.string_id(name)? + 1))
@@ -528,11 +532,17 @@ impl BuiltinHostCatalogIndex {
 pub struct BuiltinHost {
     locale: Locale,
     direction: Option<FormatDirection>,
-    cardinal_rules: Option<PluralRules>,
-    ordinal_rules: Option<PluralRules>,
+    plurals: PluralCache,
+    translations: Vec<(Locale, PluralCache)>,
     icu_formatters: IcuFormatterCache,
     #[cfg(any(test, feature = "conformance"))]
     conformance: bool,
+}
+
+#[derive(Debug, Default)]
+struct PluralCache {
+    cardinal: Option<PluralRules>,
+    ordinal: Option<PluralRules>,
 }
 
 impl BuiltinHost {
@@ -558,8 +568,8 @@ impl BuiltinHost {
         Ok(Self {
             locale: locale.clone(),
             direction,
-            cardinal_rules: None,
-            ordinal_rules: None,
+            plurals: PluralCache::default(),
+            translations: Vec::new(),
             icu_formatters: IcuFormatterCache::default(),
             #[cfg(any(test, feature = "conformance"))]
             conformance: false,
@@ -578,17 +588,42 @@ impl BuiltinHost {
         Ok(host)
     }
 
+    pub(crate) fn index_translation(
+        &mut self,
+        catalog: &Catalog,
+        locale: &Locale,
+    ) -> Result<BuiltinHostCatalogIndex, FormatError> {
+        let mut index = self.index(catalog)?;
+        if locale.id != self.locale.id {
+            index.translation = Some(self.translations.len());
+            self.translations
+                .push((locale.clone(), PluralCache::default()));
+        }
+        Ok(index)
+    }
+
     #[inline]
-    fn plural_rules(&mut self, kind: PluralRuleType) -> Result<&PluralRules, FormatError> {
+    fn plural_rules(
+        &mut self,
+        index: &BuiltinHostCatalogIndex,
+        kind: PluralRuleType,
+    ) -> Result<&PluralRules, FormatError> {
+        let (locale, cache) = match index.translation {
+            Some(slot) => {
+                let (locale, cache) = &mut self.translations[slot];
+                (&*locale, cache)
+            }
+            None => (&self.locale, &mut self.plurals),
+        };
         let slot = if kind == PluralRuleType::Ordinal {
-            &mut self.ordinal_rules
+            &mut cache.ordinal
         } else {
-            &mut self.cardinal_rules
+            &mut cache.cardinal
         };
         match slot {
             Some(rules) => Ok(rules),
             None => {
-                let rules = PluralRules::try_new((&self.locale).into(), kind.into())
+                let rules = PluralRules::try_new(locale.into(), kind.into())
                     .map_err(|_| implementation_failure(ImplementationFailure::Host))?;
                 Ok(slot.insert(rules))
             }
@@ -875,7 +910,9 @@ impl Host for BuiltinHost {
             && !opts.has_raw_options()
             && let Some(Value::Int(value)) = args.first()
         {
-            let rules = self.plural_rules(kind).map_err(into_host_call_error)?;
+            let rules = self
+                .plural_rules(index, kind)
+                .map_err(into_host_call_error)?;
             return Ok(index.category_value(rules.category_for(*value)));
         }
         if reject_dynamic_select(catalog, opts, on_error) {

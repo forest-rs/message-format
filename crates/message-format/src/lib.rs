@@ -332,13 +332,15 @@ mod tests {
         let source = compile_messages(&[("help", "Fallback"), ("bye", "Bye {$who}")]);
         let requested = locale("pt-MZ");
         let root = locale("und");
+        let und = LocalizedCatalog::new(root.clone(), und);
+        let source = LocalizedCatalog::new(locale("en"), source);
         let mut visited = alloc::vec::Vec::new();
         let mut fmt = Formatter::from_lookup(
             &requested,
             |tag| {
                 visited.push(tag.clone());
                 if *tag == pt.locale {
-                    Some(&pt.catalog)
+                    Some(&pt)
                 } else {
                     (*tag == root).then_some(&und)
                 }
@@ -359,21 +361,71 @@ mod tests {
 
     #[cfg(feature = "compile")]
     #[test]
-    fn source_fallback_uses_requested_plural_rules() {
-        let source =
-            Catalog::compile_str(".input {$n :number} .match $n one {{singular}} * {{other}}")
-                .unwrap();
-        let mut args = MessageArgs::new();
-        args.insert("n", 1);
-        for (tag, expected) in [
-            ("en-US", "singular"),
-            ("ja-JP", "other"),
-            ("und", "other"),
-            ("qaa", "other"),
+    fn source_fallback_uses_english_grammar_and_requested_presentation() {
+        let source = localized(
+            "en",
+            ".input {$n :number} .match $n one {{{$n} item}} * {{{$n} items}}",
+        );
+        let set = CatalogSet::new(&locale("en"), [source]).unwrap();
+        for (tag, n, expected) in [
+            ("en", 1, "1 item"),
+            ("ja-JP", 1, "1 item"),
+            ("fr", 0, "0 items"),
+            ("de", 1234, "1.234 items"),
         ] {
-            let mut fmt =
-                Formatter::from_lookup(&locale(tag), |_| None, Some(&source)).expect("formatter");
-            assert_eq!(fmt.format_args("main", &args).unwrap(), expected, "{tag}");
+            let mut fmt = set.formatter(&locale(tag)).unwrap();
+            assert_eq!(fmt.format("main", [("n", n)]).unwrap(), expected, "{tag}");
+        }
+    }
+
+    #[cfg(feature = "compile")]
+    #[test]
+    fn alias_uses_the_returned_translation_language() {
+        let english = localized(
+            "en",
+            ".input {$n :number} .match $n one {{one}} * {{other}}",
+        );
+        let requested = locale("ja");
+        let mut fmt = Formatter::from_lookup(
+            &requested,
+            |tag| (*tag == requested).then_some(&english),
+            None,
+        )
+        .unwrap();
+        assert_eq!(fmt.format("main", [("n", 1)]).unwrap(), "one");
+        let mut direct = english.formatter(&requested).unwrap();
+        assert_eq!(direct.format("main", [("n", 1)]).unwrap(), "one");
+    }
+
+    #[cfg(feature = "compile")]
+    #[test]
+    fn plural_rules_follow_each_message_in_the_same_formatter() {
+        let cardinal = ".input {$n :number} .match $n one {{one}} * {{other}}";
+        let ordinal = ".input {$n :number select=ordinal} .match $n two {{two}} * {{other}}";
+        let set = CatalogSet::new(
+            &locale("en"),
+            [
+                LocalizedCatalog::new(
+                    locale("en"),
+                    compile_messages(&[("source", cardinal), ("rank", ordinal)]),
+                ),
+                LocalizedCatalog::new(
+                    locale("fr"),
+                    compile_messages(&[("local", cardinal), ("rang", ordinal)]),
+                ),
+            ],
+        )
+        .unwrap();
+        let mut fmt = set.formatter(&locale("fr-CA")).unwrap();
+        let source = fmt.prepare("source", ["n"]).unwrap();
+        let rank = fmt.resolve("rank").unwrap();
+        let mut args = MessageArgs::new();
+        args.insert("n", 2);
+        for _ in 0..2 {
+            assert_eq!(fmt.format("local", [("n", 0)]).unwrap(), "one");
+            assert_eq!(source.format(&mut fmt, &[0.into()]).unwrap(), "other");
+            assert_eq!(fmt.format("rang", [("n", 2)]).unwrap(), "other");
+            assert_eq!(fmt.format_resolved(rank, &args).unwrap(), "two");
         }
     }
 
@@ -385,7 +437,7 @@ mod tests {
             let locale = locale(tag);
             for mut fmt in [
                 set.formatter(&locale).unwrap(),
-                set.source().formatter(&locale).unwrap(),
+                set.source().catalog.formatter(&locale).unwrap(),
             ] {
                 let text = fmt.format("main", [("n", 1234)]).unwrap();
                 assert_eq!(
@@ -438,7 +490,7 @@ mod tests {
     #[cfg(feature = "compile")]
     #[test]
     fn borrowed_lookup_keeps_requested_number_format_on_source_fallback() {
-        let source = Catalog::compile_str("Price {$amount :number}").unwrap();
+        let source = localized("en", "Price {$amount :number}");
         let mut fmt = Formatter::from_lookup(&locale("de-DE"), |_| None, Some(&source)).unwrap();
         let mut args = MessageArgs::new();
         args.insert("amount", 12345_i64);

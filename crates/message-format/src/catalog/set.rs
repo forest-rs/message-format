@@ -124,22 +124,19 @@ impl CatalogSet {
     /// Look up an exact locale without fallback. Use with
     /// `Formatter::from_lookup` for application-specific aliases.
     #[must_use]
-    pub fn get(&self, locale: &Locale) -> Option<&Catalog> {
-        self.catalogs
-            .iter()
-            .find(|entry| entry.locale == *locale)
-            .map(|entry| &entry.catalog)
+    pub fn get(&self, locale: &Locale) -> Option<&LocalizedCatalog> {
+        self.catalogs.iter().find(|entry| entry.locale == *locale)
     }
 
     /// The catalog used when the requested locales lack a message.
     #[must_use]
-    pub fn source(&self) -> &Catalog {
-        &self.catalogs[self.source].catalog
+    pub fn source(&self) -> &LocalizedCatalog {
+        &self.catalogs[self.source]
     }
 
     /// Search the CLDR fallback chain for each message, then the source
-    /// catalog if it was not already visited. Numbers and dates still use
-    /// the requested locale's fallback chain.
+    /// catalog if it was not already visited. The selected translation controls
+    /// cardinal and ordinal plurals. Numbers and dates use the requested locale.
     #[cfg(feature = "icu")]
     pub fn formatter(&self, locale: &Locale) -> Result<Formatter<'_>, FormatError> {
         Formatter::from_lookup(locale, |candidate| self.get(candidate), Some(self.source()))
@@ -195,11 +192,11 @@ mod tests {
             panic!("expected two authored locales")
         };
         assert_eq!(first.locale, "fr".parse::<Locale>().unwrap());
-        assert!(core::ptr::eq(&second.catalog, set.source()));
-        assert!(set.source().contains("price"));
-        assert!(!set.source().contains("missing"));
+        assert!(core::ptr::eq(second, set.source()));
+        assert!(set.source().catalog.contains("price"));
+        assert!(!set.source().catalog.contains("missing"));
         assert_eq!(
-            set.source().message_ids().collect::<Vec<_>>(),
+            set.source().catalog.message_ids().collect::<Vec<_>>(),
             ["greeting", "price"]
         );
         assert!(set.get(&"und".parse().unwrap()).is_none());

@@ -58,6 +58,11 @@ The latest release notes for `message-format` are for [0.1.0](#010-2026-12-14).
   duplicate locales. For fallible loaders, fetch the catalogs first and use
   `Formatter::from_lookup` to borrow them without an implicit source.
   `CatalogBundle::from_lookup` and `LookupError` have been removed.
+- `Formatter::from_lookup` takes borrowed `LocalizedCatalog` entries for both
+  lookup and fallback. `CatalogSet::get` and `source` return those entries.
+  Use `.catalog` for the underlying catalog. Plural rules follow the matched
+  translation. Number and date presentation honors the requested locale and
+  its Unicode extensions. For one translation use `LocalizedCatalog::formatter`.
 - Use `Catalog::message_ids` and `Catalog::contains` for coverage checks.
 
 ## [0.1.0][] (2026-12-14)

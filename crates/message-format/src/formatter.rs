@@ -5,7 +5,10 @@ use alloc::{string::String, vec::Vec};
 
 use icu_locale_core::Locale;
 
-use crate::{Catalog, DiagnosticsSink, FormatError, FormatSink, MessageArgs, Value, runtime};
+use crate::{
+    Catalog, DiagnosticsSink, FormatError, FormatSink, LocalizedCatalog, MessageArgs, Value,
+    runtime,
+};
 
 mod prepared;
 pub use prepared::PreparedMessage;
@@ -80,8 +83,9 @@ impl<'a> Formatter<'a> {
     /// searched last unless lookup already returned that same catalog.
     ///
     /// Only the catalogs are borrowed. Reuse the formatter across calls.
-    /// Numbers and dates follow the requested locale's fallback chain even
-    /// when a message comes from the application's fallback catalog.
+    /// The returned [`LocalizedCatalog`] supplies the plural rules, even if
+    /// lookup maps a candidate to an alias. Numbers and dates use the full
+    /// requested locale, including Unicode extensions.
     /// Use [`crate::CatalogSet::formatter`] for the usual source fallback.
     ///
     /// # Errors
@@ -93,11 +97,11 @@ impl<'a> Formatter<'a> {
     /// ```
     /// # #[cfg(feature = "compile")]
     /// # {
-    /// use message_format::{Catalog, Locale, MessageArgs, Formatter};
+    /// use message_format::{Catalog, Locale, LocalizedCatalog, MessageArgs, Formatter};
     ///
     /// let fr: Locale = "fr".parse().unwrap();
-    /// let french = Catalog::compile_str("Bonjour !").unwrap();
-    /// let source = Catalog::compile_str("Hello!").unwrap();
+    /// let french = LocalizedCatalog::new(fr.clone(), Catalog::compile_str("Bonjour !").unwrap());
+    /// let source = LocalizedCatalog::new("en".parse().unwrap(), Catalog::compile_str("Hello!").unwrap());
     /// let mut fmt = Formatter::from_lookup(
     ///     &"fr-CA".parse().unwrap(),
     ///     |tag| (*tag == fr).then_some(&french),
@@ -108,8 +112,8 @@ impl<'a> Formatter<'a> {
     /// ```
     pub fn from_lookup(
         locale: &Locale,
-        mut lookup: impl FnMut(&Locale) -> Option<&'a Catalog>,
-        mut fallback: Option<&'a Catalog>,
+        mut lookup: impl FnMut(&Locale) -> Option<&'a LocalizedCatalog>,
+        mut fallback: Option<&'a LocalizedCatalog>,
     ) -> Result<Self, FormatError> {
         // Fallback candidates are translation keys. The original locale
         // carries presentation preferences that lookup can discard.
@@ -126,7 +130,19 @@ impl<'a> Formatter<'a> {
         if catalogs.is_empty() {
             return Err(FormatError::Trap(runtime::Trap::MissingLocaleCatalog));
         }
-        Self::new(catalogs, locale)
+        Self::localized(catalogs, locale)
+    }
+
+    pub(crate) fn localized(
+        catalogs: impl IntoIterator<Item = &'a LocalizedCatalog>,
+        locale: &Locale,
+    ) -> Result<Self, FormatError> {
+        let host = alloc::boxed::Box::new(runtime::BuiltinHost::new(locale)?);
+        let inner = runtime::MultiFormatter::new_with_index(catalogs, host, |host, entry| {
+            let index = host.index_translation(&entry.catalog, &entry.locale)?;
+            Ok((&entry.catalog, index))
+        })?;
+        Ok(Self { inner })
     }
 
     pub(crate) fn new(
@@ -374,7 +390,9 @@ mod tests {
     fn check_all_bound_catalogs_without_rendering_or_changing_fallback() {
         let primary = Catalog::compile_str("{$x :z} {$y :z option=1}").unwrap();
         let fallback = Catalog::compile_str("{$x :z} {$x :app:missing} {$n :number}").unwrap();
-        let locale = "en".parse().unwrap();
+        let locale: Locale = "en".parse().unwrap();
+        let primary = LocalizedCatalog::new(locale.clone(), primary);
+        let fallback = LocalizedCatalog::new("fr".parse().unwrap(), fallback);
         let mut formatter = Formatter::from_lookup(
             &locale,
             |tag| (*tag == locale).then_some(&primary),
