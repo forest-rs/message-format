@@ -8,7 +8,7 @@ use crate::{Decimal, runtime};
 /// A message argument independent of any catalog.
 #[cfg_attr(
     feature = "icu",
-    doc = "Use it with [`crate::Formatter::format`], [`crate::MessageArgs`] or [`crate::PreparedMessage::format`]."
+    doc = "Use it with [`Formatter::format`](crate::Formatter::format), [`MessageArgs`](crate::MessageArgs) or [`PreparedMessage::format`](crate::PreparedMessage::format)."
 )]
 ///
 /// Pass individual strings, booleans, integers, floats or decimals directly
@@ -30,7 +30,7 @@ use crate::{Decimal, runtime};
 /// strings when their digits must appear unchanged.
 /// Use [`Self::into_owned`] to retain an argument after its input expires.
 ///
-/// The low-level [`crate::host::Value`] used by hosts can also contain
+/// The low-level [`host::Value`](crate::host::Value) used by hosts can also contain
 /// references into a specific catalog.
 ///
 /// ```compile_fail

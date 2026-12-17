@@ -52,16 +52,17 @@ pub type OwnedValue = Value<'static>;
 /// A message argument or the result of evaluating an expression.
 ///
 /// Use this type with custom hosts and runtime arguments. Application
-/// formatters take catalog-independent [`crate::Value`] inputs.
+/// formatters take catalog-independent [`message_format::Value`](crate::Value) inputs.
 /// Match the operands your function accepts and report
-/// [`crate::MessageFunctionError::BadOperand`] for unsupported values.
+/// [`MessageFunctionError::BadOperand`](crate::MessageFunctionError::BadOperand) for
+/// unsupported values.
 ///
 /// [`Value::from`] borrows a `&str` and takes ownership of a `String`.
 /// Use [`Self::into_owned`] to keep a value beyond its input's lifetime.
 ///
 /// `Value::Float` is used for locale-aware default interpolation paths.
 /// [`Value::Number`] can also originate directly from an owned or borrowed
-/// [`crate::Decimal`] parameter. Direct decimal parameters retain
+/// [`Decimal`] parameter. Direct decimal parameters retain
 /// their sign, magnitude, and trailing zeros.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
@@ -99,7 +100,7 @@ pub enum Value<'a> {
         len: u32,
     },
     /// A number resolved by a built-in numeric function or created from a
-    /// direct [`crate::Decimal`] parameter.
+    /// direct [`Decimal`] parameter.
     Number(ResolvedNumber),
     /// A resolved formatter value that retains its semantic source for a
     /// subsequent annotation while exposing its formatted presentation.
@@ -116,7 +117,7 @@ pub enum Value<'a> {
 /// Stored presentation carried by [`Value::Formatted`].
 ///
 /// When a host receives this operand, [`Self::text`] gives the localized
-/// text. For parts during rendering see [`crate::parts::FormattedValue`].
+/// text. For parts during rendering see [`parts::FormattedValue`](crate::parts::FormattedValue).
 #[derive(Debug, Clone, PartialEq)]
 pub struct ResolvedFormatted {
     pub(crate) source: OwnedValue,

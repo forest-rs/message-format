@@ -9,7 +9,8 @@ use crate::compiler::semantic::SourceSpan;
 
 /// Compiler errors for parse and lowering failures.
 ///
-/// Handle errors from [`crate::compiler::compile_str`] with [`Self::render_with_source`]
+/// Handle errors from [`compiler::compile_str`](crate::compiler::compile_str) with
+/// [`Self::render_with_source`]
 /// or inspect [`Self::diagnostic_context`] for editor integration.
 #[derive(Debug)]
 #[non_exhaustive]

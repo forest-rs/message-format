@@ -83,11 +83,11 @@ impl StringPool {
     }
 }
 
-/// A verified program for a custom [`crate::host::Host`].
+/// A verified program for a custom [`host::Host`](crate::host::Host).
 ///
 /// Load embedded bytes with [`Self::from_static`] or owned bytes with
 /// [`Self::from_vec`]. The host controls locale selection. For translations
-/// with an authored language, load the same bytes as a [`crate::Catalog`].
+/// with an authored language, load the same bytes as a [`Catalog`](crate::Catalog).
 #[derive(Debug, Clone)]
 pub struct Program {
     bytes: Cow<'static, [u8]>,

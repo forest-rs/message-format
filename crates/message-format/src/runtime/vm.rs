@@ -333,8 +333,9 @@ pub trait Host {
 
     /// Pre-compute catalog-specific data for this host.
     ///
-    /// Called once by [`crate::host::Executor::new`] and stored for the lifetime of the
-    /// formatter.  Implementations that do not need catalog data should use
+    /// Called once by [`host::Executor::new`](crate::host::Executor::new) and stored for
+    /// the lifetime of the executor. Implementations that do not need catalog
+    /// data should use
     /// `type CatalogIndex = ();` and return `Ok(())`.
     fn index(&mut self, catalog: &Program) -> Result<Self::CatalogIndex, FormatError>;
 
@@ -580,7 +581,7 @@ impl<H: Host + ?Sized> Host for Box<H> {
     }
 }
 
-/// Pass to [`crate::host::Executor::new`] to render text, arguments and
+/// Pass to [`host::Executor::new`](crate::host::Executor::new) to render text, arguments and
 /// markup without registering functions. Function calls report
 /// [`FormatError::UnknownFunction`].
 #[derive(Debug, Default)]
@@ -617,7 +618,8 @@ impl Host for NoopHost {
 
 /// Wrapper that turns a closure into a [`Host`] with no catalog index.
 ///
-/// Pass to [`crate::host::Executor::new`] for a host that only needs [`Host::call`].
+/// Pass to [`host::Executor::new`](crate::host::Executor::new) for a host that only needs
+/// [`Host::call`].
 #[expect(missing_debug_implementations, reason = "Can't Debug an FnMut")]
 pub struct HostFn<F>(pub F)
 where
@@ -672,9 +674,9 @@ pub trait ExpressionWriter {
 ///
 #[cfg_attr(
     feature = "icu",
-    doc = "Pass a sink to [`crate::Formatter::stream_to`] with named arguments or [`crate::PreparedMessage::stream_to`] with positional values."
+    doc = "Pass a sink to [`Formatter::stream_to`](crate::Formatter::stream_to) with named arguments or [`PreparedMessage::stream_to`](crate::PreparedMessage::stream_to) with positional values."
 )]
-/// With a custom host, use [`crate::host::Executor::stream_to`].
+/// With a custom host, use [`host::Executor::stream_to`](crate::host::Executor::stream_to).
 ///
 /// Return `true` from [`Self::wants_structured_output`] and override
 /// [`Self::formatted_value`] to inspect localized fields. See [`FormatField`]
@@ -1219,7 +1221,7 @@ pub struct FormatOption<'a> {
 /// [`Self::record`] to process each diagnostic as it arrives.
 #[cfg_attr(
     feature = "icu",
-    doc = "See [`crate::Formatter::stream_to`] for an example."
+    doc = "See [`Formatter::stream_to`](crate::Formatter::stream_to) for an example."
 )]
 pub trait DiagnosticsSink {
     /// Record an error into the diagnostics sink.

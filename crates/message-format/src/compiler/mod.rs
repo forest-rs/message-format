@@ -102,7 +102,7 @@
 //!
 //! The compiler owns source parsing, semantic analysis, lowering, and catalog
 //! emission. The executable catalog schema it targets lives in
-//! [`crate::host::bytecode`], which is also used by the runtime
+//! [`host::bytecode`](crate::host::bytecode), which is also used by the runtime
 //! verifier and VM.
 
 pub use compile::{

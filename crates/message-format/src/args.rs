@@ -27,7 +27,8 @@ pub const NO_ARGS: [(&str, Value<'static>); 0] = [];
 /// Reusable named arguments for application messages.
 ///
 /// Populate with [`Self::insert`] and pass by reference to
-/// [`crate::Formatter::format`] or [`crate::Formatter::stream_to`].
+/// [`Formatter::format`](crate::Formatter::format) or
+/// [`Formatter::stream_to`](crate::Formatter::stream_to).
 /// Pass a `&str` to borrow its text or move a `String` into the buffer.
 /// Names are owned. The formatter borrows values for each call, so the
 /// same buffer works with multiple messages.
@@ -41,7 +42,7 @@ pub const NO_ARGS: [(&str, Value<'static>); 0] = [];
 /// args.push("order", String::from("A7"));
 /// ```
 ///
-/// Unlike [`crate::host::MessageArgs`], this type is not bound to one concrete
+/// Unlike [`host::MessageArgs`](crate::host::MessageArgs), this type is not bound to one concrete
 /// runtime catalog. Names are resolved against the active catalog of the
 /// formatter, including when a translation comes from a fallback locale.
 ///
@@ -52,9 +53,10 @@ pub const NO_ARGS: [(&str, Value<'static>); 0] = [];
 /// Extra names are ignored. Missing inputs produce a diagnostic when the
 /// message uses them.
 ///
-/// [`crate::Decimal`] arguments may be inserted by value or by
+/// [`Decimal`](crate::Decimal) arguments may be inserted by value or by
 /// reference. Their scale and sign are preserved, including trailing zeros,
-/// for formatting, [`crate::host::ResolvedNumber::text`], and plural operands.
+/// for formatting, [`host::ResolvedNumber::text`](crate::host::ResolvedNumber::text), and
+/// plural operands.
 /// Numeric exact selection instead compares against the value's canonical
 /// plain-decimal serialization, so `1.00` selects the key `1`, not `1.00`:
 ///
@@ -197,7 +199,8 @@ impl<K: AsRef<str>> runtime::Args for BoundArgs<'_, K> {
     }
 }
 
-/// Named inputs to [`crate::Formatter::format`] and [`crate::ResolvedMessage::format`].
+/// Named inputs to [`Formatter::format`](crate::Formatter::format) and
+/// [`ResolvedMessage::format`](crate::ResolvedMessage::format).
 ///
 /// Pass an array or iterator of `(&str, value)` pairs, a borrowed [`MessageArgs`]
 /// buffer, or [`NO_ARGS`]. For mixed types convert each value to [`Value`].

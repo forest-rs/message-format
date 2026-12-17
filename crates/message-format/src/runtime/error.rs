@@ -8,8 +8,9 @@ use core::{error::Error, fmt};
 
 use crate::runtime::schema::Opcode;
 
-/// A loading error from [`crate::Catalog::from_static`], [`crate::Catalog::from_vec`]
-/// or [`crate::Catalog::from_bytes`]. The catalog cannot be used until the
+/// A loading error from [`Catalog::from_static`](crate::Catalog::from_static),
+/// [`Catalog::from_vec`](crate::Catalog::from_vec)
+/// or [`Catalog::from_bytes`](crate::Catalog::from_bytes). The catalog cannot be used until the
 /// supplied bytes pass verification.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -142,7 +143,7 @@ pub enum CatalogError {
 
 /// The cause of a [`FormatError::Function`] diagnostic.
 ///
-/// A [`crate::host::Host`] can report one through its error callback
+/// A [`host::Host`](crate::host::Host) can report one through its error callback
 /// or return [`HostCallError::Function`] if the function cannot produce a value.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -205,11 +206,12 @@ pub enum HostCallError {
 
 /// An error resolving or rendering a message.
 ///
-/// A [`crate::parts::DiagnosticsSink`] receives recoverable errors during streaming.
+/// A [`parts::DiagnosticsSink`](crate::parts::DiagnosticsSink) receives recoverable errors
+/// during streaming.
 /// Fatal errors stop execution and are returned directly.
 #[cfg_attr(
     feature = "icu",
-    doc = "Use [`crate::Formatter::format`] to reject incomplete output or [`crate::Formatter::stream_to`] to keep text and diagnostics together."
+    doc = "Use [`Formatter::format`](crate::Formatter::format) to reject incomplete output or [`Formatter::stream_to`](crate::Formatter::stream_to) to keep text and diagnostics together."
 )]
 ///
 /// Handle the cases that need specific recovery and keep a catch-all arm

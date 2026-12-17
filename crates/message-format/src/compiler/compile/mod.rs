@@ -59,7 +59,7 @@ pub enum LiteralDeduplication {
 
 /// Compile-time behavior options.
 ///
-/// Pass to [`CatalogBuilder::with_options`] or [`crate::compiler::compile()`].
+/// Pass to [`CatalogBuilder::with_options`] or [`compiler::compile()`](fn@crate::compiler::compile).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CompileOptions {
     /// Apply Unicode's default bidirectional isolation strategy to placeholders.
@@ -165,7 +165,7 @@ pub struct LiteralStats {
 /// Compiled catalog plus optional provenance sidecar data.
 ///
 /// Get it from [`CompileReport::into_result`]. Write [`Self::bytes`] to a file
-/// or load them with [`crate::Catalog::from_vec`].
+/// or load them with [`Catalog::from_vec`](crate::Catalog::from_vec).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CompiledCatalog {
     /// Encoded binary catalog payload.

@@ -88,11 +88,12 @@ impl<'a> ResolvedMessage<'a> {
 /// Reusable formatter that resolves messages across one or more catalogs.
 ///
 /// Create one with [`Catalog::formatter`] for one locale or
-/// [`crate::CatalogSet::formatter`] for per-message translation fallback.
+/// [`CatalogSet::formatter`](crate::CatalogSet::formatter) for per-message translation fallback.
 ///
 /// Use [`Self::format`] with name/value pairs or a
-/// reusable [`crate::MessageArgs`] buffer. For repeated calls, [`Self::resolve`] caches
-/// the message lookup and [`Self::prepare`] also binds the argument names.
+/// reusable [`MessageArgs`](crate::MessageArgs) buffer. For repeated calls,
+/// [`Self::resolve`] caches the message lookup and [`Self::prepare`] also
+/// binds the argument names.
 ///
 /// Each message uses the first catalog that contains its ID. This locale
 /// fallback applies to all methods. String methods return the first diagnostic
@@ -119,11 +120,11 @@ impl<'a> Formatter<'a> {
     /// The returned [`Catalog`] supplies the plural rules, even if
     /// lookup maps a candidate to an alias. Numbers and dates use the full
     /// requested locale, including Unicode extensions.
-    /// Use [`crate::CatalogSet::formatter`] for the usual source fallback.
+    /// Use [`CatalogSet::formatter`](crate::CatalogSet::formatter) for the usual source fallback.
     ///
     /// # Errors
     ///
-    /// Returns [`crate::host::Trap::MissingLocaleCatalog`] inside
+    /// Returns [`host::Trap::MissingLocaleCatalog`](crate::host::Trap::MissingLocaleCatalog) inside
     /// [`FormatError::Trap`] if no catalog is available. Host
     /// creation and catalog indexing errors are propagated.
     ///
@@ -253,8 +254,8 @@ impl<'a> Formatter<'a> {
 
     /// Format a message by ID with named [`Arguments`].
     ///
-    /// Pass an array, iterator or borrowed [`crate::MessageArgs`] buffer.
-    /// For mixed types, convert values to [`crate::Value`].
+    /// Pass an array, iterator or borrowed [`MessageArgs`](crate::MessageArgs) buffer.
+    /// For mixed types, convert values to [`Value`](crate::Value).
     /// Extra names are ignored. The last occurrence of a name wins, including
     /// canonically equivalent Unicode spellings. The first diagnostic discards
     /// partial text and becomes an error. To keep fallback text, use
@@ -281,7 +282,7 @@ impl<'a> Formatter<'a> {
     /// Stream a message by ID, keeping placeholders on recoverable errors.
     ///
     /// Pass a [`DiagnosticsSink`] to capture those errors. A fatal error may
-    /// leave partial output. See [`crate::parts`] for structured output and
+    /// leave partial output. See [`parts`](crate::parts) for structured output and
     /// [`ResolvedMessage::stream_to`] for an example with diagnostics.
     pub fn stream_to<S: FormatSink + ?Sized>(
         &mut self,

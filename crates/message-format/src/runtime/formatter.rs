@@ -55,7 +55,7 @@ impl<'a, H: Host> Executor<'a, H> {
     /// selection to the host.
     #[cfg_attr(
         feature = "icu",
-        doc = "A shared [`crate::host::BuiltinHost`] uses its own plural rules for every catalog. For language fallback with per-translation plurals, use [`crate::CatalogSet::formatter`]."
+        doc = "A shared [`host::BuiltinHost`](crate::host::BuiltinHost) uses its own plural rules for every catalog. For language fallback with per-translation plurals, use [`CatalogSet::formatter`](crate::CatalogSet::formatter)."
     )]
     pub fn from_catalogs(
         catalogs: impl IntoIterator<Item = &'a Program>,

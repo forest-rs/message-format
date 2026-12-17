@@ -38,7 +38,7 @@ extern crate std;
 
 /// Exact decimal argument for [`Value`]. Parse a decimal string to preserve
 /// visible fractional digits, including trailing zeros.
-#[doc(no_inline)]
+#[doc(inline)]
 pub use fixed_decimal::Decimal;
 pub use icu_locale_core::{Locale, locale};
 // The dependency selects ICU4X's thread-safe data representation.

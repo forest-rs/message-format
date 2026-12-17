@@ -449,11 +449,13 @@ impl BuiltinHostCatalogIndex {
 
 /// Built-in host implementation for a subset of MF2 default functions.
 ///
-/// Pass [`Self::new`]'s result to [`crate::host::Executor::new`] to use
+/// Pass [`Self::new`]'s result to [`host::Executor::new`](crate::host::Executor::new) to use
 /// these functions with runtime arguments. The host locale controls both
-/// plural selection and presentation, even when [`crate::host::Executor::from_catalogs`]
+/// plural selection and presentation, even when
+/// [`host::Executor::from_catalogs`](crate::host::Executor::from_catalogs)
 /// searches several catalogs. For translations in different languages use
-/// [`crate::CatalogSet::formatter`] to select plurals in each message's language.
+/// [`CatalogSet::formatter`](crate::CatalogSet::formatter) to select plurals
+/// in each message's language.
 ///
 /// # Direction and isolation
 ///

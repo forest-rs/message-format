@@ -3,15 +3,17 @@
 
 //! Internal compiler semantic model used between frontend analysis and lowering.
 //!
-//! For structured input, start with [`Message::builder`](crate::compiler::semantic::Message::builder). These types follow
+//! For structured input, start with
+//! [`Message::builder`](crate::compiler::semantic::Message::builder). These types follow
 //! the compiler's internal representation and may change with it. For MF2
-//! text in resource files, use [`crate::compiler::ResourceInput`].
+//! text in resource files, use [`compiler::ResourceInput`](crate::compiler::ResourceInput).
 
 use alloc::{boxed::Box, string::String, vec::Vec};
 
 /// Parsed catalog message definition.
 ///
-/// Construct with [`Self::builder`] and pass to [`crate::compiler::CatalogBuilder::add_message`].
+/// Construct with [`Self::builder`] and pass to
+/// [`CatalogBuilder::add_message`](crate::compiler::CatalogBuilder::add_message).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Message {
     /// Stable message id.
@@ -33,7 +35,8 @@ impl Message {
     /// Start building one structured semantic message.
     ///
     /// Use this for generated messages whose parts are already known.
-    /// To parse MF2 text, use [`crate::compiler::CatalogBuilder::add_input`].
+    /// To parse MF2 text, use
+    /// [`CatalogBuilder::add_input`](crate::compiler::CatalogBuilder::add_input).
     #[must_use]
     pub fn builder(id: impl Into<String>) -> MessageBuilder {
         MessageBuilder::new(id)
@@ -673,13 +676,16 @@ impl SelectArm {
 
 /// Stable source-table id for compiler provenance.
 ///
-/// Use the ID from [`crate::compiler::CatalogBuilder::register_source`] in [`SourceSpan::source_id`].
+/// Use the ID from
+/// [`CatalogBuilder::register_source`](crate::compiler::CatalogBuilder::register_source) in
+/// [`SourceSpan::source_id`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct SourceId(pub u32);
 
 /// Logical kind of source material contributing to a compiled catalog.
 ///
-/// Pass to [`crate::compiler::ResourceInput::new`] to label the source in diagnostics.
+/// Pass to [`ResourceInput::new`](crate::compiler::ResourceInput::new) to label the
+/// source in diagnostics.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SourceKind {
     /// `MessageFormat` source text.
@@ -696,7 +702,8 @@ pub enum SourceKind {
 
 /// One registered source in a compiler source table.
 ///
-/// Find the entry in [`crate::compiler::SourceMap::sources`] matching [`SourceSpan::source_id`].
+/// Find the entry in [`SourceMap::sources`](crate::compiler::SourceMap::sources) matching
+/// [`SourceSpan::source_id`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SourceInfo {
     /// Stable source id used by spans.
@@ -709,7 +716,8 @@ pub struct SourceInfo {
 
 /// Optional source provenance for one semantic message.
 ///
-/// Attach with [`MessageBuilder::origin`] or read from [`crate::compiler::MessageSource::origin`].
+/// Attach with [`MessageBuilder::origin`] or read from
+/// [`MessageSource::origin`](crate::compiler::MessageSource::origin).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SourceSpan {
     /// Source-table entry containing this span.

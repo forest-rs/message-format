@@ -3,10 +3,10 @@
 
 //! Supply custom functions or run verified messages without ICU.
 //!
-//! For localized application messages, start with [`crate::Catalog`]. Use
+//! For localized application messages, start with [`Catalog`](crate::Catalog). Use
 //! [`Program`] here when the [`Host`] controls function behavior and locale
-//! policy. If you already loaded translations with [`crate::include_catalogs!`],
-//! borrow [`crate::Catalog::program`] from the selected catalog. The executor
+//! policy. If you already loaded translations with [`include_catalogs!`](crate::include_catalogs!),
+//! borrow [`Catalog::program`](crate::Catalog::program) from the selected catalog. The executor
 //! searches only the programs you supply, in order. It does not inherit a
 //! catalog set's locale fallback or per-translation plural rules.
 //!
@@ -52,9 +52,9 @@
 //! [`FunctionOptions::was_unresolved`] distinguishes an unresolved variable.
 //! Callbacks may borrow input text but must return an [`OwnedValue`].
 //!
-//! [`Executor::stream_to`] sends events to a [`crate::parts::FormatSink`].
+//! [`Executor::stream_to`] sends events to a [`parts::FormatSink`](crate::parts::FormatSink).
 //! Pass a diagnostics sink to keep recoverable errors alongside the output.
-//! A fatal [`crate::FormatError`] stops execution.
+//! A fatal [`FormatError`](crate::FormatError) stops execution.
 
 #[cfg(any(test, feature = "conformance"))]
 #[doc(inline)]

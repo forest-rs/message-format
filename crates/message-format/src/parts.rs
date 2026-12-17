@@ -7,7 +7,7 @@
 //! already implements the trait if you only need text and diagnostics.
 #![cfg_attr(
     feature = "icu",
-    doc = "Pass the sink to [`crate::Formatter::stream_to`] or [`crate::PreparedMessage::stream_to`]."
+    doc = "Pass the sink to [`Formatter::stream_to`](crate::Formatter::stream_to) or [`PreparedMessage::stream_to`](crate::PreparedMessage::stream_to)."
 )]
 //!
 //! - **Rich text** — Handle literals and expressions separately. Override

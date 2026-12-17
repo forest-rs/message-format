@@ -59,10 +59,11 @@ impl Catalog {
         &self.locale
     }
 
-    /// Borrow the verified [`crate::host::Program`] for custom execution or inspection.
+    /// Borrow the verified [`host::Program`](crate::host::Program)
+    /// for custom execution or inspection.
     ///
-    /// Pass it to [`crate::host::Executor::new`] without copying or decoding the
-    /// bytes again. A program has no language tag. The host controls plural
+    /// Pass it to [`host::Executor::new`](crate::host::Executor::new) without copying
+    /// or decoding the bytes again. A program has no language tag. The host controls plural
     /// selection and number formatting, so supply [`Self::locale`] to the host
     /// when it should follow this translation.
     ///

@@ -31,7 +31,7 @@ macro_rules! include_catalogs {
 
 /// A reusable set of translations with a required source catalog.
 ///
-/// Load embedded translations with [`crate::include_catalogs!`] or
+/// Load embedded translations with [`include_catalogs!`](crate::include_catalogs!) or
 /// [`Self::from_static`]. Use [`Self::new`] with decoded [`Catalog`] entries.
 #[cfg_attr(
     feature = "icu",

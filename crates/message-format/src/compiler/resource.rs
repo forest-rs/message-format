@@ -100,7 +100,7 @@ impl ResourceSpan {
 /// One logical resource/container source contributing named MF2 message bodies.
 ///
 /// Group [`MessageResource`] entries with [`Self::resource`], then pass the input
-/// to [`crate::compiler::CatalogBuilder::add_resource_input`].
+/// to [`CatalogBuilder::add_resource_input`](crate::compiler::CatalogBuilder::add_resource_input).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResourceInput {
     /// Human-facing display name or path for the container source.
