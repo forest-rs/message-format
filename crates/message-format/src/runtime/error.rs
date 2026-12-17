@@ -178,6 +178,7 @@ pub enum UnsupportedOperation {
 
 /// Host-specific cause carried by [`MessageFunctionError::Implementation`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ImplementationFailure {
     /// A host-provided function failed for implementation-defined reasons.
     Host,
@@ -191,6 +192,7 @@ pub enum ImplementationFailure {
 
 /// Errors returned by [`Host`](crate::host::Host) callback implementations.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum HostCallError {
     /// A host function id is unknown.
     UnknownFunction {
@@ -267,6 +269,7 @@ pub enum FormatError {
 
 /// Cause of [`FormatError::Trap`] during formatter setup or execution.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Trap {
     /// Builtin locale data could not be loaded.
     UnsupportedLocale,

@@ -822,7 +822,9 @@ pub trait FormatSink {
 ///
 /// Match it in [`FormatSink::formatted_value`] to style a whole number or
 /// date. To distinguish parts within that value, use [`FormatFieldKind`].
+/// For unfamiliar kinds, display [`FormattedValue::value`] without special styling.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum FormattedValueKind {
     /// A string value.
     String,

@@ -53,6 +53,8 @@ pub type OwnedValue = Value<'static>;
 ///
 /// Use this type with custom hosts and runtime arguments. Application
 /// formatters take catalog-independent [`crate::Value`] inputs.
+/// Match the operands your function accepts and report
+/// [`crate::MessageFunctionError::BadOperand`] for unsupported values.
 ///
 /// [`Value::from`] borrows a `&str` and takes ownership of a `String`.
 /// Use [`Self::into_owned`] to keep a value beyond its input's lifetime.
@@ -62,6 +64,7 @@ pub type OwnedValue = Value<'static>;
 /// [`fixed_decimal::Decimal`] parameter. Direct decimal parameters retain
 /// their sign, magnitude, and trailing zeros.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub enum Value<'a> {
     /// No value.
     Null,

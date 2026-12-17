@@ -56,9 +56,10 @@ These calls can still compile and produce different results.
 - Import `FormatSink`, `DiagnosticsSink` and structured output types from
   `message_format::parts`.
 - Add a catch-all arm when matching `CompileError`, `CatalogError`,
-  `FormatError`, `MessageFunctionError` or `UnsupportedOperation`.
-  These enums are now non-exhaustive so new diagnostics can be added
-  in compatible releases.
+  `FormatError`, `MessageFunctionError` or `UnsupportedOperation`. The same
+  applies to `host::{Trap, HostCallError, ImplementationFailure, Value}` and
+  `parts::FormattedValueKind`. This lets features and compatible releases
+  add variants without breaking callers.
 - When `percent` is disabled, `style=percent` reports
   `UnsupportedOperation::PercentStyle` during rendering. Include this case
   when matching `UnsupportedOperation`. Invalid styles still report `BadOption`.

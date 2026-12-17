@@ -251,6 +251,7 @@ impl FormatSink for PartsSink {
                     FormattedValueKind::String => "string",
                     FormattedValueKind::Number => "number",
                     FormattedValueKind::DateTime => "datetime",
+                    _ => "unknown",
                 }
                 .to_string(),
             ),

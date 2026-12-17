@@ -12,6 +12,8 @@ sink to keep both. A fatal error takes precedence in all three cases.
 Match the errors that require specific handling and preserve the remaining
 diagnostics with a catch-all arm. `CompileError`, `CatalogError`, `FormatError`,
 `MessageFunctionError` and `UnsupportedOperation` can gain new variants.
+Host integrations should do the same for `Trap`, `HostCallError` and
+`ImplementationFailure`. Enabling `conformance` adds test-specific failures.
 
 ## Compiler (`CompileError`)
 
