@@ -1841,12 +1841,8 @@ fn bench_changing_arguments(c: &mut Criterion) {
     let en = locale("en");
     let mut formatter = catalog.formatter(&en).unwrap();
     let message = formatter.resolve("main").unwrap();
-    let values = || {
-        [
-            Value::from(black_box("Grace")),
-            Value::from(black_box("G7")),
-        ]
-    };
+    let inputs = || [black_box("Grace"), black_box("G7")];
+    let values = || inputs().map(message_format::Value::from);
     let expected = "\u{2068}Grace\u{2069} (\u{2068}G7\u{2069})";
     let mut named = || {
         let mut args = message_format::MessageArgs::with_capacity(2);
@@ -1871,7 +1867,7 @@ fn bench_changing_arguments(c: &mut Criterion) {
     let handle = runtime.resolve("main").unwrap();
     let [name_id, code_id] = ["name", "code"].map(|name| arg_id(&catalog, name));
     let mut manual = || {
-        let [name, code] = values();
+        let [name, code] = inputs().map(Value::from);
         let mut out = String::new();
         let mut diagnostics = Vec::new();
         runtime

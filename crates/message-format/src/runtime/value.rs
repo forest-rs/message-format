@@ -48,9 +48,8 @@ pub type OwnedValue = Value<'static>;
 
 /// A message argument or the result of evaluating an expression.
 ///
-/// For mixed arguments, pass `Value::from("Ada")` and `Value::from(42_i64)`
-/// in the same array. The reference and fallback variants are for hosts
-/// working with an executing catalog.
+/// Use this type with custom hosts and runtime arguments. Application
+/// formatters take catalog-independent [`crate::Value`] inputs.
 ///
 /// [`Value::from`] borrows a `&str` and takes ownership of a `String`.
 /// Use [`Self::into_owned`] to keep a value beyond its input's lifetime.

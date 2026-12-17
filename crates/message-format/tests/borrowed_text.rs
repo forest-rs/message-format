@@ -8,12 +8,12 @@
 use std::borrow::Cow;
 
 use message_format::{
-    Catalog, MessageArgs,
-    runtime::{Formatter, FunctionOptions, HostFn, OwnedValue, Value},
+    Catalog, MessageArgs, OwnedValue, Value,
+    runtime::{self, Formatter, FunctionOptions, HostFn},
 };
 
-fn assert_borrowed(value: &Value<'_>, expected: &str) {
-    let Value::Str(Cow::Borrowed(text)) = value else {
+fn assert_borrowed(value: &runtime::Value<'_>, expected: &str) {
+    let runtime::Value::Str(Cow::Borrowed(text)) = value else {
         panic!("expected a borrowed string");
     };
     assert!(
@@ -28,14 +28,16 @@ fn host_receives_original_operand_and_dynamic_option() {
     let name = String::from("Ada");
     let title = String::from("Countess");
     let title_id = catalog.string_id("title").unwrap();
-    let host = HostFn(|_, values: &[Value<'_>], options: FunctionOptions<'_>| {
-        assert_borrowed(&values[0], &name);
-        assert_borrowed(options.get(title_id).unwrap(), &title);
-        Ok(values[0].clone().into_owned())
-    });
+    let host = HostFn(
+        |_, values: &[runtime::Value<'_>], options: FunctionOptions<'_>| {
+            assert_borrowed(&values[0], &name);
+            assert_borrowed(options.get(title_id).unwrap(), &title);
+            Ok(values[0].clone().into_owned())
+        },
+    );
     let mut formatter = Formatter::new(&catalog, host).unwrap();
     let message = formatter.resolve("main").unwrap();
-    let mut args = message_format::runtime::MessageArgs::new(&catalog);
+    let mut args = runtime::MessageArgs::new(&catalog);
     args.push("name", name.as_str()).unwrap();
     args.push("title", title.as_str()).unwrap();
     let mut out = String::new();
@@ -60,7 +62,10 @@ fn input_and_formatter_lifetimes_are_independent() {
         let mut args = MessageArgs::new();
         args.push("kind", kind.as_str());
         args.push("name", name.as_str());
-        assert_borrowed(&args.as_slice()[1].1, &name);
+        assert!(std::ptr::eq(
+            args.as_slice()[1].1.as_str().unwrap(),
+            name.as_str()
+        ));
         assert_eq!(fmt.format_by_id_strict("main", &args).unwrap(), expected);
         let values = [kind.as_str().into(), name.as_str().into()];
         assert_eq!(message.format_strict(&mut fmt, &values).unwrap(), expected);
@@ -77,10 +82,8 @@ fn retaining_text_copies_only_when_borrowed() {
 
     let text = String::from("Ada");
     let original = text.as_ptr();
-    let Value::Str(Cow::Owned(result)) = Value::from(text).into_owned() else {
-        panic!("expected the moved string");
-    };
-    assert_eq!(result.as_ptr(), original);
+    let result = Value::from(text).into_owned();
+    assert_eq!(result.as_str().unwrap().as_ptr(), original);
 }
 
 #[test]

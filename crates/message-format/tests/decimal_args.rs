@@ -17,7 +17,7 @@ fn decimal(text: &str) -> Decimal {
 
 fn facade_format(
     source: &str,
-    value: impl Into<message_format::runtime::OwnedValue>,
+    value: impl Into<message_format::OwnedValue>,
     locale: &str,
 ) -> String {
     let catalog = Catalog::compile_str(source).expect("compile");

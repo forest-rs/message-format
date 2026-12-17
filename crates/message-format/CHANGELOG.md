@@ -22,6 +22,10 @@ The latest release notes for `message-format` are for [0.1.0](#010-2026-12-14).
 - Import `Formatter`, `Value`, `OwnedValue`, errors, sinks and
   `locale_fallback_candidates` from the crate root. `MessageFormatter` is now
   `Formatter`. Use `catalog.formatter(&locale)` for a single catalog.
+- Use `Value::from(42)` and `Value::from("Ada")` for mixed application
+  arguments. Replace matches on `Value::Str` with `value.as_str()`.
+  Keep `runtime::Value` for custom hosts and runtime argument buffers.
+  Application formatters no longer accept catalog offsets or VM results.
 - Use `format(id, pairs)` for the former `format_named_strict` and
   `format_best_effort(id, pairs)` for `format_named`. Calls with resolved
   handles move to `format_resolved` and `format_resolved_strict`.

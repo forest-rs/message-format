@@ -6,7 +6,7 @@ use alloc::string::String;
 use super::{Formatter, ResolvedMessage, strict_text};
 use crate::{
     Catalog, DiagnosticsSink, FormatError, FormatSink, Value,
-    runtime::{Args, StrId},
+    runtime::{self, Args, StrId},
 };
 
 /// A resolved message with a fixed argument order.
@@ -108,16 +108,16 @@ struct PreparedArgs<'a, const N: usize> {
 }
 
 impl<const N: usize> Args for PreparedArgs<'_, N> {
-    fn get_ref(&self, key: StrId) -> Option<&Value<'_>> {
+    fn get_ref(&self, key: StrId) -> Option<&runtime::Value<'_>> {
         if let Some(index) = self.ids.iter().rposition(|id| *id == Some(key)) {
-            return self.values.get(index);
+            return Some(self.values[index].as_runtime());
         }
         let supplied = self
             .ids
             .iter()
             .zip(self.values)
             .rev()
-            .filter_map(|(&id, value)| Some((id?, value)));
+            .filter_map(|(&id, value)| Some((id?, value.as_runtime())));
         self.catalog.equivalent_argument(key, supplied)
     }
 }

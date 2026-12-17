@@ -55,6 +55,8 @@ mod catalog;
 #[cfg(feature = "compile")]
 mod catalog_compile;
 mod common;
+mod value;
+pub use value::{OwnedValue, Value};
 #[cfg(feature = "icu")]
 mod formatter;
 #[cfg(feature = "icu")]
@@ -66,7 +68,6 @@ pub use formatter::{Formatter, PreparedMessage, ResolvedMessage};
 pub use runtime::{
     Catalog, CatalogError, DiagnosticsSink, FormatDirection, FormatError, FormatField,
     FormatFieldKind, FormatOption, FormatSink, FormattedValue, FormattedValueKind, MarkupKind,
-    OwnedValue, Value,
 };
 #[cfg(feature = "icu")]
 #[doc(inline)]

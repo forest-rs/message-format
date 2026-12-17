@@ -38,7 +38,7 @@ use message_format::{Catalog, FormatError, Value};
 
 let catalog = Catalog::compile_str("{$name} ordered {$count :number} items.")?;
 let mut formatter = catalog.formatter(&"en".parse()?)?;
-let args = [("name", Value::from("Ada")), ("count", Value::from(1200_i64))];
+let args = [("name", Value::from("Ada")), ("count", Value::from(1200))];
 assert!(formatter.format("main", args)?.contains("1,200"));
 
 let missing = [("name", "Ada")];
