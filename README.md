@@ -81,6 +81,14 @@ message IDs present in both catalogs.
 To check what the application depends on, run
 `cargo tree -p embedded-catalog -e normal,features`.
 
+## Choosing features
+
+Defaults include all built-ins and `std`. With `default-features = false`,
+choose `compile` for build scripts or `icu` for localized numbers, plurals
+and text. Add `currency`, `percent` or `datetime` as needed. Each enables
+`icu` and works with `no_std` and allocation. Without these features the
+VM accepts custom hosts and still normalizes names.
+
 ## Minimum supported Rust version
 
 The four published crates require Rust 1.88 or later.

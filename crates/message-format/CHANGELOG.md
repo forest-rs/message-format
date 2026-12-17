@@ -14,6 +14,11 @@ The latest release notes for `message-format` are for [0.1.0](#010-2026-12-14).
 
 ### Migrating from 0.1
 
+- Default features still provide all built-ins. If you disabled defaults,
+  enable `icu` for the application formatter, then add `datetime`, `currency`
+  and `percent` as needed. Build scripts and resource adapters can compile
+  catalogs with just `compile`. The catalog wire format is unchanged.
+
 - Import `Formatter`, `Value`, `OwnedValue`, errors, sinks and
   `locale_fallback_candidates` from the crate root. `MessageFormatter` is now
   `Formatter`. Use `catalog.formatter(&locale)` for a single catalog.

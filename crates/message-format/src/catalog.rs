@@ -7,7 +7,9 @@ pub use set::{CatalogSet, CatalogSetError};
 
 use icu_locale_core::Locale;
 
-use crate::{formatter::Formatter, runtime};
+#[cfg(feature = "icu")]
+use crate::Formatter;
+use crate::runtime;
 
 impl runtime::Catalog {
     /// Whether this catalog defines the given message ID.
@@ -36,6 +38,7 @@ impl runtime::Catalog {
     /// ICU resolves locale data separately for each formatting function.
     /// For message-level fallback across multiple catalogs,
     /// use [`Formatter::from_lookup`] or [`CatalogSet::formatter`].
+    #[cfg(feature = "icu")]
     pub fn formatter(&self, locale: &Locale) -> Result<Formatter<'_>, runtime::FormatError> {
         #[cfg(feature = "profiling")]
         profiling::function_scope!();

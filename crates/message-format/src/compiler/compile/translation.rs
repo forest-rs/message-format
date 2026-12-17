@@ -175,7 +175,7 @@ impl CatalogBuilder {
     /// opt-in and borrows the parsed messages. It inspects every branch,
     /// including function and markup options, and excludes local bindings.
     /// Names are case-sensitive and compared in Unicode Normalization Form C
-    /// (NFC), just like [named arguments](crate::MessageArgs). Reports use
+    /// (NFC), just like named arguments. Reports use
     /// one original spelling per name, in lexical order by normalized name.
     ///
     /// A regional catalog may omit messages or use fewer arguments. IDs

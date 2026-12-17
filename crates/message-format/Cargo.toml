@@ -12,47 +12,51 @@ categories.workspace = true
 description = "Compile and format message-format catalogs."
 
 [features]
-default = ["std"]
+default = ["std", "icu", "percent", "currency", "datetime"]
+icu = ["dep:icu_locale", "dep:icu_plurals", "dep:icu_decimal"]
+percent = ["icu", "dep:icu_experimental"]
+currency = ["icu", "dep:icu_experimental", "dep:icu_provider"]
+datetime = ["icu", "dep:icu_calendar", "dep:icu_datetime"]
 std = []
-sync = ["icu_provider/sync"]
+sync = ["icu", "dep:icu_provider", "icu_provider/sync"]
 compile = [
     "dep:hashbrown",
     "dep:serde",
     "dep:toml",
 ]
 profiling = ["dep:profiling"]
-conformance = []
+conformance = ["icu"]
 
 [dependencies]
 # always-on (runtime)
 bitvec = { default-features = false, features = ["alloc"], version = "1.1.1" }
-icu_locale_core = { default-features = false, version = "2.4.0" }
+icu_locale_core = { features = ["alloc"], default-features = false, version = "2.4.0" }
 profiling = { optional = true, workspace = true }
 
-# ICU4X runtime
+# Locale-aware formatting
 fixed_decimal = { default-features = false, version = "0.7.3" }
-icu_calendar = { default-features = false, features = [
+icu_calendar = { optional = true, default-features = false, features = [
     "compiled_data",
 ], version = "2.4.0" }
-icu_datetime = { default-features = false, features = [
+icu_datetime = { optional = true, default-features = false, features = [
     "compiled_data",
 ], version = "2.4.0" }
-icu_decimal = { default-features = false, features = [
+icu_decimal = { optional = true, default-features = false, features = [
     "compiled_data",
 ], version = "2.4.0" }
-icu_experimental = { default-features = false, features = [
+icu_experimental = { optional = true, default-features = false, features = [
     "compiled_data",
 ], version = "0.7.0" }
-icu_locale = { default-features = false, features = [
+icu_locale = { optional = true, default-features = false, features = [
     "compiled_data",
 ], version = "2.4.0" }
 icu_normalizer = { default-features = false, features = [
     "compiled_data",
 ], version = "2.4.0" }
-icu_plurals = { default-features = false, features = [
+icu_plurals = { optional = true, default-features = false, features = [
     "compiled_data",
 ], version = "2.4.0" }
-icu_provider = { default-features = false, version = "2.4.0" }
+icu_provider = { optional = true, default-features = false, version = "2.4.0" }
 writeable = { default-features = false, version = "0.6.4" }
 
 # compile (optional)

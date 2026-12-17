@@ -4,10 +4,9 @@
 use alloc::{string::String, vec::Vec};
 use core::{error::Error, fmt};
 
-use crate::{
-    Catalog, Formatter, Locale, LocalizedCatalog,
-    runtime::{CatalogError, FormatError},
-};
+use crate::{Catalog, CatalogError, Locale, LocalizedCatalog};
+#[cfg(feature = "icu")]
+use crate::{FormatError, Formatter};
 
 /// A reusable set of translations with a required source catalog.
 ///
@@ -23,6 +22,7 @@ use crate::{
 ///     ("fr", french),
 ///     ("fr-CA", canadian),
 /// ])?;
+/// # #[cfg(feature = "icu")]
 /// let mut formatter = set.formatter(&"fr-CA".parse()?)?;
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
@@ -101,7 +101,7 @@ impl CatalogSet {
     }
 
     /// Look up an exact locale without fallback. Use with
-    /// [`Formatter::from_lookup`] for application-specific aliases.
+    /// `Formatter::from_lookup` for application-specific aliases.
     #[must_use]
     pub fn get(&self, locale: &Locale) -> Option<&Catalog> {
         self.catalogs
@@ -119,6 +119,7 @@ impl CatalogSet {
     /// Search the CLDR fallback chain for each message, then the source
     /// catalog if it was not already visited. Numbers and dates still use
     /// the requested locale's fallback chain.
+    #[cfg(feature = "icu")]
     pub fn formatter(&self, locale: &Locale) -> Result<Formatter<'_>, FormatError> {
         Formatter::from_lookup(locale, |candidate| self.get(candidate), Some(self.source()))
     }
@@ -161,6 +162,7 @@ impl Error for CatalogSetError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "icu")]
     use crate::MessageArgs;
 
     const BYTES: &[u8] = include_bytes!("../runtime/testdata/catalog-v1.mfcat");
@@ -183,6 +185,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "icu")]
     fn source_supplies_text_while_request_controls_numbers() {
         fn shareable<T: Send + Sync>() {}
         shareable::<CatalogSet>();

@@ -3,7 +3,7 @@
 
 //! Shared pure string-processing utilities used by both compiler and runtime.
 
-use alloc::{borrow::Cow, string::String};
+use alloc::borrow::Cow;
 use icu_normalizer::ComposingNormalizer;
 
 /// Compare MF2 names in NFC, borrowing the original spelling when possible.
@@ -95,10 +95,12 @@ pub(crate) fn parse_number_literal_parts(value: &str) -> Option<NumberLiteralPar
     })
 }
 
+#[cfg(any(test, feature = "compile", feature = "icu"))]
 pub(crate) fn is_valid_number_literal(value: &str) -> bool {
     parse_number_literal_parts(value).is_some()
 }
 
+#[cfg(any(test, feature = "compile", feature = "icu"))]
 pub(crate) fn parse_number_literal(value: &str) -> Option<f64> {
     if is_valid_number_literal(value) {
         return value.parse::<f64>().ok();
@@ -106,6 +108,7 @@ pub(crate) fn parse_number_literal(value: &str) -> Option<f64> {
     None
 }
 
+#[cfg(any(test, feature = "compile", feature = "icu"))]
 pub(crate) fn is_bidi_control(ch: char) -> bool {
     matches!(
         ch,
@@ -113,7 +116,8 @@ pub(crate) fn is_bidi_control(ch: char) -> bool {
     )
 }
 
-pub(crate) fn strip_bidi_controls(value: &str) -> String {
+#[cfg(any(test, feature = "compile", feature = "icu"))]
+pub(crate) fn strip_bidi_controls(value: &str) -> alloc::string::String {
     value.chars().filter(|ch| !is_bidi_control(*ch)).collect()
 }
 

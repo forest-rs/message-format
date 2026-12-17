@@ -1435,6 +1435,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "icu")]
     fn loads_fixed_catalog_with_compact_strings() {
         // Independent wire fixture. Do not regenerate with the reader under test.
         // {"greeting":"Hello {$name}!","price":"Total {$n :number minimumFractionDigits=2}"}

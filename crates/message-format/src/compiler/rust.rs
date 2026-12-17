@@ -7,7 +7,7 @@ use core::fmt::{self, Write};
 use super::CatalogBuilder;
 use crate::common::text::normalized_name;
 
-/// Generate a [`messages!`](crate::messages) declaration from a source catalog in `build.rs`.
+/// Generate a `messages!` declaration from a source catalog in `build.rs`.
 ///
 /// Generate once from the complete source locale. A translation can reorder
 /// or omit inputs without changing the Rust API. Check translations with

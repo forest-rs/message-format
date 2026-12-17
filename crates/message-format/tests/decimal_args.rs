@@ -3,7 +3,7 @@
 
 //! Integration coverage for exact fixed-decimal arguments.
 
-#![cfg(feature = "compile")]
+#![cfg(all(feature = "compile", feature = "icu"))]
 
 use core::str::FromStr;
 
@@ -117,6 +117,7 @@ fn decimal_parameters_honor_number_precision_and_numbering_options() {
 
 #[test]
 fn decimal_parameters_work_with_percent_currency_and_offset() {
+    #[cfg(feature = "percent")]
     assert_eq!(
         runtime_format(
             "{ $amount :percent maximumFractionDigits=19 }",
@@ -125,6 +126,7 @@ fn decimal_parameters_work_with_percent_currency_and_offset() {
         ),
         "12.34567890123456789%"
     );
+    #[cfg(feature = "currency")]
     assert_eq!(
         runtime_format(
             "{ $amount :currency currency=USD }",
@@ -223,6 +225,7 @@ fn numeric_transformations_match_the_canonical_transformed_payload() {
             decimal("2.00"),
             "offset",
         ),
+        #[cfg(feature = "percent")]
         (
             ".input {$amount :percent select=exact} .match $amount 1.0 {{noncanonical}} 1 {{percent}} * {{other}}",
             decimal("0.0100"),

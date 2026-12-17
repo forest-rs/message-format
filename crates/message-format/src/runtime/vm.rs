@@ -12,6 +12,8 @@ use alloc::{
 use core::fmt;
 use core::str;
 
+#[cfg(feature = "icu")]
+use super::FormattedNumber;
 use fixed_decimal::{Decimal, Sign};
 use icu_normalizer::ComposingNormalizer;
 
@@ -19,7 +21,6 @@ use crate::common::text::parse_number_literal_parts;
 pub use crate::runtime::schema::{Decoded, FlowKind, Opcode, decode};
 use crate::runtime::value::{NumberSelection, NumberValue, ResolvedNumber};
 use crate::runtime::{
-    FormattedNumber,
     catalog::{Catalog, read_i32},
     error::{FormatError, HostCallError, MessageFunctionError, Trap},
     schema::{CaseTable, decode_opcode_and_next_pc},
@@ -151,6 +152,7 @@ enum OptionSource<'a> {
         options: &'a [(u32, usize)],
         values: &'a [StoredValue],
         args: &'a dyn Args,
+        #[cfg(feature = "datetime")]
         structured: bool,
     },
 }
@@ -170,18 +172,20 @@ impl<'a> FunctionOptions<'a> {
         options: &'a [(u32, usize)],
         values: &'a [StoredValue],
         args: &'a dyn Args,
-        structured: bool,
+        _structured: bool,
     ) -> Self {
         Self(OptionSource::Stored {
             options,
             values,
             args,
-            structured,
+            #[cfg(feature = "datetime")]
+            structured: _structured,
         })
     }
 
     // Only the VM knows when a call is exclusively for plain text. Direct
     // callers can send the resolved value to a structured sink later.
+    #[cfg(feature = "datetime")]
     pub(crate) fn needs_fields(self) -> bool {
         !matches!(
             self.0,
@@ -259,6 +263,7 @@ impl<'a> FunctionOptions<'a> {
             .any(|(candidate, value)| candidate == key && value.is_fallback())
     }
 
+    #[cfg(feature = "icu")]
     pub(crate) fn has_raw_options(self) -> bool {
         self.raw_len() != 0
     }
@@ -677,7 +682,7 @@ pub trait ExpressionWriter {
 /// Sink for structured formatting output.
 ///
 /// Implement this trait to receive rich formatting events instead of flat string output.
-/// Use [`Formatter::format_to`](crate::Formatter::format_to)
+/// Use `crate::Formatter::format_to`
 /// with named arguments or [`Formatter::format_to`](crate::runtime::Formatter::format_to)
 /// with a custom host.
 ///
@@ -775,6 +780,7 @@ pub trait FormatSink {
     ///
     /// By default, calls [`Self::formatted_value`] once, including individual
     /// fields unless [`Self::wants_number_fields`] returns `false`.
+    #[cfg(feature = "icu")]
     fn formatted_number(&mut self, number: &FormattedNumber<'_>) {
         number.present(self.wants_number_fields(), |value| {
             self.formatted_value(value);
@@ -877,17 +883,17 @@ impl<'a> FormatFieldKind<'a> {
     pub const LITERAL: Self = Self("literal");
 
     /// Integer digits between grouping separators.
-    pub const INTEGER: Self = Self(icu_decimal::parts::INTEGER.value);
+    pub const INTEGER: Self = Self("integer");
     /// Fraction digits after the decimal separator.
-    pub const FRACTION: Self = Self(icu_decimal::parts::FRACTION.value);
+    pub const FRACTION: Self = Self("fraction");
     /// Decimal separator.
-    pub const DECIMAL: Self = Self(icu_decimal::parts::DECIMAL.value);
+    pub const DECIMAL: Self = Self("decimal");
     /// Digit grouping separator.
-    pub const GROUP: Self = Self(icu_decimal::parts::GROUP.value);
+    pub const GROUP: Self = Self("group");
     /// Positive sign.
-    pub const PLUS_SIGN: Self = Self(icu_decimal::parts::PLUS_SIGN.value);
+    pub const PLUS_SIGN: Self = Self("plusSign");
     /// Negative sign.
-    pub const MINUS_SIGN: Self = Self(icu_decimal::parts::MINUS_SIGN.value);
+    pub const MINUS_SIGN: Self = Self("minusSign");
     /// Currency symbol, code or name.
     pub const CURRENCY: Self = Self("currency");
     /// Percent sign.
@@ -906,35 +912,35 @@ impl<'a> FormatFieldKind<'a> {
     pub const INFINITY: Self = Self("infinity");
 
     /// Calendar era.
-    pub const ERA: Self = Self(icu_datetime::parts::ERA.value);
+    pub const ERA: Self = Self("era");
     /// Calendar year.
-    pub const YEAR: Self = Self(icu_datetime::parts::YEAR.value);
+    pub const YEAR: Self = Self("year");
     /// Gregorian year associated with a non-Gregorian calendar year.
-    pub const RELATED_YEAR: Self = Self(icu_datetime::parts::RELATED_YEAR.value);
+    pub const RELATED_YEAR: Self = Self("relatedYear");
     /// Name of a year in a cyclic calendar.
-    pub const YEAR_NAME: Self = Self(icu_datetime::parts::YEAR_NAME.value);
+    pub const YEAR_NAME: Self = Self("yearName");
     /// Year counted across era boundaries.
-    pub const EXTENDED_YEAR: Self = Self(icu_datetime::parts::EXTENDED_YEAR.value);
+    pub const EXTENDED_YEAR: Self = Self("extendedYear");
     /// Month name or number.
-    pub const MONTH: Self = Self(icu_datetime::parts::MONTH.value);
+    pub const MONTH: Self = Self("month");
     /// Day of the month.
-    pub const DAY: Self = Self(icu_datetime::parts::DAY.value);
+    pub const DAY: Self = Self("day");
     /// Julian day number.
-    pub const JULIAN_DAY: Self = Self(icu_datetime::parts::JULIAN_DAY.value);
+    pub const JULIAN_DAY: Self = Self("julianDay");
     /// Day of the week.
-    pub const WEEKDAY: Self = Self(icu_datetime::parts::WEEKDAY.value);
+    pub const WEEKDAY: Self = Self("weekday");
     /// Day period, such as AM or PM.
-    pub const DAY_PERIOD: Self = Self(icu_datetime::parts::DAY_PERIOD.value);
+    pub const DAY_PERIOD: Self = Self("dayPeriod");
     /// Hour of the day.
-    pub const HOUR: Self = Self(icu_datetime::parts::HOUR.value);
+    pub const HOUR: Self = Self("hour");
     /// Minute of the hour.
-    pub const MINUTE: Self = Self(icu_datetime::parts::MINUTE.value);
+    pub const MINUTE: Self = Self("minute");
     /// Whole seconds.
-    pub const SECOND: Self = Self(icu_datetime::parts::SECOND.value);
+    pub const SECOND: Self = Self("second");
     /// Digits of a fractional second.
     pub const FRACTIONAL_SECOND: Self = Self("fractionalSecond");
     /// Time zone name or offset.
-    pub const TIME_ZONE_NAME: Self = Self(icu_datetime::parts::TIME_ZONE_NAME.value);
+    pub const TIME_ZONE_NAME: Self = Self("timeZoneName");
 }
 
 impl fmt::Display for FormatFieldKind<'_> {
@@ -1080,6 +1086,7 @@ impl<S: FormatSink + ?Sized> FormatSink for SinkForward<'_, S> {
         self.sink.markup_close(name, options);
     }
 
+    #[cfg(feature = "icu")]
     fn formatted_number(&mut self, number: &FormattedNumber<'_>) {
         if let Some(id) = self.id {
             self.sink.formatted_number(&number.with_id(id));
@@ -2460,7 +2467,7 @@ impl<'a> ValueView<'a> {
 
 fn emit_string_expression<S: FormatSink + ?Sized>(sink: &mut S, value: &str, host: &impl Host) {
     if sink.wants_structured_output() {
-        let mut tag = super::builtin::InlineText::new();
+        let mut tag = super::inline::InlineText::new();
         sink.formatted_value(&FormattedValue {
             kind: FormattedValueKind::String,
             value: Cow::Borrowed(value),
@@ -3564,6 +3571,7 @@ mod tests {
     }
 
     #[cfg(feature = "compile")]
+    #[cfg(feature = "icu")]
     #[test]
     fn failed_operand_suppresses_only_its_own_option_diagnostics() {
         use crate::runtime::BuiltinHost;

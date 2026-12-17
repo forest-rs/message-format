@@ -3,6 +3,13 @@
 
 //! Runtime value and argument model.
 
+// The VM can consume the same value model with any host. Only the built-in
+// host constructs every selection, direction and presentation variant.
+#![cfg_attr(
+    not(feature = "icu"),
+    allow(dead_code, reason = "shared host value model")
+)]
+
 use alloc::{
     borrow::Cow,
     boxed::Box,
@@ -10,16 +17,23 @@ use alloc::{
     string::{String, ToString},
     vec::Vec,
 };
-use core::{error::Error, fmt, num::NonZeroU8, ops::Range};
+use core::{error::Error, fmt, num::NonZeroU8};
 
 use crate::common::text::normalized_name;
 use crate::runtime::Catalog;
 
-use fixed_decimal::{Decimal, Sign, SignDisplay};
+#[cfg(any(feature = "datetime", feature = "currency"))]
+use core::ops::Range;
+#[cfg(feature = "currency")]
+use fixed_decimal::Sign;
+use fixed_decimal::{Decimal, SignDisplay};
+#[cfg(feature = "datetime")]
 use icu_calendar::Iso;
+#[cfg(feature = "datetime")]
 use icu_datetime::input::{DateTime, UtcOffset};
-use icu_decimal::preferences::NumberingSystem;
+#[cfg(feature = "currency")]
 use icu_experimental::dimension::currency::CurrencyType;
+use icu_locale_core::preferences::extensions::unicode::keywords::NumberingSystem;
 use icu_normalizer::ComposingNormalizer;
 
 /// String-pool identifier.
@@ -105,10 +119,12 @@ pub(crate) enum ResolvedPresentation {
         selection: ResolvedNumber,
         layout: NumberLayout,
     },
+    #[cfg(feature = "currency")]
     Currency {
         options: ResolvedCurrencyOptions,
         layout: CurrencyLayout,
     },
+    #[cfg(feature = "datetime")]
     DateTime {
         operand: (DateTime<Iso>, UtcOffset),
         parts: Vec<DateTimePart>,
@@ -125,6 +141,7 @@ pub(crate) enum NumberLayout {
 
 /// Byte range of a semantic field within the stored text. Gaps are literals.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg(feature = "datetime")]
 pub(crate) struct DateTimePart {
     pub(crate) kind: super::vm::FormatFieldKind<'static>,
     pub(crate) range: Range<usize>,
@@ -133,6 +150,7 @@ pub(crate) struct DateTimePart {
 /// Byte ranges within the stored presentation, after ICU rounds the amount.
 /// The sign surrounds the entire pattern, including its currency affixes.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[cfg(feature = "currency")]
 pub(crate) struct CurrencyLayout {
     pub(crate) integer: Range<usize>,
     pub(crate) fraction: Range<usize>,
@@ -143,6 +161,7 @@ pub(crate) struct CurrencyLayout {
 
 /// Currency options retained across annotations of a resolved currency value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg(feature = "currency")]
 pub(crate) struct ResolvedCurrencyOptions {
     pub(crate) code: CurrencyType,
     pub(crate) display: CurrencyDisplay,
@@ -151,6 +170,7 @@ pub(crate) struct ResolvedCurrencyOptions {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg(feature = "currency")]
 pub(crate) enum CurrencyDisplay {
     Symbol,
     NarrowSymbol,
@@ -160,6 +180,7 @@ pub(crate) enum CurrencyDisplay {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg(feature = "currency")]
 pub(crate) enum CurrencySign {
     Standard,
     Accounting,
@@ -182,9 +203,10 @@ impl ResolvedFormatted {
     pub(crate) fn kind(&self) -> super::vm::FormattedValueKind {
         use super::vm::FormattedValueKind;
         match self.presentation {
-            ResolvedPresentation::Percent { .. } | ResolvedPresentation::Currency { .. } => {
-                FormattedValueKind::Number
-            }
+            ResolvedPresentation::Percent { .. } => FormattedValueKind::Number,
+            #[cfg(feature = "currency")]
+            ResolvedPresentation::Currency { .. } => FormattedValueKind::Number,
+            #[cfg(feature = "datetime")]
             ResolvedPresentation::DateTime { .. } => FormattedValueKind::DateTime,
         }
     }
@@ -192,6 +214,7 @@ impl ResolvedFormatted {
     pub(crate) fn selection(&self) -> Option<&ResolvedNumber> {
         match &self.presentation {
             ResolvedPresentation::Percent { selection, .. } => Some(selection),
+            #[cfg(any(feature = "datetime", feature = "currency"))]
             _ => None,
         }
     }

@@ -3,7 +3,7 @@
 
 //! Input text may borrow the application. Results must survive those borrows.
 
-#![cfg(feature = "compile")]
+#![cfg(all(feature = "compile", feature = "icu"))]
 
 use std::borrow::Cow;
 

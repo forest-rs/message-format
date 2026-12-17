@@ -1355,6 +1355,7 @@ fn structured_numeric_selector_calls_apply_the_current_annotation() {
 }
 
 #[test]
+#[cfg(feature = "percent")]
 fn structured_string_selector_matches_formatted_presentation() {
     let mut builder = CatalogBuilder::new();
     builder
@@ -1396,16 +1397,20 @@ fn structured_string_selector_matches_formatted_presentation() {
 }
 
 #[test]
+#[cfg(any(feature = "percent", feature = "currency"))]
 fn formatted_numeric_reannotation_preserves_source_and_exactness() {
     for (source, expected) in [
+        #[cfg(feature = "percent")]
         (
             ".local $n = {42 :number} .local $p = {$n :percent} {{{$p} {$p :number}}}",
             "4,200% 42",
         ),
+        #[cfg(feature = "percent")]
         (
             ".local $n = {9007199254740993 :number} .local $p = {$n :percent} {{{$p} {$p :percent}}}",
             "900,719,925,474,099,300% 900,719,925,474,099,300%",
         ),
+        #[cfg(feature = "currency")]
         (
             ".local $n = {9007199254740993 :number} .local $c = {$n :currency currency=USD} {{{$c} {$c :currency currency=USD}}}",
             "$9,007,199,254,740,993.00 $9,007,199,254,740,993.00",
@@ -2054,6 +2059,7 @@ fn date_fields_reject_unknown_literals() {
 }
 
 #[test]
+#[cfg(feature = "datetime")]
 fn date_fields_and_length_must_be_literal() {
     for (options, value, expected) in [
         ("fields=$opt length=long", "weekday", "May 1, 2024"),
@@ -4168,6 +4174,7 @@ fn raw_match_with_numeric_local_selector_falls_back_to_plural_category() {
 }
 
 #[test]
+#[cfg(feature = "percent")]
 fn raw_match_with_percent_input_selects_the_scaled_plural_category() {
     let source = ".input {$n :percent} .match $n one {{one}} * {{other}}";
     let bytes = compile_str(source).expect("compiled");
@@ -4190,6 +4197,7 @@ fn raw_match_with_percent_input_selects_the_scaled_plural_category() {
 }
 
 #[test]
+#[cfg(feature = "percent")]
 fn stored_percent_retains_scaled_exact_value_and_dynamic_precision() {
     for (source, args, expected) in [
         (
@@ -4222,6 +4230,7 @@ fn stored_percent_retains_scaled_exact_value_and_dynamic_precision() {
 }
 
 #[test]
+#[cfg(feature = "percent")]
 fn stored_percent_string_reannotation_uses_formatted_presentation() {
     let bytes = compile_str(".local $pct = {0.01 :percent} {{{$pct :string}}}").expect("compiled");
     let catalog = Catalog::from_bytes(&bytes).expect("catalog");
@@ -4237,6 +4246,7 @@ fn stored_percent_string_reannotation_uses_formatted_presentation() {
 }
 
 #[test]
+#[cfg(feature = "percent")]
 fn percent_reannotation_inherits_resolved_precision_for_output() {
     let source =
         ".local $p={0.01 :percent minimumFractionDigits=4} {{{$p}|{$p :percent}|{$p :number}}}";
@@ -4255,6 +4265,7 @@ fn percent_reannotation_inherits_resolved_precision_for_output() {
 }
 
 #[test]
+#[cfg(feature = "percent")]
 fn percent_reannotation_inherits_resolved_precision_for_selection() {
     let source = ".local $p={0.01 :percent minimumFractionDigits=$digits} .local $q={$p :percent} .match $q one {{one}} other {{other}} * {{fallback}}";
     let bytes = compile_str(source).expect("compiled");

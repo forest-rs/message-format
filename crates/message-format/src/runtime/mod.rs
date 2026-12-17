@@ -36,7 +36,7 @@
 //! [`FormatSink::wants_structured_output`] and inspect [`FormattedValue::fields`]
 //! in [`FormatSink::formatted_value`]. Use [`FormatFieldKind`] to distinguish
 //! localized digits, signs, date components and other fields.
-//! Override [`FormatSink::formatted_number`] to choose per number whether
+//! Override `FormatSink::formatted_number` to choose per number whether
 //! to read metadata, write text directly or inspect individual fields.
 //!
 //! The basic callbacks handle
@@ -173,11 +173,13 @@
 //! matches must handle these variants. The check belongs before dispatch,
 //! once per source selector, including repeated uses of the same local.
 
-pub use builtin::BuiltinHost;
-pub use builtin::BuiltinHostCatalogIndex;
-pub use builtin::FormattedNumber;
+#[cfg(feature = "icu")]
 pub(crate) use builtin::fallback_locales;
-pub use builtin::locale_fallback_candidates;
+#[cfg(feature = "icu")]
+pub use builtin::{
+    BuiltinHost, BuiltinHostCatalogIndex, FormattedNumber, locale_fallback_candidates,
+};
+mod inline;
 pub use catalog::Catalog;
 pub use error::{
     CatalogError, FormatError, HostCallError, ImplementationFailure, MessageFunctionError, Trap,
@@ -214,4 +216,5 @@ mod value;
 pub mod vm;
 
 /// ICU4X-backed built-in host functions.
+#[cfg(feature = "icu")]
 mod builtin;

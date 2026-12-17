@@ -61,7 +61,7 @@ pub struct CompileOptions {
     /// Apply Unicode's default bidirectional isolation strategy to placeholders.
     ///
     /// Enabled by default. Text of unknown direction gets first-strong isolation
-    /// (U+2068 … U+2069). With [`BuiltinHost`](crate::runtime::BuiltinHost),
+    /// (U+2068 … U+2069). With `BuiltinHost`,
     /// locale-formatted numbers and dates in a left-to-right locale need no
     /// controls. In a right-to-left locale they get U+2067 … U+2069.
     /// Markup, literal text outside placeholders and selector keys are unchanged.
@@ -1584,5 +1584,5 @@ fn is_cldr_plural_category(key: &str) -> bool {
     matches!(key, "zero" | "one" | "two" | "few" | "many" | "other")
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "icu"))]
 mod tests;

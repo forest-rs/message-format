@@ -13,100 +13,21 @@
 #![cfg_attr(docsrs, feature(doc_cfg))]
 #![no_std]
 #![doc = "Message-format runtime and optional compiler APIs."]
+#![cfg_attr(feature = "icu", doc = include_str!("formatting.md"))]
 
-//! # Embed translations at build time
+//! # Features
 //!
-//! For translations shipped with an application, enable `compile` on the
-//! `message-format` build dependency. A build script can compile one catalog per
-//! locale into Cargo's `OUT_DIR`. In the application, load the embedded bytes with
-//! [`CatalogSet::from_static`] once. Call [`CatalogSet::formatter`] for each
-//! request. For a single embedded catalog use [`Catalog::from_static`].
-//! The application needs only the runtime, available with the default features.
+//! Default builds include `std`, `icu` (localized formatting, plural rules and
+//! locale fallback), `percent`, `currency` and `datetime`. Disable defaults for a
+//! `no_std` catalog loader and VM with custom hosts. The `compile` feature
+//! can emit catalogs independently of the formatting functions installed
+//! in the target application. Locale identifiers and NFC normalization
+//! remain available in every build.
 //!
-//! The [embedded catalog example](https://github.com/forest-rs/message-format/tree/main/examples/embedded-catalog)
-//! uses `compiler::RustMessages` to generate a [`messages!`] declaration from
-//! the source locale. Use `messages.welcome("Ada")` for strict text and
-//! `messages.welcome_to("Ada", &mut sink, None)` to stream structured output.
-//! You can also write the declaration yourself to control argument order.
-//!
-//! # Compile a message at runtime
-//!
-//! Enable the `compile` feature on the application dependency for this example.
-//!
-//! ```rust
-//! # #[cfg(feature = "compile")]
-//! # {
-//! use message_format::Catalog;
-//!
-//! let catalog = Catalog::compile_str("Hello, {$name}!").unwrap();
-//! let mut formatter = catalog.formatter(&"en".parse().unwrap()).unwrap();
-//! let greeting = formatter.format("main", [("name", "Ada")]).unwrap();
-//! assert_eq!(greeting, "Hello, \u{2068}Ada\u{2069}!");
-//! # }
-//! ```
-//!
-//! `Catalog::compile_str` assigns the ID `main` to the single message.
-//! [`Formatter::format`]
-//! borrows the input and returns an error if the message needs a missing argument.
-//! Use [`Formatter::format_best_effort`] for best-effort output instead.
-//!
-//! By default the compiler isolates placeholders for bidirectional display.
-//! The two controls in the greeting are invisible. If your rendering system
-//! handles direction itself, set `default_bidi_isolation: false` in
-//! `CompileOptions` or pass `--no-bidi-isolation` to the CLI when compiling.
-//! Explicit `u:dir` annotations still apply.
-//!
-//! # Fall back across locales
-//!
-//! A [`CatalogSet`] creates a multi-catalog formatter with message-level
-//! fallback. All catalogs whose locale appears in the CLDR fallback chain for
-//! the requested locale are searched in order, so a message missing from a
-//! more-specific catalog can still be found in a less-specific one.
-//!
-//! ```rust
-//! # #[cfg(feature = "compile")]
-//! # {
-//! use message_format::{Catalog, CatalogSet, LocalizedCatalog, Locale, MessageArgs, compiler::CompileOptions};
-//!
-//! let fr: Locale = "fr".parse().unwrap();
-//! let en: Locale = "en".parse().unwrap();
-//! let fr_catalog = Catalog::compile("Salut { $name }", CompileOptions::default()).unwrap();
-//! let en_catalog = Catalog::compile("Hello { $name }", CompileOptions::default()).unwrap();
-//!
-//! let requested: Locale = "fr-CA".parse().unwrap();
-//! let catalogs = CatalogSet::new(
-//!     &"en".parse().unwrap(),
-//!     [LocalizedCatalog::new(fr, fr_catalog), LocalizedCatalog::new(en, en_catalog)],
-//! ).unwrap();
-//! let mut formatter = catalogs.formatter(&requested).unwrap();
-//! let mut args = MessageArgs::new();
-//! args.insert("name", "Ada");
-//! assert_eq!(formatter.format_by_id("main", &args).unwrap(), "Salut \u{2068}Ada\u{2069}");
-//! # }
-//! ```
-//!
-//! # Threads
-//!
-//! [`Catalog`] is always `Send + Sync`. Enable `sync` to move a
-//! [`Formatter`] between threads or keep one in a shared pool.
-//! This opts into ICU4X's atomic reference counting and works without `std`
-//! on targets with pointer-sized atomics. Formatting requires mutable access,
-//! so use one formatter per worker for concurrent requests.
-//!
-//! # Choosing a formatting method
-//!
-//! Use [`Formatter::format`] for strict text or [`Formatter::format_best_effort`]
-//! to keep fallback output. With a
-//! reusable [`MessageArgs`] buffer, use [`Formatter::format_by_id`] for best-effort text or
-//! [`Formatter::format_by_id_strict`] when a formatting diagnostic
-//! should trigger your own fallback. For repeated calls, resolve the message
-//! once with [`Formatter::resolve`]. If the argument names are also
-//! fixed, [`Formatter::prepare`] lets you supply just the values.
-//! [`Formatter::format_to`] accepts a reusable string or a custom
-//! [`FormatSink`] for markup. Supply a [`DiagnosticsSink`]
-//! to distinguish clean output from successful fallback rendering.
-//! See the [recovery example](Formatter::format_to) for a retry
-//! after a missing argument.
+//! The three optional function features each enable `icu`. Without a function,
+//! strict formatting reports [`FormatError::UnknownFunction`] and best-effort
+//! formatting uses the expression fallback. The `percent` feature also enables
+//! `:number style=percent`. Use `sync` to move formatters between threads.
 
 extern crate alloc;
 #[cfg(feature = "std")]
@@ -123,24 +44,30 @@ pub mod runtime;
 #[cfg_attr(docsrs, doc(cfg(feature = "compile")))]
 pub mod compiler;
 
+#[cfg(feature = "icu")]
 mod accessors;
 #[doc(hidden)]
 pub use alloc::string::String as __String;
+#[cfg(feature = "icu")]
 mod args;
 mod catalog;
 #[cfg(feature = "compile")]
 mod catalog_compile;
 mod common;
+#[cfg(feature = "icu")]
 mod formatter;
+#[cfg(feature = "icu")]
 pub use args::MessageArgs;
 pub use catalog::{CatalogSet, CatalogSetError, LocalizedCatalog};
+#[cfg(feature = "icu")]
 pub use formatter::{Formatter, PreparedMessage};
 pub use runtime::{
     Catalog, CatalogError, DiagnosticsSink, FormatDirection, FormatError, FormatField,
-    FormatFieldKind, FormatOption, FormatSink, FormattedNumber, FormattedValue, FormattedValueKind,
-    MarkupKind, MultiMessageHandle as ResolvedMessage, OwnedValue, Value,
-    locale_fallback_candidates,
+    FormatFieldKind, FormatOption, FormatSink, FormattedValue, FormattedValueKind, MarkupKind,
+    MultiMessageHandle as ResolvedMessage, OwnedValue, Value,
 };
+#[cfg(feature = "icu")]
+pub use runtime::{FormattedNumber, locale_fallback_candidates};
 
 #[cfg(all(test, feature = "sync"))]
 #[test]
@@ -150,7 +77,7 @@ fn sync_enables_thread_safe_formatters() {
     assert_send_sync::<Formatter<'static>>();
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "icu"))]
 mod tests {
     #[cfg(feature = "compile")]
     use super::runtime::{FormatError, Trap};
@@ -578,6 +505,35 @@ mod tests {
             .unwrap();
         assert_eq!(text, "FR: Bonjour \u{2068}Ada\u{2069} \u{2068}!\u{2069}");
         assert!(errors.is_empty());
+    }
+
+    #[cfg(feature = "compile")]
+    #[test]
+    fn target_features_control_builtin_registration() {
+        for (source, enabled) in [
+            ("{$v :number}", true),
+            ("{$v :percent}", cfg!(feature = "percent")),
+            ("{$v :currency currency=USD}", cfg!(feature = "currency")),
+            ("{|2024-05-01| :date}", cfg!(feature = "datetime")),
+        ] {
+            let catalog = Catalog::compile_str(source).unwrap();
+            let mut formatter = catalog.formatter(&locale("en")).unwrap();
+            let result = formatter.format("main", [("v", 42_i64)]);
+            if enabled {
+                assert!(result.is_ok(), "{source}: {result:?}");
+            } else {
+                assert!(
+                    matches!(result, Err(FormatError::UnknownFunction { .. })),
+                    "{source}: {result:?}"
+                );
+                assert!(
+                    formatter
+                        .format_best_effort("main", [("v", 42_i64)])
+                        .unwrap()
+                        .contains('{')
+                );
+            }
+        }
     }
 
     #[cfg(feature = "compile")]
