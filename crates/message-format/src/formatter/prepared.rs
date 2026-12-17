@@ -17,6 +17,9 @@ use crate::{
 /// Supply exactly `N` values in the order used at preparation time. A
 /// string slice in that array only needs to live for the rendering call.
 ///
+/// The [cached money example](https://github.com/forest-rs/message-format/blob/main/wind_tunnel/examples/cached_money.rs)
+/// reuses a binding with exact [`crate::Decimal`] amounts and currency codes.
+///
 /// Reuse with the original formatter. As with [`ResolvedMessage`], a change
 /// in the winning catalog or its position returns
 /// [`FormatError::IncompatibleFormatter`]. Prepare the message again on the

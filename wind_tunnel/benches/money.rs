@@ -7,7 +7,8 @@
 //! `named` resolves the message and inserts both arguments by name each time.
 //! `cached` uses a cached handle and IDs with a fixed argument array, keeping
 //! the same decimal clone as `named`. `cached_owned` also moves the decimal.
-//! See `examples/cached_money.rs` for the corresponding caller pattern.
+//! These strategies isolate host-level costs. For application code, see
+//! `examples/cached_money.rs`, which uses `Formatter::prepare`.
 //!
 //! Both locales cover zero, negative, grouped, and small amounts. `single`
 //! keeps USD warm; `alternating` cycles USD, EUR, SEK, and JPY, exercising the
